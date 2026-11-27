@@ -1,0 +1,1 @@
+Read [HANDOFF.md](HANDOFF.md) and [MEMORY.md](MEMORY.md) before each task. Update both after successful work. Record actual checks, pending verification and commit status, and keep private data and credentials out of both files.

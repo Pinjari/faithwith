@@ -1,0 +1,516 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+
+import 'live_call_transport.dart';
+
+/// Redacts token-bearing query params and raw endpoint details from errors.
+///
+/// The WebSocket URL contains the one-use access token as `access_token`.
+String redactLiveCallEndpoint(String? value) {
+  if (value == null || value.isEmpty) return '';
+  var redacted = value;
+  redacted = redacted.replaceAll(
+    RegExp(r'([?&])(access_token|key|token)=([^&\s]+)'),
+    r'$1$2=<redacted>',
+  );
+  // Best-effort: redact any long opaque token-like query values that survived.
+  redacted = redacted.replaceAllMapped(
+    RegExp(r'([?&][^=&\s]+=)([A-Za-z0-9._\-]{40,})'),
+    (m) => '${m[1]}<redacted>',
+  );
+  return redacted;
+}
+
+/// Server-owned Gemini Live transport.
+///
+/// Obtains a short-lived session token from the Worker, opens the constrained
+/// Gemini WebSocket, sends setup, waits for `setupComplete`, then bridges audio
+/// and server events to [LiveCallEvent]s.
+class ServerLiveCallTransport implements LiveCallTransport {
+  ServerLiveCallTransport({
+    required this.sessionFactory,
+    this.endpoint = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained',
+    this.connectTimeout = const Duration(seconds: 15),
+    this.setupTimeout = const Duration(seconds: 10),
+    this.webSocketConnector = WebSocket.connect,
+  });
+
+  /// Creates a fresh one-use server session for each connect attempt.
+  final Future<ServerLiveCallSession> Function() sessionFactory;
+  final String endpoint;
+  final Duration connectTimeout;
+  final Duration setupTimeout;
+  final Future<WebSocket> Function(
+    String url, {
+    Iterable<String>? protocols,
+    Map<String, dynamic>? headers,
+    CompressionOptions compression,
+  })
+  webSocketConnector;
+
+  final StreamController<LiveCallEvent> _events =
+      StreamController<LiveCallEvent>.broadcast();
+
+  WebSocket? _socket;
+  StreamSubscription<dynamic>? _subscription;
+  Completer<void>? _setupComplete;
+  bool _closing = false;
+  bool _setupDone = false;
+  bool _manualActivity = false;
+
+  /// How many `interimInputTranscription` messages this session received.
+  int interimTranscriptions = 0;
+
+  /// The Worker confirmed manual activity for this session (it answers
+  /// `activityDetection: "manual"` only when it disabled automatic detection
+  /// in the locked setup). Anything else keeps the automatic path.
+  @override
+  bool get manualActivity => _manualActivity;
+  final LiveCallTurnTagger _turns = LiveCallTurnTagger();
+
+  @override
+  void Function(String signal)? onActivityWrite;
+
+  @override
+  Stream<LiveCallEvent> get events => _events.stream;
+
+  @override
+  Future<void> connect() async {
+    if (_closing) return;
+    _setupDone = false;
+    _manualActivity = false;
+    _turns.reset();
+    _setupComplete = Completer<void>();
+
+    final ServerLiveCallSession session;
+    try {
+      session = await sessionFactory().timeout(connectTimeout);
+    } on TimeoutException {
+      _setupComplete = null;
+      await close();
+      throw const LiveCallException(LiveCallFailure.network);
+    } on LiveCallException {
+      _setupComplete = null;
+      await close();
+      rethrow;
+    } catch (error) {
+      _setupComplete = null;
+      await close();
+      throw LiveCallException(classifyServerSessionError(error));
+    }
+    if (_closing) return;
+    _manualActivity = session.manualActivity;
+    final uri = Uri.parse(
+      endpoint,
+    ).replace(queryParameters: <String, String>{'access_token': session.token});
+    final WebSocket socket;
+    try {
+      socket = await webSocketConnector(
+        uri.toString(),
+        compression: CompressionOptions.compressionOff,
+      ).timeout(connectTimeout);
+    } on TimeoutException {
+      _setupComplete = null;
+      await close();
+      throw const LiveCallException(LiveCallFailure.network);
+    } catch (error) {
+      _setupComplete = null;
+      await close();
+      throw LiveCallException(_classifyConnectError(error));
+    }
+    if (_closing) {
+      try {
+        await socket.close();
+      } catch (_) {}
+      return;
+    }
+    _socket = socket;
+    _subscription = socket.listen(
+      _onMessage,
+      onError: _onSocketError,
+      onDone: _onSocketDone,
+      cancelOnError: false,
+    );
+
+    try {
+      final setup = <String, dynamic>{
+        'setup': <String, dynamic>{
+          'model': normalizeLiveCallModel(session.model),
+        },
+      };
+      socket.add(jsonEncode(setup));
+      await _setupComplete!.future.timeout(setupTimeout);
+    } on TimeoutException {
+      await _failConnect(LiveCallFailure.network);
+    } on LiveCallException {
+      await close();
+      rethrow;
+    } catch (_) {
+      await _failConnect(LiveCallFailure.network);
+    }
+  }
+
+  Future<void> _failConnect(LiveCallFailure failure) async {
+    await close();
+    throw LiveCallException(failure);
+  }
+
+  @override
+  Future<void> sendAudio(Uint8List pcm) async {
+    final socket = _socket;
+    if (_closing || socket == null || !_setupDone) return;
+    try {
+      socket.add(
+        jsonEncode(<String, dynamic>{
+          'realtimeInput': <String, dynamic>{
+            'audio': <String, dynamic>{
+              'mimeType': 'audio/pcm;rate=16000',
+              'data': base64Encode(pcm),
+            },
+          },
+        }),
+      );
+    } catch (_) {
+      // Send failures are surfaced through socket close/error.
+    }
+  }
+
+  @override
+  Future<void> sendActivityStart() => _sendActivity(const <String, dynamic>{
+    'activityStart': <String, dynamic>{},
+  });
+
+  @override
+  Future<void> sendActivityEnd() => _sendActivity(const <String, dynamic>{
+    'activityEnd': <String, dynamic>{},
+  });
+
+  Future<void> _sendActivity(Map<String, dynamic> signal) async {
+    final socket = _socket;
+    if (_closing || socket == null || !_setupDone || !_manualActivity) return;
+    try {
+      socket.add(jsonEncode(<String, dynamic>{'realtimeInput': signal}));
+      onActivityWrite?.call(signal.keys.first);
+    } catch (_) {
+      // Send failures are surfaced through socket close/error.
+    }
+  }
+
+  /// Empty `clientContent` with `turnComplete: false`: per the Live API a
+  /// client content message interrupts the current generation, and with no
+  /// turns and no completion it asks for no new reply. Automatic sessions
+  /// only (manual sessions cancel with `activityStart`).
+  @override
+  Future<void> cancelGeneration() async {
+    final socket = _socket;
+    if (_closing || socket == null || !_setupDone || _manualActivity) return;
+    try {
+      socket.add(
+        jsonEncode(<String, dynamic>{
+          'clientContent': <String, dynamic>{'turnComplete': false},
+        }),
+      );
+      onActivityWrite?.call('cancelGeneration');
+    } catch (_) {
+      // Send failures are surfaced through socket close/error.
+    }
+  }
+
+  /// `realtimeInput.audioStreamEnd`, which the Live API allows only while
+  /// automatic activity detection is on.
+  @override
+  Future<void> sendAudioStreamEnd() async {
+    final socket = _socket;
+    if (_closing || socket == null || !_setupDone || _manualActivity) return;
+    try {
+      socket.add(
+        jsonEncode(<String, dynamic>{
+          'realtimeInput': <String, dynamic>{'audioStreamEnd': true},
+        }),
+      );
+      onActivityWrite?.call('audioStreamEnd');
+    } catch (_) {
+      // Send failures are surfaced through socket close/error.
+    }
+  }
+
+  /// One typed user turn as `clientContent` with `turnComplete`. Only the
+  /// person's own words are sent; instructions stay in the server-owned setup.
+  /// Whether the constrained endpoint accepts `clientContent` for this token
+  /// is a server-side fact to confirm on the device (see the hand-off).
+  @override
+  Future<bool> sendText(String text) async {
+    final socket = _socket;
+    final message = text.trim();
+    if (_closing || socket == null || !_setupDone || message.isEmpty) {
+      return false;
+    }
+    try {
+      socket.add(
+        jsonEncode(<String, dynamic>{
+          'clientContent': <String, dynamic>{
+            'turns': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'role': 'user',
+                'parts': <Map<String, dynamic>>[
+                  <String, dynamic>{'text': message},
+                ],
+              },
+            ],
+            'turnComplete': true,
+          },
+        }),
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<void> close() async {
+    _closing = true;
+    _setupDone = false;
+    final completer = _setupComplete;
+    if (completer != null && !completer.isCompleted) {
+      completer.completeError(const LiveCallException(LiveCallFailure.closed));
+    }
+    final sub = _subscription;
+    _subscription = null;
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
+    final socket = _socket;
+    _socket = null;
+    if (socket != null) {
+      try {
+        await socket.close();
+      } catch (_) {}
+    }
+  }
+
+  void _onSocketError(Object error) {
+    if (_closing) return;
+    final failure = _classifyConnectError(error);
+    final completer = _setupComplete;
+    if (completer != null && !completer.isCompleted) {
+      completer.completeError(LiveCallException(failure));
+      return;
+    }
+    _events.add(LiveCallEnded(failure));
+  }
+
+  void _onSocketDone() {
+    if (_closing) return;
+    final completer = _setupComplete;
+    if (completer != null && !completer.isCompleted) {
+      completer.completeError(const LiveCallException(LiveCallFailure.network));
+      return;
+    }
+    _events.add(const LiveCallEnded(LiveCallFailure.closed));
+  }
+
+  void _onMessage(dynamic raw) {
+    if (_closing) return;
+    final Map<String, dynamic> message;
+    try {
+      if (raw is String) {
+        final decoded = jsonDecode(raw);
+        if (decoded is! Map<String, dynamic>) return;
+        message = decoded;
+      } else if (raw is List<int>) {
+        final decoded = jsonDecode(utf8.decode(raw));
+        if (decoded is! Map<String, dynamic>) return;
+        message = decoded;
+      } else {
+        return;
+      }
+    } catch (_) {
+      return;
+    }
+
+    if (message.containsKey('setupComplete')) {
+      _setupDone = true;
+      final completer = _setupComplete;
+      if (completer != null && !completer.isCompleted) {
+        completer.complete();
+      }
+      return;
+    }
+
+    final serverContent = message['serverContent'];
+    if (serverContent is Map<String, dynamic>) {
+      _handleServerContent(serverContent);
+      return;
+    }
+
+    final goAway = message['goAway'];
+    if (goAway is Map<String, dynamic>) {
+      _events.add(const LiveCallEndingSoon(null));
+    }
+  }
+
+  void _handleServerContent(Map<String, dynamic> content) {
+    final interrupted = content['interrupted'] == true;
+    if (interrupted) {
+      // The socket is ordered and Gemini discards the interrupted generation,
+      // so content after this belongs to the replacement reply. See
+      // [LiveCallTurnTagger] for why the id cannot wait for `turnComplete`.
+      _events.add(LiveCallInterrupted(turnId: _turns.interrupted()));
+    }
+
+    // Low-latency interim text while the person is still speaking, when the
+    // model sends it. Counted (names only) so a device log shows whether the
+    // configured model emits it at all.
+    final interimTranscription = content['interimInputTranscription'];
+    if (interimTranscription is Map<String, dynamic>) {
+      final text = interimTranscription['text'];
+      if (text is String && text.isNotEmpty) {
+        interimTranscriptions++;
+        _events.add(LiveCallUserSpeech(text, interim: true));
+      }
+    }
+
+    final inputTranscription = content['inputTranscription'];
+    if (inputTranscription is Map<String, dynamic>) {
+      final text = inputTranscription['text'];
+      if (text is String && text.isNotEmpty) {
+        _events.add(
+          LiveCallUserSpeech(
+            text,
+            finished: inputTranscription['finished'] == true,
+          ),
+        );
+      }
+    }
+
+    final outputTranscription = content['outputTranscription'];
+    if (outputTranscription is Map<String, dynamic>) {
+      final text = outputTranscription['text'];
+      if (text is String && text.isNotEmpty) {
+        _events.add(
+          LiveCallModelSpeech(
+            text,
+            finished: outputTranscription['finished'] == true,
+            turnId: _turns.content(),
+          ),
+        );
+      }
+    }
+
+    final modelTurn = content['modelTurn'];
+    if (modelTurn is Map<String, dynamic>) {
+      final parts = modelTurn['parts'];
+      if (parts is List) {
+        for (final part in parts) {
+          if (part is! Map<String, dynamic>) continue;
+          final inlineData = part['inlineData'];
+          if (inlineData is! Map<String, dynamic>) continue;
+          final mimeType = inlineData['mimeType'];
+          if (mimeType is String && !mimeType.startsWith('audio/pcm')) {
+            continue;
+          }
+          final data = inlineData['data'];
+          if (data is! String || data.isEmpty) continue;
+          try {
+            _events.add(
+              LiveCallAudio(
+                Uint8List.fromList(base64Decode(data)),
+                turnId: _turns.content(),
+              ),
+            );
+          } catch (_) {
+            // Malformed audio chunk: ignore, do not expose payload.
+          }
+        }
+      }
+    }
+
+    if (content['turnComplete'] == true) {
+      _events.add(LiveCallTurnComplete(turnId: _turns.turnComplete()));
+    }
+  }
+
+  static LiveCallFailure _classifyConnectError(Object error) {
+    final redacted = redactLiveCallEndpoint(error.toString()).toLowerCase();
+    if (redacted.contains('401') ||
+        redacted.contains('403') ||
+        redacted.contains('unauthorized') ||
+        redacted.contains('forbidden') ||
+        redacted.contains('permission')) {
+      return LiveCallFailure.configuration;
+    }
+    if (redacted.contains('429') ||
+        redacted.contains('quota') ||
+        redacted.contains('resource_exhausted')) {
+      return LiveCallFailure.quota;
+    }
+    if (redacted.contains('503') || redacted.contains('unavailable')) {
+      return LiveCallFailure.network;
+    }
+    if (redacted.contains('socket') ||
+        redacted.contains('network') ||
+        redacted.contains('connection') ||
+        redacted.contains('timed out') ||
+        redacted.contains('timeout')) {
+      return LiveCallFailure.network;
+    }
+    return LiveCallFailure.unknown;
+  }
+}
+
+/// Credentials returned by the app backend for a server-owned Live Call.
+class ServerLiveCallSession {
+  const ServerLiveCallSession({
+    required this.token,
+    required this.model,
+    required this.newSessionExpireTime,
+    required this.expireTime,
+    this.manualActivity = false,
+    this.voice,
+  });
+
+  /// The Worker answered `activityDetection: "manual"` for this session.
+  final bool manualActivity;
+
+  /// The voice the Worker applied, when it reports one.
+  final String? voice;
+  final String token;
+  final String model;
+  final DateTime newSessionExpireTime;
+  final DateTime expireTime;
+}
+
+String normalizeLiveCallModel(String model) {
+  final trimmed = model.trim();
+  if (trimmed.isEmpty) return trimmed;
+  return trimmed.startsWith('models/') ? trimmed : 'models/$trimmed';
+}
+
+LiveCallFailure classifyServerSessionError(Object error) {
+  if (error is LiveCallException) return error.failure;
+  final raw = error.toString();
+  // DioException.toString() can include URL; redact before classifying.
+  final redacted = redactLiveCallEndpoint(raw).toLowerCase();
+  if (redacted.contains('status code of 401') || redacted.contains('401')) {
+    return LiveCallFailure.configuration;
+  }
+  if (redacted.contains('status code of 404') || redacted.contains('404')) {
+    return LiveCallFailure.configuration;
+  }
+  if (redacted.contains('status code of 503') || redacted.contains('503')) {
+    return LiveCallFailure.network;
+  }
+  if (redacted.contains('status code of 429') || redacted.contains('429')) {
+    return LiveCallFailure.quota;
+  }
+  if (redacted.contains('socket') ||
+      redacted.contains('timeout') ||
+      redacted.contains('network')) {
+    return LiveCallFailure.network;
+  }
+  return LiveCallFailure.unknown;
+}

@@ -1,0 +1,5 @@
+#include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"
+#include "Generated.xcconfig"
+
+GOOGLE_REVERSED_CLIENT_ID = com.googleusercontent.apps.local-preview
+#include? "FirebaseBeta.xcconfig"

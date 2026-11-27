@@ -1,0 +1,38 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "christian-companion-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
+
+  // Set MODEL_FAST and MODEL_DEEP in Worker dashboard settings. The Gemini service supplies defaults.
+  "keep_vars": true,
+  "workers_dev": true,
+  "preview_urls": false,
+  "triggers": { "crons": ["0 3 * * *"] },
+
+  // Runtime flags
+  "vars": {
+    "USE_RAG": "false",
+    "AI_GATEWAY_BASE_URL": "https://gateway.ai.cloudflare.com/v1/6acbb4ceaec48a3a0908da488bd7313b/christian-companion/google-ai-studio",
+    "EMBEDDING_MODEL": "gemini-embedding-001",
+    "FREE_DAILY_TEXT_LIMIT": "10",
+    "FREE_DAILY_MEDIA_LIMIT": "3"
+  },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "christian-companion-db",
+      "database_id": "b3d7c061-7fc2-4ef8-8543-0296229e6fb9",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  "vectorize": [
+    {
+      "binding": "VECTORIZE",
+      "index_name": "bible-rag"
+    }
+  ]
+}

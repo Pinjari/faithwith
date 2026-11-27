@@ -1,0 +1,283 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:christian_companion_app/core/live_call/live_call_controller.dart';
+import 'package:christian_companion_app/core/live_call/live_call_server_transport.dart';
+import 'package:christian_companion_app/core/live_call/live_call_transport.dart';
+import 'package:christian_companion_app/core/worker_api.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'support/fakes.dart';
+
+void main() {
+  test(
+    'transport selector uses the private server mode by default contract',
+    () {
+      final api = FakeWorkerApi();
+      expect(
+        createLiveCallTransport(
+          mode: 'server',
+          model: 'ignored-client-model',
+          voiceName: 'ignored-client-voice',
+          api: api,
+        ),
+        isA<ServerLiveCallTransport>(),
+      );
+    },
+  );
+
+  test('Firebase transport is available only when explicitly selected', () {
+    expect(
+      createLiveCallTransport(
+        mode: 'firebase',
+        model: 'test-model',
+        voiceName: 'test-voice',
+        api: null,
+      ),
+      isA<FirebaseLiveCallTransport>(),
+    );
+  });
+
+  test('unknown mode and missing Worker API fail closed', () {
+    expect(
+      () => createLiveCallTransport(
+        mode: 'other',
+        model: 'm',
+        voiceName: 'v',
+        api: FakeWorkerApi(),
+      ),
+      throwsA(isA<LiveCallException>()),
+    );
+    expect(
+      () => createLiveCallTransport(
+        mode: 'server',
+        model: 'm',
+        voiceName: 'v',
+        api: null,
+      ),
+      throwsA(isA<LiveCallException>()),
+    );
+  });
+
+  test(
+    'each connect gets a fresh token and waits for setup before audio',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final received = <Map<String, dynamic>>[];
+      final socketReady = Completer<WebSocket>();
+      final setupReceived = Completer<void>();
+      server.listen((request) async {
+        final socket = await WebSocketTransformer.upgrade(request);
+        if (!socketReady.isCompleted) socketReady.complete(socket);
+        socket.listen((raw) {
+          if (raw is String) {
+            final message = jsonDecode(raw) as Map<String, dynamic>;
+            received.add(message);
+            if (message.containsKey('setup') && !setupReceived.isCompleted) {
+              setupReceived.complete();
+            }
+          }
+        });
+      });
+
+      final api = _SessionApi();
+      final base = Uri.parse('ws://${server.address.address}:${server.port}');
+      final transport = ServerLiveCallTransport(
+        sessionFactory: () async {
+          final session = await api.createLiveCallSession();
+          return ServerLiveCallSession(
+            token: session.token,
+            model: session.model,
+            newSessionExpireTime: session.newSessionExpireTime,
+            expireTime: session.expireTime,
+          );
+        },
+        endpoint: base.toString(),
+      );
+      final events = <LiveCallEvent>[];
+      final subscription = transport.events.listen(events.add);
+
+      final connecting = transport.connect();
+      final socket = await socketReady.future;
+      await setupReceived.future;
+      await transport.sendAudio(Uint8List.fromList([1, 2]));
+      expect(received, hasLength(1), reason: 'only setup may be sent pre-ack');
+      expect(received.first.keys, contains('setup'));
+
+      socket.add(jsonEncode({'setupComplete': <String, dynamic>{}}));
+      await connecting;
+      await transport.sendAudio(Uint8List.fromList([1, 2]));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(received, hasLength(2));
+      expect(received.first, {
+        'setup': {'model': 'models/server-model'},
+      });
+      expect(received.last.keys, contains('realtimeInput'));
+      expect(api.calls, 1);
+
+      await transport.close();
+      await subscription.cancel();
+
+      final retry = ServerLiveCallTransport(
+        sessionFactory: () async {
+          final session = await api.createLiveCallSession();
+          return ServerLiveCallSession(
+            token: session.token,
+            model: session.model,
+            newSessionExpireTime: session.newSessionExpireTime,
+            expireTime: session.expireTime,
+          );
+        },
+        endpoint: 'ws://127.0.0.1:1',
+        connectTimeout: const Duration(milliseconds: 50),
+      );
+      await expectLater(retry.connect(), throwsA(isA<LiveCallException>()));
+      expect(api.calls, 2);
+      await server.close(force: true);
+    },
+  );
+
+  test(
+    'failed private setup does not silently fall back and can be retried',
+    () async {
+      var sessionCalls = 0;
+      var connections = 0;
+      final failing = ServerLiveCallTransport(
+        sessionFactory: () async {
+          sessionCalls++;
+          return ServerLiveCallSession(
+            token: 'in-memory-only',
+            model: 'model',
+            newSessionExpireTime: DateTime.utc(2030),
+            expireTime: DateTime.utc(2030, 1, 1, 0, 5),
+          );
+        },
+        endpoint: 'ws://127.0.0.1:1',
+        connectTimeout: const Duration(milliseconds: 50),
+        webSocketConnector:
+            (
+              url, {
+              protocols,
+              headers,
+              compression = CompressionOptions.compressionDefault,
+            }) async {
+              connections++;
+              throw const SocketException('offline');
+            },
+      );
+      await expectLater(failing.connect(), throwsA(isA<LiveCallException>()));
+      expect(sessionCalls, 1);
+      expect(connections, 1);
+
+      final api = FakeWorkerApi()
+        ..liveCallSessionFailure = StateError('temporary');
+      final selected = createLiveCallTransport(
+        mode: 'server',
+        model: 'm',
+        voiceName: 'v',
+        api: api,
+      ) as ServerLiveCallTransport;
+      await expectLater(selected.connect(), throwsA(isA<LiveCallException>()));
+      expect(api.liveCallSessionCalls, 1);
+      await selected.close();
+    },
+  );
+  _replacementAfterInterruptTest();
+}
+
+void _replacementAfterInterruptTest() {
+  test('protocol: a replacement after interrupted (no turnComplete for the '
+      'cancelled turn) arrives with a new turn id', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final socketReady = Completer<WebSocket>();
+    server.listen((request) async {
+      final socket = await WebSocketTransformer.upgrade(request);
+      socket.listen((_) {});
+      if (!socketReady.isCompleted) socketReady.complete(socket);
+    });
+    final api = _SessionApi();
+    final transport = ServerLiveCallTransport(
+      sessionFactory: () async {
+        final session = await api.createLiveCallSession();
+        return ServerLiveCallSession(
+          token: session.token,
+          model: session.model,
+          newSessionExpireTime: session.newSessionExpireTime,
+          expireTime: session.expireTime,
+        );
+      },
+      endpoint: 'ws://${server.address.address}:${server.port}',
+    );
+    final events = <LiveCallEvent>[];
+    final subscription = transport.events.listen(events.add);
+    final connecting = transport.connect();
+    final socket = await socketReady.future;
+    socket.add(jsonEncode({'setupComplete': <String, dynamic>{}}));
+    await connecting;
+
+    Map<String, dynamic> audioPart() => {
+      'serverContent': {
+        'modelTurn': {
+          'parts': [
+            {
+              'inlineData': {
+                'mimeType': 'audio/pcm;rate=24000',
+                'data': base64Encode([1, 2]),
+              },
+            },
+          ],
+        },
+      },
+    };
+    socket.add(jsonEncode(audioPart()));
+    socket.add(
+      jsonEncode({
+        'serverContent': {'interrupted': true},
+      }),
+    );
+    socket.add(jsonEncode(audioPart()));
+    socket.add(
+      jsonEncode({
+        'serverContent': {'turnComplete': true},
+      }),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    final audioIds = events.whereType<LiveCallAudio>().map((e) => e.turnId);
+    expect(audioIds, [0, 1]);
+    expect(events.whereType<LiveCallInterrupted>().single.turnId, 0);
+    expect(events.whereType<LiveCallTurnComplete>().single.turnId, 1);
+
+    await transport.close();
+    await subscription.cancel();
+    await server.close(force: true);
+  });
+}
+
+class _SessionApi extends WorkerApi {
+  _SessionApi() : super(Dio(), () async => 'unused');
+
+  int calls = 0;
+
+  final List<bool> manualRequests = [];
+
+  @override
+  Future<LiveCallSessionInfo> createLiveCallSession({
+    bool requestManualActivity = false,
+    String? voice,
+    String? resumeId,
+    bool capture = false,n
+  }) async {
+    calls++;
+    manualRequests.add(requestManualActivity);
+    return LiveCallSessionInfo(
+      token: 'fresh-$calls',
+      model: 'server-model',
+      newSessionExpireTime: DateTime.utc(2030),
+      expireTime: DateTime.utc(2030, 1, 1, 0, 5),
+    );
+  }
+}

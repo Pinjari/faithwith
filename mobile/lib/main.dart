@@ -1,0 +1,47 @@
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'app.dart';
+import 'core/auth_gate.dart';
+import 'core/live_call/live_call_setup.dart';
+import 'core/theme.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  if (const bool.fromEnvironment('OFFLINE_PREVIEW')) {
+    runApp(const ProviderScope(child: CompanionApp()));
+    return;
+  }
+  try {
+    final options = betaFirebaseOptions();
+    await Firebase.initializeApp(options: options);
+    // Only runs when the build has --dart-define=LIVE_CALL=true; App Check is
+    // required by Firebase AI Logic for the Live Call prototype and is not used
+    // anywhere else in the app.
+    await LiveCallSetup.activate();
+    runApp(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: CompanionTheme.light(),
+        darkTheme: CompanionTheme.dark(),
+        themeMode: ThemeMode.system,
+        home: AuthGate(auth: FirebaseAuth.instance),
+      ),
+    );
+  } catch (_) {
+    runApp(
+      const MaterialApp(
+        debugShowCheckedModeBanner: false,
+        home: Scaffold(
+          body: Center(
+            child: Text(
+              'Firebase setup is required. See the beta setup guide.',
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

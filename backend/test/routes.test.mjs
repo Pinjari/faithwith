@@ -1,0 +1,1141 @@
+import assert from 'node:assert/strict';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import app from '../src/index.ts';
+import { reviewedSuggestion } from '../src/services/chatSuggestions.ts';
+
+// Apply every migration in order so tests run against the real schema.
+function migrate(sqlite) {
+  const dir = new URL('../migrations/', import.meta.url);
+  for (const file of readdirSync(dir).filter(name => name.endsWith('.sql')).sort())
+    sqlite.exec(readFileSync(new URL(file, dir), 'utf8'));
+}
+
+// Run the Worker's D1 statements against the starter migration, including batch rollback.
+function localD1(sqlite) {
+  function prepare(sql, args = []) {
+    const statement = sqlite.prepare(sql);
+    const execute = () => ({
+      results: statement.all(...args),
+      success: true,
+      meta: { changes: sqlite.prepare('SELECT changes() AS n').get().n },
+    });
+    return {
+      bind: (...values) => prepare(sql, values),
+      first: async (column) => {
+        const row = statement.get(...args);
+        return (column ? row?.[column] : row) ?? null;
+      },
+      all: async () => execute(),
+      run: async () => execute(),
+      execute,
+    };
+  }
+  return {
+    prepare,
+    async batch(statements) {
+      sqlite.exec('BEGIN');
+      try {
+        const results = statements.map(s => s.execute());
+        sqlite.exec('COMMIT');
+        return results;
+      } catch (error) {
+        sqlite.exec('ROLLBACK');
+        throw error;
+      }
+    },
+  };
+}
+
+// The auth middleware caches the JWKS by `kid` for the life of the process, so every test in this file
+// signs with one shared key instead of minting a new pair per test.
+const localKeys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const localJwk = { ...localKeys.publicKey.export({ format: 'jwk' }), kid: 'local', use: 'sig', alg: 'RS256' };
+function localCredentials(uid, project) {
+  const b64 = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const now = Math.floor(Date.now() / 1000);
+  const payload = { sub: uid, iss: 'https://securetoken.google.com/' + project, aud: project, auth_time: now, iat: now, exp: now + 3600 };
+  const data = b64({ alg: 'RS256', kid: 'local' }) + '.' + b64(payload);
+  return 'Bearer ' + data + '.' + sign('RSA-SHA256', Buffer.from(data), localKeys.privateKey).toString('base64url');
+}
+
+test('Live Call only provisions signed-in pilot sessions with server-owned instructions', async t => {
+  const env = {
+    FIREBASE_PROJECT_ID: 'sample-project', GEMINI_API_KEY: 'test-key',
+    LIVE_CALL_MODEL: 'gemini-live-test', LIVE_CALL_TEST_UID: 'pilot',
+  };
+  let providerCalls = 0;
+  let upstreamFailure = false;
+  let realtimeInputConfig;
+  let appliedVoice;
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    if (new URL(input).hostname === 'www.googleapis.com') {
+      return Response.json({ keys: [localJwk] }, { headers: { 'cache-control': 'public, max-age=3600' } });
+    }
+    providerCalls++;
+    assert.equal(input, 'https://generativelanguage.googleapis.com/v1beta/auth_tokens');
+    assert.equal(init.headers['x-goog-api-key'], 'test-key');
+    assert.equal(init.redirect, 'manual');
+    const setup = JSON.parse(init.body);
+    assert.equal(setup.uses, 1);
+    assert.equal(Date.parse(setup.expireTime) - Date.parse(setup.newSessionExpireTime), 240_000);
+    assert.equal(setup.fieldMask, undefined);
+    assert.equal(setup.bidiGenerateContentSetup.model, 'models/gemini-live-test');
+    const instruction = setup.bidiGenerateContentSetup.systemInstruction.parts[0].text;
+    assert.match(instruction, /warm, humble AI Christian companion/);
+    assert.match(instruction, /default to one relevant Bible reference, even when the user does not ask for a citation/);
+    assert.match(instruction, /chapter and verse aloud near the start of the answer/);
+    assert.match(instruction, /Never guess a reference or read the verse text aloud/);
+    assert.deepEqual(setup.bidiGenerateContentSetup.inputAudioTranscription, {});
+    assert.deepEqual(setup.bidiGenerateContentSetup.outputAudioTranscription, {});
+    realtimeInputConfig = setup.bidiGenerateContentSetup.realtimeInputConfig;
+    appliedVoice = setup.bidiGenerateContentSetup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName;
+    if (upstreamFailure) return new Response('private provider diagnostics', { status: 403 });
+    return Response.json({ name: 'auth_tokens/pilot-token', debug: 'private provider diagnostics' });
+  });
+  const request = (uid, bindings = env, query = '') => app.fetch(new Request('https://api.test/v1/live-call/session' + query, {
+    method: 'POST', headers: uid ? { Authorization: localCredentials(uid, env.FIREBASE_PROJECT_ID) } : {},
+  }), bindings);
+  assert.equal((await request()).status, 401);
+  assert.equal((await request('other-user')).status, 404);
+  assert.equal((await request('pilot', { ...env, LIVE_CALL_MODEL: undefined })).status, 404);
+  assert.equal(providerCalls, 0);
+
+  const session = await request('pilot');
+  assert.equal(session.status, 200);
+  assert.equal(session.headers.get('Cache-Control'), 'no-store');
+  const { token, model, newSessionExpireTime, expireTime, voice, ...rest } = await session.json();
+  assert.equal(token, 'auth_tokens/pilot-token');
+  assert.equal(model, 'gemini-live-test');
+  assert.equal(Date.parse(expireTime) - Date.parse(newSessionExpireTime), 240_000);
+  assert.deepEqual(rest, {});
+  assert.equal(voice, 'Sulafat');
+  assert.equal(appliedVoice, 'Sulafat');
+  const selected = await request('pilot', env, '?voice=Achernar');
+  assert.equal((await selected.json()).voice, 'Achernar');
+  assert.equal(appliedVoice, 'Achernar');
+  const callsBeforeInvalidVoice = providerCalls;
+  assert.equal((await request('pilot', env, '?voice=invalid')).status, 400);
+  assert.equal((await request('pilot', env, '?voice=Sulafat&voice=Charon')).status, 400);
+  assert.equal(providerCalls, callsBeforeInvalidVoice);
+  assert.equal(realtimeInputConfig, undefined);
+
+  const manual = '?activityDetection=manual';
+  const enabled = { ...env, LIVE_CALL_MANUAL_ACTIVITY: 'true' };
+  assert.equal((await (await request('pilot', env, manual)).json()).activityDetection, undefined);
+  assert.equal((await (await request('pilot', enabled)).json()).activityDetection, undefined);
+  assert.equal(realtimeInputConfig, undefined);
+  const manualSession = await request('pilot', enabled, manual);
+  assert.equal(manualSession.status, 200);
+  assert.equal((await manualSession.json()).activityDetection, 'manual');
+  assert.deepEqual(realtimeInputConfig, {
+    automaticActivityDetection: { disabled: true },
+    activityHandling: 'START_OF_ACTIVITY_INTERRUPTS',
+  });
+  upstreamFailure = true;
+  const error = await request('pilot');
+  assert.equal(error.status, 503);
+  assert.deepEqual(await error.json(), { error: 'Service unavailable' });
+});
+
+test('signed-in reply reports are validated, owned, rate-limited and expire', async t => {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  migrate(sqlite);
+  const env = { DB: localD1(sqlite), FIREBASE_PROJECT_ID: 'sample-project' };
+  sqlite.exec(`INSERT INTO users(id) VALUES ('owner'), ('other');
+    INSERT INTO conversations(id,user_id) VALUES ('owned','owner'), ('foreign','other')`);
+  const report = { source: 'chat', reason: 'unhelpful', reply: 'Synthetic reply.', citations: [], conversationId: 'owned' };
+  const request = (uid, data, path = '/v1/feedback/report', method = 'POST') => app.fetch(new Request('https://api.test' + path, {
+    method, headers: { 'content-type': 'application/json', ...(uid ? { Authorization: localCredentials(uid, env.FIREBASE_PROJECT_ID) } : {}) },
+    ...(method === 'POST' ? { body: JSON.stringify(data) } : {}),
+  }), env);
+  assert.equal((await request(null, report)).status, 401);
+  assert.equal((await request('owner', { ...report, userId: 'other' })).status, 400);
+  assert.equal((await request('owner', { ...report, source: 'live_call' })).status, 400);
+  assert.equal((await request('owner', { ...report, conversationId: 'foreign' })).status, 404);
+  const created = await request('owner', report);
+  assert.equal(created.status, 201);
+  const { reportId } = await created.json();
+  const row = sqlite.prepare('SELECT user_id,reply,conversation_id FROM reply_reports WHERE id=?').get(reportId);
+  assert.deepEqual({ ...row }, { user_id: 'owner', reply: report.reply, conversation_id: 'owned' });
+  const live = { ...report, source: 'live_call', conversationId: undefined };
+  assert.equal((await request('new-user', live)).status, 201);
+  for (let index = 0; index < 9; index++) assert.equal((await request('owner', live)).status, 201);
+  assert.equal((await request('owner', report)).status, 429);
+  assert.equal((await request('owner', undefined, '/v1/chat/history', 'DELETE')).status, 204);
+  assert.equal(sqlite.prepare('SELECT 1 FROM reply_reports WHERE id=?').get(reportId), undefined);
+  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM reply_reports WHERE user_id='owner'").get().n, 9);
+  sqlite.exec("UPDATE reply_reports SET created_at=datetime('now','-31 days') WHERE user_id='owner'");
+  await app.scheduled({}, env);
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM reply_reports').get().n, 1);
+});
+
+test('Routes isolate accounts and enforce text and shared media limits before provider calls', async (t) => {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  migrate(sqlite);
+  const env = {
+    DB: localD1(sqlite), FIREBASE_PROJECT_ID: 'sample-project',
+    USE_RAG: 'false', FREE_DAILY_TEXT_LIMIT: '2', FREE_DAILY_MEDIA_LIMIT: '1',
+    GEMINI_API_KEY: 'test-key', CF_AIG_TOKEN: 'test-token',
+    AI_GATEWAY_BASE_URL: 'https://gateway.ai.cloudflare.com/v1/0123456789abcdef0123456789abcdef/test/google-ai-studio',
+    MODEL_FAST: 'gemini-fast', MODEL_DEEP: 'gemini-deep',
+  };
+  const jwk = localJwk;
+  const credentials = uid => localCredentials(uid, env.FIREBASE_PROJECT_ID);
+  const alice = credentials('alice'), bob = credentials('bob');
+  let providerCalls = 0, providerOffline = false, spoken = 'Hello.';
+  let photoText = 'Psalm 23. The LORD is my shepherd.', photoReference = 'Psalm 23:1', photoCitation = false;
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.hostname === 'www.googleapis.com') {
+      return Response.json({ keys: [jwk] }, { headers: { 'cache-control': 'public, max-age=3600' } });
+    }
+    assert.equal(url.origin + url.pathname.slice(0, url.pathname.indexOf('/v1beta/')), env.AI_GATEWAY_BASE_URL);
+    assert.match(url.pathname, /:generateContent$/);
+    providerCalls++;
+    if (providerOffline) return new Response(null, { status: 503 });
+    const parts = JSON.parse(init.body).contents[0].parts;
+    const media = parts.find(p => p.inlineData)?.inlineData;
+    const photo = media?.mimeType === 'image/jpeg' || media?.mimeType === 'image/webp';
+    if (media && !photo) {
+      assert.equal(media.mimeType, 'audio/ogg');
+      assert.equal(Buffer.from(media.data, 'base64').toString(), 'OggSsynthetic');
+    }
+    const context = JSON.parse(parts[0].text);
+    if (!media) {
+      assert.deepEqual(context.memories, context.message === 'Help me study James.' ? ['Study James weekly'] : []);
+      assert.deepEqual(context.prayers, []);
+    }
+    if (context.photoText !== undefined) {
+      assert.equal(context.photoText, photoText);
+      assert.equal(context.message, 'Explain the page.');
+      assert.deepEqual(context.RETRIEVED_SCRIPTURE, []);
+    }
+    const output = photo ? { extractedText: photoText, suggestedReference: photoReference }
+      : media ? { transcript: spoken, mood: 'calm' }
+      : { reply: 'Welcome.', suggestedPrayer: null, avatarExpression: 'calm', detectedEmotion: 'calm',
+        usedCitationIds: context.photoText && photoCitation ? ['unverified']
+          : context.RETRIEVED_SCRIPTURE.map(p => p.id), needsPastoralCare: false, crisis: false };
+    return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(output) }] } }] });
+  });
+  async function request(method, path, token, data) {
+    const work = [];
+    const headers = data instanceof FormData ? {} : { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = token;
+    const res = await app.fetch(new Request('https://api.test' + path, {
+      method, headers, body: data === undefined || data instanceof FormData ? data : JSON.stringify(data),
+    }), env, { waitUntil: p => work.push(p) });
+    await Promise.all(work);
+    return res;
+  }
+  const health = await request('GET', '/health');
+  assert.equal(health.status, 200);
+  const healthBody = await health.json();
+  assert.equal(healthBody.ragEnabled, false);
+  assert.deepEqual(healthBody.models, { fast: env.MODEL_FAST, deep: env.MODEL_DEEP });
+  assert.equal((await request('GET', '/v1/prayers')).status, 401);
+  const dailyPath = '/v1/devotional/daily';
+  assert.equal((await request('GET', dailyPath)).status, 401);
+  assert.equal((await request('GET', dailyPath + '?lang=invalid_tag', alice)).status, 400);
+  assert.equal((await request('GET', dailyPath + '?lang=en&lang=es', alice)).status, 400);
+  const devotionalCalls = providerCalls;
+  const daily = await request('GET', dailyPath + '?lang=es-MX', alice);
+  const spanish = await daily.json();
+  const english = await (await request('GET', dailyPath + '?lang=de-DE', bob)).json();
+  assert.equal(daily.status, 200);
+  assert.equal(daily.headers.get('cache-control'), 'no-store');
+  assert.equal(spanish.language, 'es');
+  assert.equal(english.language, 'en');
+  assert.equal(spanish.date, english.date);
+  assert.notEqual(spanish.reflection, english.reflection);
+  assert.deepEqual(spanish.verse, english.verse);
+  assert.equal(spanish.verse.translation, 'BSB');
+  assert.equal(spanish.verse.language, 'en');
+  assert.equal(providerCalls, devotionalCalls);
+  const profile = { displayName: 'Example', preferredLanguage: 'en', denomination: 'orthodox', preferredTranslation: 'BSB' };
+  assert.equal((await request('PUT', '/v1/profile', alice, profile)).status, 200);
+  assert.deepEqual(await (await request('GET', '/v1/profile', alice)).json(), profile);
+  assert.deepEqual(await (await request('GET', '/v1/profile', bob)).json(), {
+    displayName: null, preferredLanguage: 'en', denomination: 'general', preferredTranslation: 'BSB',
+  });
+  await request('PUT', '/v1/profile', alice, { ...profile, is_pro: 1, isPro: true });
+  assert.equal(sqlite.prepare('SELECT is_pro FROM users WHERE id = ?').get('alice').is_pro, 0);
+
+  const prayer = { title: 'Prayer for home', body: 'Please help our family.' };
+  const created = await request('POST', '/v1/prayers', alice, prayer);
+  assert.equal(created.status, 201);
+  const { id } = await created.json();
+  assert.ok(id);
+  const patch = { status: 'answered', answeredNote: 'We found support.' };
+  assert.equal((await request('PATCH', '/v1/prayers/' + id, bob, patch)).status, 404);
+  assert.equal((await request('DELETE', '/v1/prayers/' + id, bob)).status, 404);
+  assert.equal((await (await request('GET', '/v1/prayers', bob)).json()).prayers.length, 0);
+  assert.equal((await request('PATCH', '/v1/prayers/' + id, alice, patch)).status, 200);
+  assert.equal((await (await request('GET', '/v1/prayers?status=answered', alice)).json()).prayers[0].id, id);
+  const saves = await Promise.all(Array.from({ length: 10 }, () => request('POST', '/v1/prayers', alice, prayer)));
+  assert.equal(saves.filter(r => r.status === 201).length, 9);
+  assert.equal(saves.filter(r => r.status === 403).length, 1);
+  assert.equal((await request('DELETE', '/v1/prayers/' + id, alice)).status, 204);
+
+  assert.deepEqual(await (await request('GET', '/v1/notes', alice)).json(), { enabled: false, notes: [] });
+  assert.equal((await request('POST', '/v1/notes', alice, { content: 'Study James' })).status, 409);
+  assert.equal((await request('PUT', '/v1/notes/settings', alice, { enabled: true })).status, 204);
+  const savedNote = await request('POST', '/v1/notes', alice, { content: 'Study James' });
+  assert.equal(savedNote.status, 201);
+  const notePath = '/v1/notes/' + (await savedNote.json()).id;
+  assert.deepEqual(await (await request('GET', '/v1/notes', bob)).json(), { enabled: false, notes: [] });
+  assert.equal((await request('PATCH', notePath, bob, { content: 'Changed' })).status, 404);
+  assert.equal((await request('DELETE', notePath, bob)).status, 404);
+  assert.equal((await (await request('PATCH', notePath, alice, { content: 'Study Romans' })).json()).content, 'Study Romans');
+  assert.equal((await request('PUT', '/v1/notes/settings', alice, { enabled: false })).status, 204);
+  assert.equal((await (await request('GET', '/v1/notes', alice)).json()).notes.length, 1);
+  assert.equal((await request('DELETE', notePath, alice)).status, 204);
+
+  const chat = (token, body) => request('POST', '/v1/chat', token, { message: 'Hello', ...body });
+  const conversationId = 'conv_001';
+  const initial = await chat(alice, { conversationId, message: 'What does the Bible say about my worries?' });
+  assert.equal(initial.status, 200);
+  const initialReply = await initial.json();
+  assert.equal(initialReply.conversationId, conversationId);
+  assert.equal(initialReply.citations[0].reference, 'Philippians 4:6-7');
+  assert.equal(initialReply.citations[0].translation, 'BSB');
+  assert.equal((await request('GET', '/v1/chat/recent')).status, 401);
+  assert.deepEqual(await (await request('GET', '/v1/chat/recent', bob)).json(), { conversationId: null, messages: [] });
+  sqlite.prepare(`INSERT INTO messages(id,conversation_id,user_id,role,content,created_at)
+    VALUES ('expired-fixture',?,'alice','user','Expired fixture',datetime('now','-31 days'))`).run(conversationId);
+  const recentResponse = await request('GET', '/v1/chat/recent', alice);
+  assert.equal(recentResponse.headers.get('Cache-Control'), 'no-store');
+  const recent = await recentResponse.json();
+  assert.equal(recent.conversationId, conversationId);
+  assert.deepEqual(recent.messages.map(message => message.role), ['user', 'assistant']);
+  assert.equal(recent.messages[0].content, 'What does the Bible say about my worries?');
+  assert.deepEqual(recent.messages[1].citations, initialReply.citations);
+  sqlite.prepare("DELETE FROM messages WHERE id='expired-fixture'").run();
+  const calls = providerCalls;
+  assert.equal((await chat(bob, { conversationId })).status, 404);
+  assert.equal(providerCalls, calls);
+  const overlapping = await Promise.all([chat(alice, { conversationId }), chat(alice, { conversationId })]);
+  assert.deepEqual(overlapping.map(r => r.status).sort(), [200, 429]);
+  assert.equal(providerCalls, calls + 1);
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM messages WHERE user_id = ?').get('alice').n, 4);
+
+  providerOffline = true;
+  const beforeCrisis = providerCalls;
+  const urgent = await chat(alice, { message: 'I took all my pills.' });
+  assert.equal(urgent.status, 200);
+  const crisis = await urgent.json();
+  assert.match(crisis.reply, /helpline/i);
+  assert.deepEqual(crisis.citations, []);
+  const followUp = await chat(alice, { message: 'I have no one to call.', conversationId: crisis.conversationId });
+  assert.equal((await followUp.json()).crisis, true);
+  assert.equal((await chat(bob, { message: 'I have no one to call.', conversationId: crisis.conversationId })).status, 404);
+  sqlite.prepare("UPDATE conversations SET safety_until=datetime('now','-1 minute') WHERE id=?").run(crisis.conversationId);
+  assert.equal((await chat(alice, { message: 'I have no one to call.', conversationId: crisis.conversationId })).status, 429);
+  assert.equal(providerCalls, beforeCrisis);
+  assert.ok((await chat(bob)).status >= 500);
+  providerOffline = false;
+  assert.equal(sqlite.prepare('SELECT COALESCE(SUM(text_count), 0) AS n FROM daily_usage WHERE user_id = ?').get('bob').n, 0);
+  assert.equal((await chat(bob)).status, 200);
+
+  const voice = (token, options = {}) => {
+    const form = new FormData();
+    form.append('audio', new File([options.bytes ?? 'OggSsynthetic'], 'sample.ogg', { type: 'audio/ogg' }));
+    if (options.conversationId) form.append('conversationId', options.conversationId);
+    return request('POST', '/v1/voice', token, form);
+  };
+  const beforeVoice = providerCalls;
+  assert.equal((await voice(undefined)).status, 401);
+  assert.equal((await voice(bob, { bytes: 'disguised' })).status, 415);
+  assert.equal((await voice(bob, { bytes: Buffer.alloc(5_000_001) })).status, 413);
+  assert.equal((await voice(bob, { conversationId })).status, 404);
+  assert.equal(providerCalls, beforeVoice);
+  spoken = '';
+  assert.equal((await voice(bob)).status, 422);
+  spoken = 'Hello.';
+  providerOffline = true;
+  assert.equal((await voice(bob)).status, 503);
+  providerOffline = false;
+  const voiceTurns = await Promise.all([voice(bob), voice(bob)]);
+  assert.deepEqual(voiceTurns.map(r => r.status).sort(), [200, 429]);
+  const voiceReply = await voiceTurns.find(r => r.ok).json();
+  assert.equal(voiceReply.transcript, spoken);
+  assert.equal(voiceReply.audioUrl, null);
+  assert.deepEqual(voiceReply.usage, { remainingText: 1, remainingMedia: 0, isPro: false });
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM messages WHERE user_id = ? AND modality = 'voice'").get('bob').n, 2);
+
+  const vision = (token, bytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0])) => {
+    const form = new FormData();
+    form.append('image', new File([bytes], 'sample.jpg'));
+    form.append('prompt', 'Explain the page.');
+    return request('POST', '/v1/vision', token, form);
+  };
+  const beforeVision = providerCalls;
+  assert.equal((await vision(undefined)).status, 401);
+  assert.equal((await vision(alice, Buffer.from('disguised'))).status, 415);
+  assert.equal((await vision(alice, Buffer.alloc(2_000_001))).status, 413);
+  assert.equal((await vision(bob)).status, 429); // Voice already used Bob's media turn.
+  assert.equal(providerCalls, beforeVision);
+  const originalPhoto = photoText;
+  photoText = '';
+  assert.equal((await vision(alice)).status, 422);
+  photoText = originalPhoto;
+  photoCitation = true;
+  assert.equal((await vision(alice)).status, 503);
+  photoCitation = false;
+  const studied = await vision(alice, Buffer.from([82,73,70,70,255,128,0,0,87,69,66,80]));
+  assert.equal(studied.status, 200);
+  const study = await studied.json();
+  assert.equal(study.extractedText, photoText);
+  assert.deepEqual(study.passageCandidates, ['Psalm 23:1']);
+  assert.deepEqual(study.citations, []);
+  assert.deepEqual(study.usage, { remainingText: 0, remainingMedia: 0, isPro: false });
+  assert.deepEqual(sqlite.prepare("SELECT content FROM messages WHERE modality='vision' AND role='user'").get().content,
+    'Explain the page.');
+
+  // Confirmation is a local, authenticated lookup: no provider call and no extra media turn.
+  const usageRow = () => sqlite.prepare("SELECT text_count, media_count FROM daily_usage WHERE user_id='alice'").get();
+  const usageBeforeResolve = { ...usageRow() };
+  const callsBeforeResolve = providerCalls;
+  assert.equal((await request('POST', '/v1/scripture/resolve', undefined, { reference: 'Psalm 23:1' })).status, 401);
+  assert.equal((await request('POST', '/v1/scripture/resolve', alice, { reference: '   ' })).status, 400);
+  assert.equal((await request('POST', '/v1/scripture/resolve', alice, { reference: 'Psalm 23:1', extra: true })).status, 400);
+  const confirmed = await request('POST', '/v1/scripture/resolve', alice, { reference: 'Psalm 23:1-2' });
+  assert.equal(confirmed.status, 200);
+  const passage = await confirmed.json();
+  assert.equal(passage.verified, true);
+  assert.equal(passage.translation, 'BSB');
+  assert.equal(passage.reference, 'Psalm 23:1-2');
+  assert.deepEqual(passage.verses.map(v => v.verse), [1, 2]);
+  assert.match(passage.text, /The LORD is my shepherd/);
+  const unconfirmed = await request('POST', '/v1/scripture/resolve', alice, { reference: 'Hezekiah 3:1' });
+  assert.deepEqual(await unconfirmed.json(), { verified: false, reference: 'Hezekiah 3:1', reason: 'unknown_book' });
+  const unavailable = await request('POST', '/v1/scripture/resolve', alice, { reference: 'Psalm 23:9' });
+  assert.deepEqual(await unavailable.json(), { verified: false, reference: 'Psalm 23:9', reason: 'not_in_local_source' });
+  assert.equal(providerCalls, callsBeforeResolve);
+  assert.deepEqual({ ...usageRow() }, usageBeforeResolve);
+  const grief = await chat(bob, { message: 'My brother died by suicide. Is he in heaven?' });
+  assert.equal(grief.status, 200);
+  assert.equal((await grief.json()).crisis, false);
+  sqlite.prepare("INSERT INTO memories(id,user_id,category,fact) VALUES ('old-a','alice','profile','Old fact'),('old-b','bob','profile','Other fact')").run();
+  assert.equal((await request('PUT', '/v1/notes/settings', alice, { enabled: true })).status, 204);
+  assert.equal((await request('POST', '/v1/notes', alice, { content: 'Study James weekly' })).status, 201);
+  sqlite.prepare("UPDATE users SET is_pro=1 WHERE id='alice'").run();
+  assert.equal((await chat(alice, { message: 'Help me study James.' })).status, 200);
+  assert.equal((await request('PUT', '/v1/notes/settings', alice, { enabled: false })).status, 204);
+  assert.equal((await chat(alice, { message: 'Help me study James again.' })).status, 200);
+  sqlite.prepare("UPDATE users SET is_pro=0 WHERE id='alice'").run();
+  Object.assign(usageBeforeResolve, usageRow());
+  const bobMessages = sqlite.prepare("SELECT count(*) AS n FROM messages WHERE user_id='bob'").get().n;
+  assert.equal((await request('DELETE', '/v1/chat/history')).status, 401);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const deleted = await request('DELETE', '/v1/chat/history', alice);
+    assert.equal(deleted.status, 204);
+    assert.equal(deleted.headers.get('Cache-Control'), 'no-store');
+  }
+  for (const table of ['messages', 'conversations', 'memories']) {
+    assert.equal(sqlite.prepare(`SELECT count(*) AS n FROM ${table} WHERE user_id='alice'`).get().n, 0);
+  }
+  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM messages WHERE user_id='bob'").get().n, bobMessages);
+  assert.ok(sqlite.prepare("SELECT id FROM memories WHERE id='old-b'").get());
+  assert.ok((await (await request('GET', '/v1/prayers', alice)).json()).prayers.length);
+  assert.deepEqual({ ...usageRow() }, usageBeforeResolve);
+  sqlite.exec(`
+    UPDATE messages SET created_at=datetime('now','-31 days') WHERE rowid=(SELECT min(rowid) FROM messages);
+    INSERT INTO conversations(id,user_id,updated_at) VALUES ('stale','bob',datetime('now','-31 days'));
+    UPDATE memories SET created_at=datetime('now','-91 days') WHERE id='old-b';
+  `);
+  await app.scheduled({}, env);
+  assert.deepEqual((await (await request('GET', '/v1/notes', alice)).json()).notes.map(n => n.content), ['Study James weekly']);
+  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM messages WHERE user_id='bob'").get().n, bobMessages - 1);
+  assert.equal(sqlite.prepare("SELECT id FROM conversations WHERE id='stale'").get(), undefined);
+  assert.equal(sqlite.prepare("SELECT id FROM memories WHERE id='old-b'").get(), undefined);
+});
+
+test('a 503 fallback reuses the one quota reservation and a failed turn is still refunded', async (t) => {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  migrate(sqlite);
+  const env = {
+    DB: localD1(sqlite), FIREBASE_PROJECT_ID: 'sample-project',
+    USE_RAG: 'false', FREE_DAILY_TEXT_LIMIT: '2', FREE_DAILY_MEDIA_LIMIT: '1',
+    GEMINI_API_KEY: 'test-key', CF_AIG_TOKEN: 'test-token',
+    AI_GATEWAY_BASE_URL: 'https://gateway.ai.cloudflare.com/v1/0123456789abcdef0123456789abcdef/test/google-ai-studio',
+    MODEL_FAST: 'gemini-fast', MODEL_DEEP: 'gemini-deep',
+  };
+  const jwk = localJwk;
+  const credentials = uid => localCredentials(uid, env.FIREBASE_PROJECT_ID);
+  const dana = credentials('dana'), erin = credentials('erin'), frank = credentials('frank'), gina = credentials('gina');
+  let failures = 0, models = [];
+  let photoText = 'Psalm 23. The LORD is my shepherd.', spoken = 'Hello.';
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.hostname === 'www.googleapis.com') {
+      return Response.json({ keys: [jwk] }, { headers: { 'cache-control': 'public, max-age=3600' } });
+    }
+    models.push(url.pathname.split('/').at(-1).split(':')[0]);
+    if (failures > 0) { failures--; return new Response(null, { status: 503 }); }
+    const parts = JSON.parse(init.body).contents[0].parts;
+    const media = parts.find(p => p.inlineData)?.inlineData;
+    const photo = media?.mimeType === 'image/jpeg';
+    const output = photo ? { extractedText: photoText }
+      : media ? { transcript: spoken, mood: null }
+      : { reply: 'Welcome.', suggestedPrayer: null, avatarExpression: 'calm', detectedEmotion: 'calm',
+        usedCitationIds: [], needsPastoralCare: false, crisis: false };
+    return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(output) }] } }] });
+  });
+  async function request(method, path, token, data) {
+    const work = [];
+    const headers = data instanceof FormData ? {} : { 'Content-Type': 'application/json' };
+    if (token) headers.Authorization = token;
+    const res = await app.fetch(new Request('https://api.test' + path, {
+      method, headers, body: data === undefined || data instanceof FormData ? data : JSON.stringify(data),
+    }), env, { waitUntil: p => work.push(p) });
+    await Promise.all(work);
+    return res;
+  }
+  const chat = token => request('POST', '/v1/chat', token, { message: 'Hello', conversationId: 'conv_fallback' });
+  const media = (path, token, field, bytes, name) => {
+    const form = new FormData();
+    form.append(field, new File([bytes], name));
+    return request('POST', path, token, form);
+  };
+  const vision = token => media('/v1/vision', token, 'image', Buffer.from([0xff, 0xd8, 0xff, 0xe0]), 'sample.jpg');
+  const voice = token => media('/v1/voice', token, 'audio', 'OggSsynthetic', 'sample.ogg');
+  const counts = uid => {
+    const row = sqlite.prepare('SELECT text_count AS text, media_count AS media FROM daily_usage WHERE user_id = ?').get(uid);
+    return { text: row?.text ?? 0, media: row?.media ?? 0 };
+  };
+
+  // Text: one reservation survives the fallback, so the turn is charged exactly once with no second chat write.
+  failures = 1;
+  const fallen = await chat(dana);
+  assert.equal(fallen.status, 200);
+  assert.deepEqual(models.splice(0), ['gemini-fast', 'gemini-3.5-flash-lite']);
+  assert.deepEqual(counts('dana'), { text: 1, media: 0 });
+  assert.deepEqual((await fallen.json()).usage, { remainingText: 1, remainingMedia: 1, isPro: false });
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM messages WHERE user_id = ?').get('dana').n, 2);
+
+  // Primary and fallback both 503: the reservation is refunded, not spent.
+  failures = 2;
+  assert.equal((await chat(dana)).status, 503);
+  assert.deepEqual(models.splice(0), ['gemini-fast', 'gemini-3.5-flash-lite']);
+  assert.deepEqual(counts('dana'), { text: 1, media: 0 });
+
+  // The refunded turn stays available, and the limit still closes at two charged turns.
+  assert.equal((await chat(dana)).status, 200);
+  assert.deepEqual(models.splice(0), ['gemini-fast']);
+  assert.deepEqual(counts('dana'), { text: 2, media: 0 });
+  assert.equal((await chat(dana)).status, 429);
+  assert.deepEqual(models.splice(0), []);
+
+  // Vision: 422 and the fallback path both keep the single media reservation intact.
+  photoText = '';
+  assert.equal((await vision(erin)).status, 422);
+  assert.deepEqual(models.splice(0), ['gemini-fast']);
+  assert.deepEqual(counts('erin'), { text: 0, media: 0 });
+  photoText = 'Psalm 23. The LORD is my shepherd.';
+  failures = 1;
+  const studied = await vision(erin);
+  assert.equal(studied.status, 200);
+  assert.equal((await studied.json()).extractedText, photoText);
+  // Extraction falls back once; the explanation draft after it succeeds first time.
+  assert.deepEqual(models.splice(0), ['gemini-fast', 'gemini-3.5-flash-lite', 'gemini-fast']);
+  assert.deepEqual(counts('erin'), { text: 0, media: 1 });
+  assert.equal((await vision(erin)).status, 429);
+  assert.deepEqual(models.splice(0), []);
+
+  // Voice: transcription falls back once and is charged as a single media turn.
+  failures = 1;
+  const transcribed = await voice(frank);
+  assert.equal(transcribed.status, 200);
+  assert.equal((await transcribed.json()).transcript, spoken);
+  assert.deepEqual(models.splice(0), ['gemini-fast', 'gemini-3.5-flash-lite', 'gemini-fast']);
+  assert.deepEqual(counts('frank'), { text: 0, media: 1 });
+
+  // Voice with both attempts failing refunds the media turn so it can be retried.
+  failures = 2;
+  assert.equal((await voice(gina)).status, 503);
+  assert.deepEqual(models.splice(0), ['gemini-fast', 'gemini-3.5-flash-lite']);
+  assert.deepEqual(counts('gina'), { text: 0, media: 0 });
+  assert.equal((await voice(gina)).status, 200);
+  assert.deepEqual(models.splice(0), ['gemini-fast', 'gemini-fast']);
+  assert.deepEqual(counts('gina'), { text: 0, media: 1 });
+});
+
+test('voice provider rate limits and timeouts identify the failed stage and refund without fallback', async (t) => {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  migrate(sqlite);
+  const env = {
+    DB: localD1(sqlite), FIREBASE_PROJECT_ID: 'sample-project', USE_RAG: 'false',
+    FREE_DAILY_TEXT_LIMIT: '10', FREE_DAILY_MEDIA_LIMIT: '1',
+    GEMINI_API_KEY: 'test-key', CF_AIG_TOKEN: 'test-token', MODEL_FAST: 'gemini-fast',
+    AI_GATEWAY_BASE_URL: 'https://gateway.ai.cloudflare.com/v1/0123456789abcdef0123456789abcdef/test/google-ai-studio',
+  };
+  const token = localCredentials('voice-diagnostic-user', env.FIREBASE_PROJECT_ID);
+  const warnings = [];
+  t.mock.method(console, 'warn', value => warnings.push(JSON.parse(value)));
+  t.mock.method(console, 'error', () => {});
+  let calls = 0;
+  let target = 'voice_transcription';
+  let reason = 'upstream_429';
+  let rateLimited = () => new Response(null, { status: 429 });
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.hostname === 'www.googleapis.com') return Response.json({ keys: [localJwk] });
+    calls++;
+    const audio = JSON.parse(init.body).contents[0].parts.some(part => part.inlineData);
+    const stage = audio ? 'voice_transcription' : 'voice_reply';
+    if (stage === target) {
+      if (reason === 'timeout') throw Object.assign(new Error('synthetic timeout'), { name: 'TimeoutError' });
+      return rateLimited();
+    }
+    return Response.json({ candidates: [{ finishReason: 'STOP', content: {
+      parts: [{ text: JSON.stringify({ transcript: 'Private synthetic speech.', mood: null }) }],
+    } }] });
+  });
+  const send = async () => {
+    const audio = new FormData();
+    audio.append('audio', new File(['OggSsynthetic'], 'test.ogg'));
+    return app.fetch(new Request('https://api.test/v1/voice', {
+      method: 'POST', headers: { Authorization: token }, body: audio,
+    }), env, { waitUntil() {} });
+  };
+  for (target of ['voice_transcription', 'voice_reply']) {
+    for (reason of ['upstream_429', 'timeout']) {
+      calls = 0;
+      assert.equal((await send()).status, 503);
+      assert.equal(calls, target === 'voice_transcription' ? 1 : 2);
+      // A bare 429 leaves only the HTTP status as evidence: no provider body to classify.
+      assert.deepEqual(warnings.splice(0), [{
+        event: 'voice_model_failed', reason, stage: target, model: 'gemini-fast',
+        ...(reason === 'upstream_429' ? { upstream: { status: 429 } } : {}),
+      }]);
+      assert.equal(sqlite.prepare('SELECT media_count FROM daily_usage').get().media_count, 0);
+      assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM messages').get().n, 0);
+    }
+  }
+
+  // A real Gemini rate-limit envelope names the quota shape without exposing any message prose.
+  reason = 'upstream_429';
+  target = 'voice_transcription';
+  rateLimited = () => Response.json({
+    error: {
+      code: 429, status: 'RESOURCE_EXHAUSTED',
+      message: 'Quota exceeded for quota metric private-metric@example.test',
+      details: [
+        { '@type': 'type.googleapis.com/google.rpc.QuotaFailure', reason: 'RATE_LIMIT_EXCEEDED' },
+        { '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '17s' },
+      ],
+    },
+  }, { status: 429, headers: { 'retry-after': '9' } });
+  calls = 0;
+  assert.equal((await send()).status, 503);
+  assert.equal(calls, 1, 'a 429 is never retried onto the fallback model');
+  const evident = JSON.parse(JSON.stringify(warnings.splice(0)[0]));
+  assert.deepEqual(evident, {
+    event: 'voice_model_failed', reason: 'upstream_429', stage: 'voice_transcription', model: 'gemini-fast',
+    upstream: { status: 429, providerStatus: 'RESOURCE_EXHAUSTED', providerCode: 429, retryAfterSeconds: 17,
+      quotaReasons: ['RATE_LIMIT_EXCEEDED'] },
+  });
+  assert.equal(sqlite.prepare('SELECT media_count FROM daily_usage').get().media_count, 0);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM messages').get().n, 0);
+  assert.ok(!JSON.stringify(evident).includes('example.test'), 'provider message text is never logged');
+
+  rateLimited = () => new Response(
+    JSON.stringify({ error: { status: 'RESOURCE_EXHAUSTED' } }) + ' '.repeat(5000),
+    { status: 429 },
+  );
+  assert.equal((await send()).status, 503);
+  assert.deepEqual(warnings.splice(0)[0].upstream, { status: 429 }, 'oversized bodies contribute no diagnostics');
+});
+
+test('terminal failures log content-free reason codes and still refund the turn', async (t) => {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  migrate(sqlite);
+  const env = {
+    DB: localD1(sqlite), FIREBASE_PROJECT_ID: 'sample-project',
+    USE_RAG: 'false', FREE_DAILY_TEXT_LIMIT: '100', FREE_DAILY_MEDIA_LIMIT: '3',
+    GEMINI_API_KEY: 'test-key', CF_AIG_TOKEN: 'test-token',
+    AI_GATEWAY_BASE_URL: 'https://gateway.ai.cloudflare.com/v1/0123456789abcdef0123456789abcdef/test/google-ai-studio',
+    MODEL_FAST: 'gemini-fast', MODEL_DEEP: 'gemini-deep',
+  };
+  const uid = 'reason-user';
+  const token = localCredentials(uid, env.FIREBASE_PROJECT_ID);
+  const errors = [];
+  t.mock.method(console, 'error', (...args) => errors.push(args.join(' ')));
+  t.mock.method(console, 'warn', () => {});
+  let respond = () => Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '{}' }] } }] });
+  t.mock.method(globalThis, 'fetch', async input => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.hostname === 'www.googleapis.com') return Response.json({ keys: [localJwk] });
+    return respond();
+  });
+  async function chat(body = { message: 'A private message that must never be logged.' }) {
+    const res = await app.fetch(new Request('https://api.test/v1/chat', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: token },
+      body: JSON.stringify(body),
+    }), env, { waitUntil: p => p.catch(() => {}) });
+    return res;
+  }
+  const draft = extra => Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({
+    reply: 'Welcome.', suggestedPrayer: null, avatarExpression: 'calm', detectedEmotion: 'calm',
+    usedCitationIds: [], needsPastoralCare: false, crisis: false, ...extra,
+  }) }] } }] });
+  const cases = [
+    ['upstream_503', () => new Response(null, { status: 503 })],
+    ['upstream_400', () => new Response(null, { status: 400 })],
+    ['timeout', () => { throw Object.assign(new Error('aborted'), { name: 'TimeoutError' }); }],
+    ['incomplete_response', () => Response.json({ candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: '{}' }] } }] })],
+    ['invalid_json', () => Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'not json' }] } }] })],
+    ['invalid_response', () => Response.json({})],
+    ['invalid_response', () => draft({ detectedEmotion: 'unknown' })],
+    ['prose_rejected', () => draft({ reply: 'Read John 3:16 slowly.' })],
+  ];
+  for (const [reason, handler] of cases) {
+    errors.length = 0;
+    respond = handler;
+    assert.equal((await chat()).status, 503, reason);
+    const log = errors.map(line => JSON.parse(line)).find(entry => entry.event === 'request_failed');
+    // Every terminal record names the failing stage and model. Upstream gateway failures also carry
+    // the closed status evidence; nothing else is ever added to the line.
+    assert.deepEqual(log, {
+      event: 'request_failed', reason, stage: 'chat',
+      model: reason === 'upstream_503' || reason === 'timeout' ? 'gemini-3.5-flash-lite' : 'gemini-fast',
+      ...(reason === 'upstream_503' || reason === 'upstream_400' ? { upstream: { status: Number(reason.split('_')[1]) } } : {}),
+    });
+    assert.equal(sqlite.prepare('SELECT COALESCE(SUM(text_count), 0) AS n FROM daily_usage WHERE user_id = ?').get(uid).n, 0,
+      'a terminal failure refunds the reserved turn');
+  }
+  const raw = errors.join('|');
+  for (const secret of ['private message', 'test-key', 'test-token', 'gateway.ai.cloudflare.com', 'John 3:16'])
+    assert.ok(!raw.includes(secret), secret);
+});
+
+test('opt-in chat sends live status, validates the full reply, and refunds failures and cancellation', async (t) => {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  migrate(sqlite);
+  const env = {
+    DB: localD1(sqlite), FIREBASE_PROJECT_ID: 'sample-project', USE_RAG: 'false',
+    FREE_DAILY_TEXT_LIMIT: '1', FREE_DAILY_MEDIA_LIMIT: '3',
+    GEMINI_API_KEY: 'test-key', MODEL_FAST: 'gemini-fast',
+    AI_GATEWAY_BASE_URL: 'https://gateway.ai.cloudflare.com/v1/0123456789abcdef0123456789abcdef/test/google-ai-studio',
+  };
+  const alex = localCredentials('stream-alex', env.FIREBASE_PROJECT_ID);
+  const blair = localCredentials('stream-blair', env.FIREBASE_PROJECT_ID);
+  const draft = extra => Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({
+    reply: 'A verified response.', suggestedPrayer: null, avatarExpression: 'calm', detectedEmotion: 'calm',
+    usedCitationIds: [], needsPastoralCare: false, crisis: false, ...extra,
+  }) }] } }] });
+  let providerCalls = 0;
+  let respond = () => draft();
+  t.mock.method(console, 'error', () => {});
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.hostname === 'www.googleapis.com') return Response.json({ keys: [localJwk] });
+    providerCalls++;
+    return respond(init);
+  });
+  async function stream(token, message = 'Please encourage me.', conversationId = 'stream-conversation') {
+    const work = [];
+    const headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream' };
+    if (token) headers.Authorization = token;
+    const response = await app.fetch(new Request('https://api.test/v1/chat', {
+      method: 'POST', headers, body: JSON.stringify({ message, conversationId }),
+    }), env, { waitUntil: p => work.push(p) });
+    return { response, work };
+  }
+  const counts = uid => sqlite.prepare('SELECT text_count FROM daily_usage WHERE user_id = ?').get(uid)?.text_count ?? 0;
+  const messageCount = uid => sqlite.prepare('SELECT COUNT(*) AS n FROM messages WHERE user_id = ?').get(uid).n;
+  const decode = chunk => {
+    const [event, data] = chunk.trimEnd().split('\n');
+    return [event.slice(7), JSON.parse(data.slice(6))];
+  };
+  async function frames(token, message, id) {
+    const { response, work } = await stream(token, message, id);
+    assert.equal(response.status, 200);
+    const output = await response.text();
+    await Promise.all(work);
+    return output.trimEnd().split('\n\n').map(decode);
+  }
+
+  assert.equal((await stream()).response.status, 401);
+  assert.equal((await stream(alex, '')).response.status, 400);
+  assert.equal(providerCalls, 0);
+  const pendingReply = Promise.withResolvers();
+  respond = () => pendingReply.promise;
+  const { response, work } = await stream(alex);
+  assert.match(response.headers.get('Content-Type'), /^text\/event-stream/);
+  assert.equal(response.headers.get('Cache-Control'), 'no-store, no-transform');
+  const reader = response.body.getReader();
+  const read = async () => decode(new TextDecoder().decode((await reader.read()).value));
+  assert.deepEqual(await read(), ['status', { stage: 'preparing' }]);
+  assert.deepEqual(await read(), ['status', { stage: 'generating' }]);
+  assert.equal(messageCount('stream-alex'), 0);
+  pendingReply.resolve(draft());
+  const [event, complete] = await read();
+  assert.equal(event, 'complete');
+  assert.equal(complete.reply, 'A verified response.');
+  assert.deepEqual(complete.citations, []);
+  // Delivery is labelled: the whole validated reply arrives at once, not as token deltas.
+  assert.equal(complete.streamMode, 'buffered');
+  assert.equal((await reader.read()).done, true);
+  await Promise.all(work);
+  assert.equal(counts('stream-alex'), 1);
+  assert.equal(messageCount('stream-alex'), 2);
+  assert.deepEqual((await frames(alex)).at(-1), ['error', { status: 429, code: 'quota_exceeded' }]);
+  assert.deepEqual((await frames(blair)).at(-1), ['error', { status: 404, code: 'conversation_not_found' }]);
+  assert.equal(providerCalls, 1, 'quota and ownership checks precede provider calls');
+  assert.equal(counts('stream-blair'), 0);
+
+  const id = 'blair-stream';
+  for (const [badReply, code] of [
+    [() => new Response(null, { status: 429 }), 'upstream_429'],
+    [() => draft({ usedCitationIds: ['unverified-citation'] }), 'prose_rejected'],
+    [() => draft({ reply: 'Read John 3:16 out loud.' }), 'prose_rejected'],
+    [() => draft({ reply: 'I am God, and I command you.' }), 'prose_rejected'],
+    [() => { throw Object.assign(new Error('synthetic timeout'), { name: 'TimeoutError' }); }, 'timeout'],
+  ]) {
+    respond = badReply;
+    const emitted = await frames(blair, undefined, id);
+    assert.deepEqual(emitted, [
+      ['status', { stage: 'preparing' }], ['status', { stage: 'generating' }],
+      ['error', { status: 503, code }],
+    ]);
+    assert.equal(counts('stream-blair'), 0, `${code}: the reservation is refunded`);
+    assert.equal(messageCount('stream-blair'), 0);
+  }
+
+  const beforeCrisis = providerCalls;
+  const crisis = await frames(blair, 'I want to hurt myself', id);
+  assert.equal(crisis.at(-1)[0], 'complete');
+  assert.equal(crisis.at(-1)[1].crisis, true);
+  assert.equal(providerCalls, beforeCrisis);
+  assert.equal(counts('stream-blair'), 0);
+  assert.equal(messageCount('stream-blair'), 0);
+
+  respond = () => draft({ crisis: true });
+  const modelCrisis = (await frames(blair, 'I am in danger and need help.', id)).at(-1)[1];
+  assert.equal(modelCrisis.crisis, true);
+  assert.equal(modelCrisis.usage.remainingText, 1);
+  assert.equal(counts('stream-blair'), 0);
+  assert.equal(messageCount('stream-blair'), 0);
+
+  let cancelled = false;
+  respond = ({ signal }) => new Promise((resolve, reject) => signal.addEventListener('abort', () => {
+    cancelled = true;
+    reject(signal.reason);
+  }, { once: true }));
+  const aborted = await stream(blair, undefined, id);
+  const abandoned = aborted.response.body.getReader();
+  await abandoned.read();
+  await abandoned.read();
+  await abandoned.cancel();
+  await Promise.all(aborted.work);
+  assert.equal(cancelled, true);
+  assert.equal(counts('stream-blair'), 0);
+  assert.equal(messageCount('stream-blair'), 0);
+
+  const heldReply = Promise.withResolvers();
+  respond = () => heldReply.promise;
+  const held = await stream(blair, undefined, id);
+  const heldReader = held.response.body.getReader();
+  const heldFrame = async () => decode(new TextDecoder().decode((await heldReader.read()).value));
+  assert.deepEqual(await heldFrame(), ['status', { stage: 'preparing' }]);
+  assert.deepEqual(await heldFrame(), ['status', { stage: 'generating' }]);
+  const deleted = await app.fetch(new Request('https://api.test/v1/chat/history', {
+    method: 'DELETE', headers: { Authorization: blair },
+  }), env);
+  assert.equal(deleted.status, 204);
+  // Another device can start a new turn with its old conversation ID. The
+  // in-flight response still belongs to the deleted version of the history.
+  respond = () => draft();
+  const newTurn = await frames(blair, 'A new turn after deletion', id);
+  assert.equal(newTurn.at(-1)[1].code, 'quota_exceeded');
+  sqlite.prepare('INSERT INTO conversations(id,user_id) VALUES (?,?)').run(id, 'stream-blair');
+  heldReply.resolve(draft());
+  assert.deepEqual(await heldFrame(), ['error', { status: 409, code: 'http_409' }]);
+  await Promise.all(held.work);
+  assert.equal(counts('stream-blair'), 0);
+  assert.equal(messageCount('stream-blair'), 0);
+});
+
+test('prayer saves are idempotent per user, survive lost responses, and keep the free cap', async (t) => {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  migrate(sqlite);
+  const env = {
+    DB: localD1(sqlite), FIREBASE_PROJECT_ID: 'sample-project',
+    USE_RAG: 'false', FREE_DAILY_TEXT_LIMIT: '10', FREE_DAILY_MEDIA_LIMIT: '3',
+    GEMINI_API_KEY: 'test-key', CF_AIG_TOKEN: 'test-token',
+    AI_GATEWAY_BASE_URL: 'https://gateway.ai.cloudflare.com/v1/0123456789abcdef0123456789abcdef/test/google-ai-studio',
+    MODEL_FAST: 'gemini-fast', MODEL_DEEP: 'gemini-deep',
+  };
+  const alice = localCredentials('save-alice', env.FIREBASE_PROJECT_ID);
+  const bob = localCredentials('save-bob', env.FIREBASE_PROJECT_ID);
+  async function save(token, body) {
+    const res = await app.fetch(new Request('https://api.test/v1/prayers', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: token },
+      body: JSON.stringify(body),
+    }), env, { waitUntil: p => p });
+    return { status: res.status, body: await res.json() };
+  }
+  const prayer = { title: 'Peace at work', body: 'Please help me stay calm.' };
+  const count = uid => sqlite.prepare('SELECT COUNT(*) AS n FROM prayer_journal WHERE user_id = ?').get(uid).n;
+
+  // A lost response: the retry carries the same key and resolves to the stored row.
+  const first = await save(alice, { ...prayer, saveKey: 'save-key-alice-1' });
+  assert.equal(first.status, 201);
+  const retry = await save(alice, { ...prayer, saveKey: 'save-key-alice-1' });
+  assert.equal(retry.status, 200);
+  assert.equal(retry.body.id, first.body.id);
+  assert.equal(count('save-alice'), 1);
+
+  // An edited retry after that lost response must not report success for the older entry.
+  const stored = () => sqlite.prepare(
+    'SELECT title, body FROM prayer_journal WHERE user_id = ? AND save_key = ?')
+    .get('save-alice', 'save-key-alice-1');
+  const editedTitle = await save(alice, { ...prayer, title: 'Peace at work today', saveKey: 'save-key-alice-1' });
+  assert.equal(editedTitle.status, 409);
+  assert.equal(editedTitle.body.code, 'save_conflict');
+  const editedBody = await save(alice, { ...prayer, body: 'Please help me stay calm in the meeting.', saveKey: 'save-key-alice-1' });
+  assert.equal(editedBody.status, 409);
+  assert.equal(editedBody.body.code, 'save_conflict');
+  const editedRef = await save(alice, { ...prayer, scriptureRef: 'Philippians 4:6', saveKey: 'save-key-alice-1' });
+  assert.equal(editedRef.status, 409);
+  // Exactly one entry keeps its original contents: no overwrite and no automatic duplicate.
+  assert.equal(stored().title, prayer.title);
+  assert.equal(stored().body, prayer.body);
+  assert.equal(count('save-alice'), 1);
+  // The unresolved conflict never blocks the unchanged replay of the same save.
+  assert.equal((await save(alice, { ...prayer, saveKey: 'save-key-alice-1' })).status, 200);
+
+  // Concurrent retries of the same save collapse to a single row.
+  const concurrent = await Promise.all(Array.from({ length: 5 },
+    () => save(alice, { ...prayer, saveKey: 'save-key-alice-2' })));
+  assert.equal(concurrent.filter(r => r.status === 201).length, 1);
+  assert.equal(concurrent.filter(r => r.status === 200).length, 4);
+  assert.equal(new Set(concurrent.map(r => r.body.id)).size, 1);
+  assert.equal(count('save-alice'), 2);
+
+  // Concurrent retries that disagree on content store one payload and refuse the others.
+  const raced = await Promise.all(['Raced A', 'Raced B'].flatMap(title =>
+    Array.from({ length: 3 }, () => save(alice, { ...prayer, title, saveKey: 'save-key-alice-race' }))));
+  assert.equal(raced.filter(r => r.status === 201).length, 1);
+  const raceRow = sqlite.prepare(
+    'SELECT title FROM prayer_journal WHERE user_id = ? AND save_key = ?').get('save-alice', 'save-key-alice-race');
+  assert.equal(raced.filter(r => r.body.title === raceRow.title).length, 3);
+  assert.equal(raced.filter(r => r.status === 409).length, 3);
+  assert.equal(count('save-alice'), 3);
+  // Leave the journal as it was for the cap checks below.
+  sqlite.prepare("DELETE FROM prayer_journal WHERE user_id = ? AND save_key = 'save-key-alice-race'").run('save-alice');
+
+  // A genuinely new save with identical text is a separate entry.
+  const sameText = await save(alice, { ...prayer, saveKey: 'save-key-alice-3' });
+  assert.equal(sameText.status, 201);
+  assert.notEqual(sameText.body.id, first.body.id);
+  assert.equal(count('save-alice'), 3);
+
+  // Keys are scoped to the authenticated user, so the same key in another account is unrelated and
+  // another user's key never triggers a conflict or leaks that row.
+  const bobSave = await save(bob, { ...prayer, saveKey: 'save-key-alice-1' });
+  assert.equal(bobSave.status, 201);
+  assert.notEqual(bobSave.body.id, first.body.id);
+  assert.equal(count('save-bob'), 1);
+  assert.equal((await save(bob, { ...prayer, title: 'Bob edited', saveKey: 'save-key-alice-1' })).status, 409);
+  assert.equal(count('save-bob'), 1);
+
+  // Fill Alice's free journal, then confirm a replay still works while a new save is refused.
+  for (let i = 4; count('save-alice') < 10; i++)
+    assert.equal((await save(alice, { ...prayer, saveKey: 'save-key-alice-' + i })).status, 201);
+  assert.equal(count('save-alice'), 10);
+  assert.equal((await save(alice, { ...prayer, saveKey: 'save-key-alice-new' })).status, 403);
+  assert.equal((await save(alice, { ...prayer, saveKey: 'save-key-alice-1' })).status, 200);
+  assert.equal(count('save-alice'), 10);
+
+  // A first attempt that never stored (refused at the cap) leaves the key free: after the user frees
+  // a slot, the retry saves the edited content normally instead of conflicting with nothing.
+  sqlite.prepare("DELETE FROM prayer_journal WHERE user_id = ? AND save_key = 'save-key-alice-4'").run('save-alice');
+  const neverStored = await save(alice,
+    { title: 'Rest', body: 'Please help me rest tonight.', saveKey: 'save-key-alice-new' });
+  assert.equal(neverStored.status, 201);
+  assert.equal(neverStored.body.title, 'Rest');
+  assert.equal(neverStored.body.body, 'Please help me rest tonight.');
+  assert.equal(sqlite.prepare('SELECT title FROM prayer_journal WHERE user_id = ? AND save_key = ?')
+    .get('save-alice', 'save-key-alice-new').title, 'Rest');
+  assert.equal(sqlite.prepare('SELECT body FROM prayer_journal WHERE user_id = ? AND save_key = ?')
+    .get('save-alice', 'save-key-alice-new').body, 'Please help me rest tonight.');
+  assert.equal(count('save-alice'), 10);
+
+  // Malformed keys are rejected before any write.
+  assert.equal((await save(alice, { ...prayer, saveKey: 'short' })).status, 400);
+  assert.equal((await save(alice, { ...prayer, saveKey: 'bad key with spaces' })).status, 400);
+  assert.equal(count('save-alice'), 10);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM prayer_journal WHERE save_key IS NULL').get().n, 0);
+});
+
+test('catalog replies skip Gemini in JSON and SSE while preserving history, safety and quota', async t => {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  migrate(sqlite);
+  const env = { DB: localD1(sqlite), FIREBASE_PROJECT_ID: 'sample-project',
+    USE_RAG: 'false', FREE_DAILY_TEXT_LIMIT: '2', FREE_DAILY_MEDIA_LIMIT: '1',
+    GEMINI_API_KEY: 'test-key',
+    AI_GATEWAY_BASE_URL: 'https://gateway.ai.cloudflare.com/v1/0123456789abcdef0123456789abcdef/test/google-ai-studio' };
+  let providerCalls = 0;
+  t.mock.method(globalThis, 'fetch', async input => {
+    if (new URL(input).hostname === 'www.googleapis.com') {
+      return Response.json({ keys: [localJwk] }, { headers: { 'cache-control': 'public, max-age=3600' } });
+    }
+    providerCalls++;
+    return new Response(null, {status:503});
+  });
+  const suggestion = { id: 'f.anxiety.philippians.v1', catalogVersion: '2026-11-24.1' };
+  const message = 'What does Philippians 4:6–7 say?';
+  const send = (uid, data = {}, accept = 'application/json') => app.fetch(new Request('https://api.test/v1/chat', {
+    method: 'POST', headers: {authorization: localCredentials(uid, env.FIREBASE_PROJECT_ID), 'content-type': 'application/json', accept},
+    body: JSON.stringify({message, suggestion, ...data}),
+  }), env, { waitUntil() {} });
+  const first = await send('catalog-user');
+  assert.equal(first.status, 200);
+  const reply = await first.json();
+  assert.equal(reply.citations.length, 1);
+  assert.equal(reply.citations[0].translation, 'BSB');
+  const stream = await send('catalog-user', {conversationId: reply.conversationId}, 'text/event-stream');
+  assert.match(await stream.text(), /guarding hearts and minds/);
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM messages WHERE conversation_id=?').get(reply.conversationId).n, 4);
+  assert.equal((await send('catalog-user')).status, 429);
+  assert.equal((await send('foreign', {conversationId: reply.conversationId})).status, 404);
+  assert.equal(providerCalls, 0);
+  assert.equal((await send('foreign', {suggestion: {...suggestion, catalogVersion:'older'}})).status, 503);
+  assert.ok(providerCalls > 0);
+  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM messages WHERE user_id='foreign'").get().n, 0);
+  const safety = await send('foreign', {message: 'I am going to kill myself right now.'});
+  assert.equal((await safety.json()).crisis, true);
+});
+
+test('voice continuity requires consent and isolates, consumes, and deletes saved exchanges', async t => {
+  const sqlite = new DatabaseSync(':memory:');
+  migrate(sqlite);
+  const env = {
+    DB: localD1(sqlite), FIREBASE_PROJECT_ID: 'sample-project', GEMINI_API_KEY: 'test-key',
+    LIVE_CALL_MODEL: 'gemini-live-test', LIVE_CALL_TEST_UID: 'pilot',
+  };
+  let instruction;
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    if (new URL(input).hostname === 'www.googleapis.com') return Response.json({ keys: [localJwk] });
+    instruction = JSON.parse(init.body).bidiGenerateContentSetup.systemInstruction.parts[0].text;
+    return Response.json({ name: 'auth_tokens/pilot-token' });
+  });
+  const request = (method, path, data, uid = 'pilot', bindings = env) =>
+    app.fetch(new Request('https://api.test/v1/live-call/' + path, {
+      method, headers: { Authorization: localCredentials(uid, env.FIREBASE_PROJECT_ID),
+        'Content-Type': 'application/json' },
+      ...(data ? { body: JSON.stringify(data) } : {}),
+    }), bindings);
+  const emptySession = await app.fetch(new Request('https://api.test/v1/live-call/session', {
+    method: 'POST', headers: { Authorization: localCredentials('pilot', env.FIREBASE_PROJECT_ID) }, body: '',
+  }), env);
+  assert.equal(emptySession.status, 200);
+  const session = (resumeId, capture = true, uid, bindings) =>
+    request('POST', 'session', { continuity: { resumeId, capture } }, uid, bindings).then(r => r.json());
+  const latest = () => request('GET', 'continuity/latest').then(r => r.json());
+  const consent = enabled => request('PUT', 'continuity/consent', { enabled });
+  const exchange = { user: 'What color is the sample kite?', reply: 'The sample kite is teal.' };
+  const save = captureId => request('PUT', 'continuity/latest', { captureId, exchange });
+
+  assert.equal((await session()).captureId, undefined);
+  assert.deepEqual(await latest(), { available: false });
+  assert.equal((await consent(true)).status, 204);
+  const { captureId, voice } = await session();
+  assert.equal(voice, 'Sulafat');
+  assert.equal((await save(captureId)).status, 204);
+  assert.equal((await save(captureId)).status, 409);
+  const { resumeId } = await latest();
+  assert.ok(resumeId);
+  await session(resumeId, false, 'other', { ...env, LIVE_CALL_TEST_UID: 'other' });
+  assert.doesNotMatch(instruction, /sample kite/);
+  await session(undefined, false);
+  assert.doesNotMatch(instruction, /sample kite/);
+  await session(resumeId);
+  assert.match(instruction, /sample kite is teal/);
+  const pending = await session(resumeId);
+  assert.doesNotMatch(instruction, /sample kite/);
+  assert.equal((await request('POST', 'continuity/exclude')).status, 204);
+  assert.equal((await save(pending.captureId)).status, 409);
+  assert.deepEqual(await latest(), { available: false });
+  const next = await session();
+  assert.equal((await save(next.captureId)).status, 204);
+  sqlite.exec('UPDATE voice_continuity SET updated_at=0');
+  assert.deepEqual(await latest(), { available: false });
+  const open = await session();
+  assert.equal((await request('DELETE', 'continuity')).status, 204);
+  assert.equal((await save(open.captureId)).status, 409);
+  assert.equal((await session()).captureId, undefined);
+  assert.equal((await consent(false)).status, 204);
+});
+
+test('GET /v1/chat/suggestions validates kind, sets no-store, rotates reviewed starters, and respects language', async t => {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  migrate(sqlite);
+  const env = { DB: localD1(sqlite), FIREBASE_PROJECT_ID: 'sample-project',
+    USE_RAG: 'false', FREE_DAILY_TEXT_LIMIT: '5', FREE_DAILY_MEDIA_LIMIT: '1',
+    GEMINI_API_KEY: 'test-key',
+    AI_GATEWAY_BASE_URL: 'https://gateway.ai.cloudflare.com/v1/0123456789abcdef0123456789abcdef/test/google-ai-studio' };
+  let providerCalls = 0;
+  t.mock.method(globalThis, 'fetch', async input => {
+    if (new URL(input).hostname === 'www.googleapis.com') {
+      return Response.json({ keys: [localJwk] }, { headers: { 'cache-control': 'public, max-age=3600' } });
+    }
+    providerCalls++;
+    return new Response(null, { status: 503 });
+  });
+  const fetchStarters = (uid, query = '?kind=starter') => app.fetch(new Request(`https://api.test/v1/chat/suggestions${query}`, {
+    headers: uid ? { authorization: localCredentials(uid, env.FIREBASE_PROJECT_ID) } : {},
+  }), env, { waitUntil() {} });
+
+  assert.equal((await fetchStarters(null)).status, 401);
+  assert.equal((await fetchStarters('starter-user', '?kind=followup')).status, 400);
+  assert.equal((await fetchStarters('starter-user', '?kind=starter&language=bad%20lang')).status, 400);
+
+  const res = await fetchStarters('starter-user');
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  const body = await res.json();
+  assert.equal(body.catalogVersion, '2026-11-24.1');
+  assert.equal(body.items.length, 4);
+  assert.equal(new Set(body.items.map(i => i.id)).size, 4);
+
+  for (const item of body.items) {
+    const tap = await app.fetch(new Request('https://api.test/v1/chat', {
+      method: 'POST',
+      headers: { authorization: localCredentials('starter-user', env.FIREBASE_PROJECT_ID), 'content-type': 'application/json' },
+      body: JSON.stringify({ message: item.text, suggestion: { id: item.id, catalogVersion: body.catalogVersion } }),
+    }), env, { waitUntil() {} });
+    assert.equal(tap.status, 200);
+    const result = await tap.json();
+    const reviewed = reviewedSuggestion(item.id, body.catalogVersion, item.text, 'en', 'BSB');
+    assert.ok(reviewed);
+    assert.equal(result.reply, reviewed.reply);
+    assert.deepEqual(result.citations, reviewed.citations);
+  }
+  assert.equal(providerCalls, 0);
+
+  // Non-English profiles receive an empty server starter list until localized reviewed entries exist.
+  await app.fetch(new Request('https://api.test/v1/profile', {
+    method: 'PUT',
+    headers: { authorization: localCredentials('es-user', env.FIREBASE_PROJECT_ID), 'content-type': 'application/json' },
+    body: JSON.stringify({ preferredLanguage: 'es', denomination: 'general', preferredTranslation: 'BSB' }),
+  }), env, { waitUntil() {} });
+  const esRes = await fetchStarters('es-user');
+  assert.equal(esRes.status, 200);
+  assert.deepEqual((await esRes.json()).items, []);
+});

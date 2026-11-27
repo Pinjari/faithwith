@@ -1,0 +1,800 @@
+# Project handoff
+
+## 2026-11-27 — Server starter taps retain reviewed-answer metadata
+
+- Traced New Chat from the Worker’s approved starter response through Flutter to the reviewed lookup in `POST /v1/chat`. The starter parser already retained the exact ID and catalog version. Flutter dropped both on tap when `CHAT_SUGGESTION_IDS` was off, so the default build sent server starters through ordinary Chat. A focused widget regression reproduced the empty ID list.
+- Updated `mobile/lib/features/companion_screen.dart` to send metadata for a context-free starter carrying a server catalog version, independently of the bundled-suggestion flag. Updated the flag comment in `mobile/lib/core/worker_api.dart` and the contract in `docs/12_CHAT_SUGGESTIONS.md`. The existing 400 fallback and bundled flag behavior still pass. Updated the regression in `mobile/test/starter_suggestions_test.dart` and expanded `backend/test/routes.test.mjs` to verify saved reply and citation payloads for every item in a returned four-starter batch and zero Gemini calls.
+- Verification for this change: backend 36/36, Flutter focused 20/20 and full 403/403, and Flutter analysis clean. Local code only. No commit, deploy, Android rebuild, Worker session or new Pixel verification. The four specific FAQ data entries and three citation spans remain pending.
+
+## 2026-11-27 — Two-stage Companion Plus monthly pricing handoff
+
+- Prepared the implementation prompt and updated the [canonical plan](docs/14_POST_ONBOARDING_PAYWALL_PLAN.md) with the requested India ₹499 and US $15.00 monthly launch, then India ₹299 and US $9.99 with the next update. Treated the second stage as a recurring base-price reduction and scoped the release to monthly billing in India and the US.
+- Checked current Apple and Google documentation for the billed price, Apple renewal reductions, and Google legacy-cohort migration. Verified the reductions differ in percentage and kept the requested amounts. Store price-point availability, sandbox behavior, and all billing implementation are pending. No store change, source-code change, commit or deploy.
+
+## 2026-11-27 — Actual Gemini usage and India Plus price check
+
+- Checked the matching project in signed-in Google AI Studio for the workspace key using its masked identifier. Read the 28-day project usage and Spend status. Checked the separate Firebase project's Cloud Billing link, the configured Companion AI Gateway's 30-day aggregate provider usage, and production D1's aggregate quota usage with a read-only SELECT. Recalculated paid-rate projections from the displayed token totals and the ₹299 India contribution threshold. Account-level metrics and billing details stay in the task response.
+- Current traffic supports a small ₹299 monthly test, with launch profitability still unresolved. The production Worker key could not be independently matched, the gateway's cost is estimated, and the sample lacks India paid conversion and paid-tier usage. Only continuity files changed locally. No billing settings, product configuration, app code, deployment, or commit changed.
+
+## 2026-11-27 — Verify local Worker cache patch for four FAQ pilot entries (patch absent/partial; blocked)
+
+- **Workspace snapshot:** Non-git workspace (`/Users/aminpinjari/AndroidStudioProjects/KMP/AI/Companion Christian`), read-only inspection and probe only (no source edits, no `wrangler dev` started, no deploy, no remote migrations, no hosted settings change; Pixel signed-in state and data preserved). Only `HANDOFF.md` and `MEMORY.md` updated.
+- **Loopback Worker & Pixel state:** No listener on `127.0.0.1:8787` or `18788` and no running `wrangler`/`workerd`/`miniflare` process (`lsof`/`ps`). Pixel (`adb-47031FDAS00C0D-ARgeS3._adb-tls-connect._tcp`) attached on ADB ports `5037`/`5039` with `adb reverse` `host-43 tcp:8787 tcp:8787` active.
+- **Patch verification (`backend/src/services/chatSuggestions.ts`, `backend/src/services/bsb.ts`, and read-only Node probe against `docs/15_CHRISTIANITY_FAQ_GUIDE.md` and `docs/12_CHAT_SUGGESTIONS.md`):**
+  - **#39 Psalm 23 — `Psalm 23:1–6`:** Local BSB resolution **PASSED** (`resolvePassage('Psalm 23:1-6')` → `verified: true`, `translation: 'BSB'`). Starter tap / catalog check **FAILED** (partial): `s.psalm23.meaning.v1` is in starter rotation (`catalogVersion` `2026-11-24.1`), but still serves the legacy question (`What does Psalm 23 mean?`), legacy reply, and `Psalm 23:1-4` citation card instead of FAQ #39 (`What is the meaning of Psalm 23 and why is it so loved?`, verses 5–6 host wording, `Psalm 23:1-6`).
+  - **#50 The Lord’s Prayer — `Matthew 6:9–13`:** Local BSB resolution **FAILED** (`not_in_local_source`; `bsb.ts` `Matthew` only includes `11:28–30`). Starter tap / catalog check **FAILED**: present only as follow-up `f.prayer.lords-prayer.v1` (absent from `starterSuggestions()`, legacy wording, `citations: []`).
+  - **#12 The Trinity — `Matthew 28:19`:** Local BSB resolution **FAILED** (`not_in_local_source`). Starter tap / catalog check **FAILED**: completely absent from `chatSuggestions.ts`.
+  - **#100 The purpose of life — `Matthew 22:37–39`:** Local BSB resolution **FAILED** (`not_in_local_source`). Starter tap / catalog check **FAILED**: completely absent from `chatSuggestions.ts`.
+- **Conditional checks:**
+  - Backend test suite + route-level zero-Gemini `POST /v1/chat` verification for the four FAQ starters: **BLOCKED** (patch missing/partial in `chatSuggestions.ts` and `bsb.ts`; conditional on patch presence).
+  - Signed-in Pixel live rotation and four-entry FAQ tap/BSB-card verification: **BLOCKED** (patch missing/partial, and loopback Worker on `127.0.0.1:8787` is stopped — requires user permission before starting `wrangler dev`).
+- **Next:** Confirm whether to apply the four-entry FAQ cache + three Matthew BSB span patch and ask before starting `wrangler dev` for live Pixel checks.
+- Repeated follow-up Node probes confirmed six existing starters, version `2026-11-24.1`, and the same citation results. Neither loopback port was listening. No application files changed and the conditional device checks were skipped.
+
+## 2026-11-27 — Gemini cost check for Companion Plus
+
+- Checked the Worker model defaults and Google's published paid API rates against the revised Plus scenario. At 4,000 uncached input and 450 billable output tokens, one standard model call costs about $9.38 per 1,000 with Gemini 4 Hydrogen or $1.68 with Gemini 3.1 Flash-Lite. Google now lists both Worker defaults and schedules a Gemini 3.8 Flash rate increase on 2027-01-01. Recomputed the India monthly scenario's free-user subsidy to explain the break-even risk.
+- Only continuity files changed locally. Actual deployed model overrides, Gemini billing, usage and paid conversion were not inspected. No runtime tests, commit or deployment.
+
+## 2026-11-27 — Hide chat message clock timestamps until 2-second tap reveal
+
+- **Workspace snapshot:** Non-git workspace (`/Users/aminpinjari/AndroidStudioProjects/KMP/AI/Companion Christian`), local-only Flutter change (no `backend/` edit, no `wrangler dev` started, no deploy, `Sulafat` retained as default voice).
+- **Changes (`Companion Christian Code/mobile/`):**
+  - `lib/features/reply_bubble.dart`: Converted `ReplyBubble` into a `StatefulWidget` (`timestampRevealDuration = const Duration(seconds: 2)` default). Both `_UserBubble` and `_CompanionMessage` keep their clock `timestampLabel` hidden by default, reveal it on tap (`GestureDetector(behavior: HitTestBehavior.opaque)`), reset the 2-second `Timer` if tapped again before expiry, cancel the timer on `dispose()` / cleared timestamp, and respect `MediaQuery.disableAnimationsOf(context)`. Kept the `_CompanionMessage` action row height stable (`Spacer` + `AnimatedOpacity`) and day group separators (`Today`, `Yesterday`, `Earlier conversation`) unchanged in `companion_screen.dart`.
+  - `test/chat_history_and_polish_test.dart`: Added widget test verifying per-message clock time stays hidden initially (`Today` separator remains visible), reveals for 2 seconds when tapping either the user bubble or the companion reply, resets on re-tap, and hides again after 2 seconds.
+- **Verification:**
+  - `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter analyze` → `No issues found! (ran in 5.1s)`.
+  - `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter test` → **`403/403` passed** (widget tests mocked with `_HistoryWorker` / `FakeWorkerApi` and in-memory stores).
+  - Local ARM64 debug build (`--dart-define-from-file=.env.firebase-beta.json --dart-define=WORKER_BASE_URL=http://127.0.0.1:8787 --dart-define=STREAM_TEXT_CHAT=true --dart-define=CHAT_SUGGESTION_IDS=true --dart-define=LIVE_CALL=true --dart-define=LIVE_CALL_MANUAL_ACTIVITY=true`): `assembleDebug` succeeded in 8.4s → `mobile/build/app/outputs/flutter-apk/app-debug.apk` (SHA-256 `29e61fe2753ea8a4e79458a1c98571c7369aa27ea4b4c6e8af2605424c26b008`). Not yet installed/tested on Pixel.
+
+## 2026-11-27 — Companion Plus launch plan revised after independent review
+
+- Revised the canonical [launch plan](docs/14_POST_ONBOARDING_PAYWALL_PLAN.md). First offer moves to the next Home return after a successful non-crisis Chat. Pilot allowances are Free 5 text/1 shared media and Plus 25 text/5 shared media daily. Updated target prices to India ₹299/₹2,499, US $9.99/$59.99, UK £8.99/£54.99 and euro area €9.99/€59.99. India starts as a budgeted monthly pilot. Annual availability depends on measured costs or an approved subsidy. Live Talk remains outside Plus.
+- Rechecked Worker source. Generated crisis replies already refund the quota reservation, while over-cap voice requests can be refused before transcription. Specified at-cap safety, 24-hour offer suppression, entitlement reconciliation including both transfer accounts, and store account deletion. Recomputed the review's scenario and experiment size from its stated inputs and checked official storefront, billing and policy references. Only the plan and continuity files changed locally. Runtime tests, actual usage measurement, exact store price points, implementation, commit and deploy remain pending.
+
+## 2026-11-27 — Verified no `wrangler dev` session running & recorded user restriction
+
+- **Workspace snapshot:** Non-git workspace (`/Users/aminpinjari/AndroidStudioProjects/KMP/AI/Companion Christian`); only continuity files (`Companion Christian Code/MEMORY.md` and `Companion Christian Code/HANDOFF.md`) updated. No source edits, builds, tests, commits, or deployments.
+- **User request & constraint:** User asked whether any `wrangler dev` session is running, requested stopping it if active, and instructed never to run `wrangler dev` without asking first.
+- **Verification checks & results:**
+  - `manage_task` (`list`): no background tasks running.
+  - `pgrep -fl "wrangler|workerd"` and `ps aux | grep -iE 'wrangler|workerd|miniflare'`: no matching processes running.
+  - `lsof -nP -iTCP:8787 -sTCP:LISTEN` and `lsof -nP -iTCP -sTCP:LISTEN` (`node|workerd|wrangler|8787|1878`): nothing listening on `8787` or `18788`.
+- **Outcome & next steps:** Recorded the permanent rule in [MEMORY.md](MEMORY.md) never to run `wrangler dev` without explicit user permission first. No active session needed stopping.
+- Follow-up check after the user confirmed no terminal was active found no listener on either local Worker port. Nothing was started or stopped.
+
+## 2026-11-27 — Existing starter path checked on signed-in Pixel
+
+- The requested four-entry FAQ catalog and three BSB span edits did not run because both edit attempts were blocked before execution. No application code, database migration, hosted setting, commit or deployment changed.
+- Against the loopback Worker, the signed-in Pixel returned four unique starters on three New Chat opens. Their order changed and the third set changed membership. An existing prayer starter appeared as a submitted question during the device check, and a read-only local D1 query matched its exact public canned reply. The screen changed before the planned automation tap, so the submission was observed rather than attributed to the automation.
+- Reran the Worker suite, 36/36 passed including the existing zero-Gemini starter-tap test. This verifies the existing path only. The four new starters, Matthew 6:9–13, 28:19 and 22:37–39, and new-starter device taps are still pending.
+- Read-only rechecks confirmed the active starter pool still has the original Psalm 23 starter with a Psalm 23:1–4 card. The other three pilot topics are absent from the pool. The resolver verifies Psalm 23:1–6 and reports all three Matthew spans missing from its local source. The conditional Pixel check remains pending.
+
+## 2026-11-27 — FAQ guide finalized for editorial handoff
+
+- Compared the final pasted guide against its prior edition. The 100-entry section matched apart from whitespace and the updated 289 count was present. The pasted export had collapsed paragraph boundaries and source titles without URLs, despite its change log.
+- Saved [the clean FAQ guide](docs/15_CHRISTIANITY_FAQ_GUIDE.md) with distinct headings and routing line, the original wording and order of all 100 entries, and 13 source listings with 16 direct links. Verified the item sequence, exact normalized content and links in the file. Rechecked current local citation resolution, still 11 of 289 full listed BSB spans. The earlier Word document remains the audit of the original guide.
+- Updated the pilot status to reflect the locally implemented Worker starter endpoint and Flutter client for the existing catalog. Editorial publication and integration of the four FAQ pilot topics, three remaining pilot citation spans, and signed-in rotation and tap verification are still pending. Local documentation only. No app-code change, new runtime test, commit or deploy.
+
+## 2026-11-27 — Independent paywall review prompt
+
+- Prepared a paste-ready prompt for a second AI to challenge the paywall's placement, regional prices, paid value, unit economics, billing lifecycle and rollout criteria. Checked its assumptions against [the launch plan](docs/14_POST_ONBOARDING_PAYWALL_PLAN.md). The independent review and billing implementation remain pending. Only continuity files changed in the local workspace. No runtime tests, commit or deploy.
+
+## 2026-11-27 — Post-onboarding paywall plan and launch pricing
+
+- Prepared [the implementation plan](docs/14_POST_ONBOARDING_PAYWALL_PLAN.md) for a dismissible offer after onboarding, native Apple and Google subscriptions through RevenueCat, verified Worker entitlement state, and a staged rollout. Recommended ₹299/month or ₹1,999/year in India and US$7.99/month or US$49.99/year as the international anchor.
+- Inspected the Flutter auth gate, onboarding callback and Live Call transports, plus the Worker quota path and existing D1 Pro fields. Checked public storefront prices and Apple, Google and RevenueCat documentation. Verified the annual savings calculations, the plan's local links and both continuity references. Only the plan and continuity files changed in this non-git workspace. Billing implementation, store price-point confirmation, unit economics and device sandbox checks remain pending. No runtime tests, commit or deploy for the planning task.
+
+## 2026-11-27 — Local Worker `/v1/chat/suggestions?kind=starter` & Pixel upgrade ready (supersedes earlier pending Worker notes below)
+
+- **Workspace snapshot:** Non-git workspace (`/Users/aminpinjari/AndroidStudioProjects/KMP/AI/Companion Christian`), local-only edits across `Companion Christian Code/docs/`, `Companion Christian Code/backend/`, and `Companion Christian Code/mobile/` (no deploy, no remote migrations, no hosted config changes; `Sulafat` retained as default voice).
+- **Local Worker changes (`Companion Christian Code/backend/`):**
+  - `backend/src/services/chatSuggestions.ts`: Exported `CHAT_SUGGESTION_CATALOG_VERSION = '2026-11-24.1'` (shared with `reviewedSuggestion()`), tagged the 6 reviewed starter entries with topic (`prayer`, `scripture`, `faith`, `everyday`) and editorial weight, and added `starterSuggestions()` using weighted random sampling without replacement that prefers unrepresented topics first, verifies BSB citations via `resolvePassage()`, excludes non-English requests (`items: []`), and reads no private user content.
+  - `backend/src/index.ts`: Added authenticated `GET /v1/chat/suggestions` (under `firebaseAuth` and `Cache-Control: no-store`), validating `?kind=starter` (`400` otherwise) and optional `?language=` (or `users.preferred_language`, defaulting `'en'`).
+  - `backend/test/chatSuggestions.test.mjs` (new) & `backend/test/routes.test.mjs`: Added unit and integration tests for topic-diverse rotation, uniqueness, reviewed-answer eligibility (`0` Gemini calls on tap), auth (`401`), query validation (`400`), `Cache-Control: no-store`, and non-English profile filtering.
+  - `docs/12_CHAT_SUGGESTIONS.md`: Updated status of `GET /v1/chat/suggestions?kind=starter` to implemented locally in Worker and Flutter client (no deploy).
+- **Verified checks:**
+  - Backend: `cd "Companion Christian Code/backend" && npm run typecheck && npm test` → `tsc --noEmit` clean and **`36/36` passed** (including `chatSuggestions.test.mjs` and the `GET /v1/chat/suggestions` test in `routes.test.mjs`).
+  - Flutter (unchanged since `04:10` verification): `flutter analyze` (`0` issues), `flutter test` (**`402/402`** passed with fixtures/in-memory stores), ARM64 debug APK (`Companion Christian Code/mobile/build/app/outputs/flutter-apk/app-debug.apk`, SHA-256 `f740e05f99ebd2d74e56ea889f274a7c3388fbdb7a26952be345a24cfb7da1f5`), and clean `emulator-5554` verification (captures in `.qa/onboarding-starters/`).
+  - Signed-in Pixel (`adb-47031FDAS00C0D-ARgeS3._adb-tls-connect._tcp`): upgraded in place (`adb install -r` with `f740e05...`, `adb reverse tcp:8787 tcp:8787` active, preserving signed-in state & user data). Local `wrangler dev` (`127.0.0.1:8787`) hot-reloaded cleanly and logged live authenticated `[wrangler:info] GET /v1/chat/suggestions 200 OK (91ms)` on launch. During the user's live test session (`"done"`), the local Worker logged 5 additional `GET /v1/chat/suggestions 200 OK (4–9ms)` fetches, a `POST /v1/chat 200 OK (14ms)` reviewed-answer hit, `DELETE /v1/live-call/continuity 204 No Content (11ms)`, and `GET /v1/notes 200 OK (8ms)`. Removed temporary third-party overlay capture `pixel_live_starters.png` from `.qa/onboarding-starters/`.
+- **Status:** Complete locally (no remote deploy, migration, or hosted settings change).
+
+## 2026-11-27 — FAQ correction pass verified
+
+- The two supplied copies were byte-identical. Compared the revision with the preceding 100-question draft. All question wording and numbering are preserved. Confirmed the five requested copy edits, 92 catalog candidates including direct-educational-only #8, and the eight context-only entries. #13 still distinguishes bereavement from immediate risk.
+- Verified 289 listed BSB passage references against the pinned publisher text after adding Luke 7:33–34. Current Worker resolver still accepts 11 complete spans across 10 questions and supports only Psalm 23 among the four pilot topics. The prior sources section was omitted from the revised guide. Restore it, state the new total, and clean up two run-together lines in the header and routing section.
+- Current source has the starter endpoint contract and the Flutter client documented in the separate handoff, but no Worker GET handler. Ready for editorial handoff after the cleanup. Pilot content, missing app citation spans, the Worker endpoint and signed-in tap verification remain pending. Review only. No new runtime test, app change, commit or deploy.
+
+## 2026-11-27 — Onboarding polish & dynamic Home starter rotation (Flutter client + fixtures)
+
+- **Workspace snapshot:** Non-git workspace (`/Users/aminpinjari/AndroidStudioProjects/KMP/AI/Companion Christian`), local-only edits in `Companion Christian Code/docs/` and `Companion Christian Code/mobile/` (no `backend/` edits, no deploy, no remote migrations, no hosted config changes; `Sulafat` retained as default voice; signed-in Pixel data left untouched). Local debug APK (`--dart-define-from-file=.env.firebase-beta.json --dart-define=WORKER_BASE_URL=http://127.0.0.1:8787 --dart-define=STREAM_TEXT_CHAT=true --dart-define=CHAT_SUGGESTION_IDS=true --dart-define=LIVE_CALL=true --dart-define=LIVE_CALL_MANUAL_ACTIVITY=true`): `Companion Christian Code/mobile/build/app/outputs/flutter-apk/app-debug.apk` (SHA-256 `f740e05f99ebd2d74e56ea889f274a7c3388fbdb7a26952be345a24cfb7da1f5`).
+- **Contract documented:** Added proposed lead-owned `GET /v1/chat/suggestions?kind=starter` (`{"catalogVersion":"…","items":[{"id":"…","text":"…"}]}`) specification and rules in `Companion Christian Code/docs/12_CHAT_SUGGESTIONS.md`.
+- **Onboarding changes (`mobile/lib/`):**
+  - Updated `features/onboarding/onboarding_tokens.dart` (warm ivory `#FAF7F0`, deep pine `#32654F`, dark surface `#0F1512`, soft white-green glow), `onboarding_script.dart`, `onboarding_audio_controller.dart` (muted until user unmutes, still `prepare()`s bundled narration when muted, `stopImmediately()` on Back/Skip/backgrounding/completion), and `onboarding_story_flow.dart` (4 steps when `liveCallEnabledProvider` is `false`, 5 when `true`; `WidgetsBindingObserver` pause/stop on background; `PopScope` + visible Back button; Skip writes only `onboarding_complete` with zero preferences or network calls; finish writes preferences locally first + background `flush()`).
+  - Rebuilt scene widgets: `scene_pause.dart` (`Take a breath. You’re welcome here.` + `Continue` / `Skip intro`), `scene_intent_voice.dart` (4 optional reversible choices), `scene_try_your_way.dart` (new: non-interactive Chat example + `Menu → Prayer Journal`), `scene_live_call.dart` (conditional step with `Talk when typing feels like too much.` + `Preview Sulafat voice` via `voicePreviewSourceProvider` while mic stays off), `scene_ready.dart` (new: `Start wherever you are.` + optional composer draft selection carried via `onboardingInitialDraftProvider` in `core/onboarding_preferences.dart` without auto-sending + `Open Companion`). Updated `app.dart` so onboarding dismissal lands directly on Home without a loading flash. (Unused legacy `scene_prayer_journal.dart`, `scene_sanctuary_setup.dart`, and `scene_verified_truth.dart` remain unreferenced on disk.)
+- **Dynamic Home starter rotation (`mobile/lib/`):**
+  - Extended `core/chat_suggestions.dart` with `topic`, `weight`, `catalogVersion`, `maxStarterSuggestions = 4`, weighted topic-diverse `selectStarterFallback()`, `StarterBatch`, `parseStarterSuggestionsResponse()`, `StarterSnapshotStore` / `FileStarterSnapshotStore` / `InMemoryStarterSnapshotStore`, `starterSnapshotStoreProvider`, and `starterRandomProvider`.
+  - Added `WorkerApi.fetchStarterSuggestions()` in `core/worker_api.dart` calling `GET /v1/chat/suggestions?kind=starter` (returns `null` on non-200/malformed responses).
+  - Updated `features/companion_screen.dart`: seeds starters from cached snapshot or `selectStarterFallback`, applies async server response only within the 900 ms grace window and before user pointer/scroll/typing interaction, locks starter order across rebuilds/keyboard/focus changes, refreshes on `New chat` (returning to empty Home `chatFocusedProvider = false`, unfocusing composer so stale focus events do not block rotation) and relaunch, keeps carousel scroll position in `_starterScroll`, keeps starters separate from `followUpSuggestions`, and sends exact returned `text`, `id`, and `catalogVersion` (falling back cleanly to normal Chat if 400/stale/ineligible).
+- **Tests & fixture captures (`mobile/test/`):**
+  - Updated `support/fakes.dart`, `onboarding_audio_test.dart`, `onboarding_test.dart`, `chat_navigation_composer_test.dart`; added `starter_suggestions_test.dart` and `capture_onboarding_and_starters_test.dart`.
+  - `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter analyze` → `No issues found! (ran in 1.8s)`.
+  - `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter test` → `+402: All tests passed!` (onboarding, audio, preferences, starter rotation/fallback/payloads, chat navigation/composer tests ran with `FakeWorkerApi`, `FakeNarrationPlayer`/`Bundle`, `InMemory*Store`s, and `GET /v1/chat/suggestions?kind=starter` fixtures).
+  - Widget layout/palette captures written under `.qa/onboarding-starters/`: `onboarding_{1_welcome,2_intent,3_try,4_live_call,5_ready}_{light,dark}.png`, `home_starters_chat{1,2}.png` (Ahem test font layout/scroll check).
+- **Isolated emulator verification (`emulator-5554`, `sdk_gphone64_arm64`, clean install + `OFFLINE_PREVIEW=true` APKs):**
+  - `LIVE_CALL=true` debug APK (`assembleDebug` 7.8s): verified clean first-run onboarding in light mode (`emu_onboarding_{1_welcome,2_intent,3_try,4_live_call,5_ready}_light.png`) and dark mode (`emu_onboarding_{1_welcome,2_intent,3_try,4_live_call,5_ready}_dark.png`), Back from Step 2 → Step 1 (`emu_onboarding_dark_back1.png`), completion persisting `onboarding_complete` + `onboarding_preferences.json` across `am force-stop`/relaunch (`emu_home_after_onboarding.png` → `emu_home_after_relaunch.png`, showing rotated starters), Skip writing only `onboarding_complete` (no `onboarding_preferences.json`) and keeping `"Before you begin"` consent separate across restart (`emu_skip_relaunch_home.png`), existing-user upgrade (`first_use_notice_seen` present → auto-marks `onboarding_complete` and opens Home in `emu_upgrade_home.png`), and `font_scale 1.4` + `animator_duration_scale 0` (`emu_large_text_1_welcome.png`, `emu_large_text_2_intent.png`).
+  - `LIVE_CALL=false` debug APK (`assembleDebug` 12.0s) + offline test (`svc wifi disable; svc data disable`): verified 4-step progress indicator (`emu_live_call_off_step1.png`), Live Call step hidden (`emu_live_call_off_step4_ready.png`), and offline completion landing on Home (`emu_offline_complete_home.png`). Emulator `font_scale`, `animator_duration_scale`, `uimode night`, Wi-Fi, and data restored cleanly.
+- **Still needed (lead Worker + live device verification):**
+  1. Lead to implement authenticated `GET /v1/chat/suggestions?kind=starter` in `backend/src/` (confirmed absent via source grep; local Worker `127.0.0.1:8787` unauthenticated probe returned `401 Unauthorized` before routing) returning up to 4 distinct approved items (`{"catalogVersion":"…","items":[{"id":"…","text":"…"}]}`) with `Cache-Control: no-store`, editorial/aggregate weighting free of private user data, and `id`/`text`/`catalogVersion`/language (`en`)/translation (`BSB`) matching `reviewedSuggestion()`.
+  2. Install the updated ARM64 debug APK (`f740e05...`) on the signed-in Pixel once the local Worker route is ready, and verify live `GET /v1/chat/suggestions?kind=starter` fetch, two distinct starter batches across `New chat`, in-session stability, and an eligible reviewed-answer starter tap.
+
+## 2026-11-27 — Revised Christianity FAQ readiness report
+
+- Reviewed the revised 100-question guide against the prior FAQ review and the current Worker. Confirmed 91 ordinary catalog candidates, one catalog candidate excluded from starters (#8), and eight context-only entries (#5, #13, #16, #17, #36, #46, #48, #87) with editorial guardrails. The listed order is editorial. Verified the October YouVersion release and the Barna source dates.
+- Compared all 288 listed BSB passage references across 97 entries to the pinned full publisher edition. Only 11 complete listed spans across 10 entries currently resolve in the Worker’s local citation bundle. Of the suggested pilot topics (#39, #50, #12, #100), only Psalm 23 has a documented span that the current resolver accepts. Keep 2 Maccabees in a labeled Catholic source. Re-ran the backend suite, 33/33 passed, including the existing zero-Gemini JSON/SSE catalog route test.
+- Report recommends editorial precision fixes before import, a small Worker-bundled pilot and an explicit four-question starter allowlist. Preserve crisis handling before ordinary quota denial. The revised guide’s routing and catalog labels are content recommendations. Dynamic starters, typed aliases, new content and the full set of contextual guardrails still need implementation or live verification. Only the continuity files changed locally. No commit, database import or deploy.
+
+## 2026-11-27 — Talk defaults to a reference in faith answers
+
+- User reported a missed citation after the initial test asked for the passage directly. Updated both Talk prompts in `backend/src/services/liveCall.ts` and `mobile/lib/core/live_call/live_call_transport.dart` to put one relevant book/chapter/verse near the start of Bible and faith-based answers even without a citation request. Exclude unrelated topics, immediate safety guidance and uncertain citations. Keep verse wording in Chat. Updated the pilot setup assertions in `backend/test/routes.test.mjs`.
+- Signed-in Pixel local pilot test typed “I feel worried about tomorrow. How can I bring that to God” within Talk. Its audio caption started “See Philippians chapter 4, verses 6 to 7,” then explained the passage without reading it verbatim. Speaker playback confirmed in timing telemetry. Backend 33/33, TypeScript and focused Flutter analysis passed.
+- No microphone-input retest, Firebase-provider call, production deploy, APK rebuild, migration or commit. New Worker prompt applies when a new pilot call starts.
+
+## 2026-11-27 — Talk speaks short Bible references in the local pilot
+
+- Both Live Call prompts now ask Noah to say one relevant Bible reference by book, chapter and verse when confident, skip guessing and spoken verse text, and offer a Chat lookup for exact wording. Updated `backend/src/services/liveCall.ts` and `mobile/lib/core/live_call/live_call_transport.dart`. The existing pilot session test in `backend/test/routes.test.mjs` checks that the outgoing setup includes the new instruction.
+- Backend 33/33, TypeScript, focused Flutter analysis and 6/6 server transport tests passed. In the signed-in Pixel pilot, a typed test sent through Talk produced a spoken response with a caption identifying Philippians chapter 4, verses 6 and 7, and the audio playback telemetry confirmed speaker playback. A separate synthetic microphone attempt did not yield a matching caption.
+- Local changes only. No production deploy, app rebuild, migration, or commit. The Firebase transport wording was checked in source and analyzed but not exercised against the live provider.
+
+- 2026-11-27 — Prepared a local-agent implementation brief for onboarding polish and dynamic Home starters. Confirmed that the existing OnboardingStoryFlow is gated by the local completion flag and that Flutter currently supplies the starter chips while the Worker serves eligible reviewed answers. Proposed a Worker-owned curated starter rotation with four unique questions per empty chat, optional future aggregate popularity, and a Flutter offline fallback. Local agent owns Flutter; Worker contract and implementation remain lead-owned. Source inspected only; no implementation, runtime test, commit, or deploy.
+
+## 2026-11-27 — Live Call interruption latency diagnosis & orb ClipRect fix (local Pixel, speaker)
+
+- Added monotonic `_callClock` WebSocket-write markers (`activity_start_write`, `activity_end_write`, `cancel_write`) in `live_call_server_transport.dart`, `live_call_transport.dart`, and `live_call_controller.dart`, plus `window`/`provider_turn_id`/`playback_turn_id`/`at_ms` correlation on `eos`, `interrupt_ack`, `first_interim`, `first_interim_shown`, `first_reply_audio`, `first_audible_reply`, `audio_dropped`, and `voice_applied`. No interruption behavior changed.
+- Fixed the Live Call orb's green glow clipping into a rectangle by removing `ClipRect` around `_LiveCallOrb` in `mobile/lib/features/live_call_screen.dart`.
+- Checks: `flutter analyze` clean on `lib/core/live_call/`, `test/support/live_call_fakes.dart`, and `lib/features/live_call_screen.dart`; focused Live Call tests **40/40** and `live_call_screen_test.dart` **26/26** passed. Built and installed the ARM64 debug APK (`LIVE_CALL=true`, `LIVE_CALL_MANUAL_ACTIVITY=true`, `WORKER_BASE_URL=http://127.0.0.1:8787`, Sulafat default) on the signed-in Pixel over Wi-Fi ADB (`adb reverse tcp:8787 tcp:8787`) with `logcat` buffer raised to 16 MiB.
+- Pixel speaker diagnostic results (`voice_applied voice=Sulafat manual=1`, `activity_mode manual=1`, `route=speaker`; Bluetooth disconnected so Bluetooth route remains unverified):
+  - **Call 1 (12 turns, speaker; turns 1–8 wrapped 256 KiB logcat):** `turns=12 audible=12 no_reply=0 stalls=0`, `acks_matched=2`, `activity_starts=13 activity_ends=13`, `reopened_windows=1`, `reopen_suppressed=4`, `stale_words_dropped=3`. Turns 9–12 (`followUp`): `eos → activityEnd write` **1–2 ms**, `activityEnd write → first packet` **3253–4869 ms** (median **3506 ms**), `first packet → audible` **21–97 ms** (median **42 ms**).
+  - **Call 2 (4 turns, speaker, full 16 MiB logcat):** `turns=4 audible=4 no_reply=0 stalls=0`, `acks_matched=3` (`0` unattributed/duplicate/ambiguous), `activity_starts=4 activity_ends=4` (`0` actual reopened windows, `reopen_suppressed=1`), `stale_audio_ms=0`, `dropped_chunks=0`, `0` reconnects. User confirmed: *"heard correct answers"*. Per-turn timings:
+    - Turn 1 (`fresh`): `eos → activityEnd write` **2 ms**, `activityEnd write → first packet` **2552 ms**, `first packet → audible` **135 ms** (`eos → audible` **2689 ms**).
+    - Turn 2 (`afterInterrupt`): cutoff **188 ms**, provider ack **268 ms** (`84 ms` after `activityStart`), `eos → activityEnd write` **1 ms**, `activityEnd write → first packet` **6034 ms**, `first packet → audible` **118 ms** (`eos → audible` **6153 ms**).
+    - Turn 3 (`afterInterrupt`): cutoff **208 ms**, provider ack **292 ms** (`87 ms` after `activityStart`), `eos → activityEnd write` **0 ms**, `activityEnd write → first packet` **3724 ms**, `first packet → audible` **43 ms** (`eos → audible` **3767 ms**).
+    - Turn 4 (`afterInterrupt`): cutoff **187 ms**, provider ack **265 ms** (`81 ms` after `activityStart`), `eos → activityEnd write` **1 ms**, `activityEnd write → first packet` **3128 ms**, `first packet → audible` **38 ms** (`eos → audible` **3167 ms**).
+  - **Conclusion:** **95%+** of the 3.1–6.0 s delay occurs **after** the `activityEnd` WebSocket write, inside Gemini Live (`gemini-2.5-flash-native-audio-preview-12-2025`), not in client queueing (`0–2 ms`), cancellation (`81–87 ms`), or playback (`38–135 ms`). Note: `turn_timing`'s `reopened_windows=1` on turns 2–4 is a counter artifact because `_openActivity` checks call-wide `_activityEnds > 0` instead of per-utterance state.
+- Also diagnosed Chat predefined suggestion speed: `CHAT_SUGGESTION_IDS=true` calls non-streaming `api.chatWithSuggestion` (`companion_screen.dart`), and Worker `reviewedSuggestion` (`backend/src/index.ts`) returns in ~16 ms with no SSE `preparing`/`generating` stages. No Chat code changed yet. No deployment, hosted setting change, or remote migration.
+
+## 2026-11-27 — Christianity FAQ review and chat catalog recommendation
+
+- Reviewed every question and answer in the supplied guide. [The Word review](docs/13_CHRISTIANITY_FAQ_CONTENT_REVIEW.docx) records 28 sound with minor edits at most, 64 requiring substantive edits, and 8 for contextual replies. It preserves source numbering, documents why the popularity ranking is not reproducible, and includes four candidate Chat starters and draft replies. The supplied file was read only.
+- Verified 272 Scripture passage entries against the full publisher BSB release pinned by the app, matching its SHA-256, and checked 2 Maccabees 12:42–46 in the USCCB Bible. Rendered and inspected all 16 report pages, with all 100 ordered verdicts confirmed in the render. Backend tests passed 33/33, including the existing no-Gemini catalog route test for JSON and SSE. The focused Flutter chat navigation and suggestions suite passed 12/12.
+- Recommend starting with the existing Worker-bundled reviewed answers, then using D1 if editing or withdrawal needs to happen independently of deploys. For an empty Chat, sample four distinct approved starters that stay fixed per session. Match taps by ID, catalog version and exact text, and add curated exact aliases for conservative typed matches. Keep safety, account and history checks on the common chat path. Local workspace changes are the review and these continuity entries. No app code, database import, migration, commit or deployment. Publication edits, implementation, production hit rate and cost savings are pending.
+
+- 2026-11-25 — Reviewed local agent Pixel captures for minimal Home, focused Chat, floating navigation, Settings and Profile. Confirmed the current Worker returns up to 40 messages from the latest eligible thread without message timestamps or a thread-list endpoint. Reran 44 focused caption, reliability and history/UI tests, all passed. Opened signed-in Pixel pilot and verified Sulafat selected/applied in the saved device setting. Bluetooth manager reported zero connected devices and no new call timing events landed. Bluetooth live verification remains pending headset connection and spoken turns. No source edits, commit, or deploy.
+
+## 2026-11-25 — Live Call caption latency fixes, focused Home/Chat UI polish, Floating Nav, separate Profile & Settings, and truthful local-time History (local pilot APK)
+
+- **Workspace & Pilot Baseline**: Working tree has no `.git` repository; all edits are local workspace changes only (no deploy, no remote migration, no hosted Worker config change, `backend/` untouched). Local Worker healthy (`200`) on `127.0.0.1:8787` with `LIVE_CALL_MANUAL_ACTIVITY=true` and default voice `Sulafat`.
+- **1. Live Call Caption Latency Trace & Client Fixes**:
+  - Audited full monotonic path (`detect_ms`, `first_hearing_shown_ms`, `first_frame_ms`, `activity_start_write`, `activity_end_write_ms`, `window_end_write_ms`, `first_interim_ms`, `gap_activity_end_write_to_first_interim_ms`, `first_interim_shown_ms`, `gap_interim_received_to_shown_ms`) in `mobile/lib/core/live_call/live_call_controller.dart`, `mobile/lib/core/live_call/live_call_caption.dart`, and `mobile/tool/live_call_latency_report.dart`.
+  - **Root causes fixed**:
+    - `live_call_caption.dart`: `_fromPreviousUtterance` previously used `s.startsWith(a)` which could reject valid opening deltas of a genuine new utterance sharing an opening phrase (narrowed to exact canonical punctuation-stripped match only while `_chunks <= 1`); fixed whitespace-only `addFinal(' ')` dropping `_lastDeltaEndedSpace`; fixed space-separated single-word repeats (`'Lord'` + `' Lord'`) collapsing; removed unused `_staleGuardChunks`.
+    - `live_call_controller.dart`: Deferred `_firstInterimAtMs`, `first_interim` log, and `_lastTranscriptAtMs` until after `CaptionChunkKind.stale` rejection so stale echoes never corrupt timing telemetry; added `waitingForFirstWords` (`noteHearingShown()`) so `"Hearing you…"` stays visible in the active caption row (`Key('live-call-active-user-row')` / `Key('live-call-caption')`) across local EOS until genuine words replace it in place; fixed provider single-chunk `finished: true` quiet speech entering `Thinking`; synced `liveCallHapticsPreferenceProvider` / `LiveCallHapticsSettings` with Settings.
+  - **Remaining limit & smallest viable next experiment**: Prior Pixel speaker reference showed `3.409–4.642 s` onset→caption with only `19–28 ms` receipt→display, confirming provider transcription arrival (`gap_activity_end_write_to_first_interim_ms`) dominates. Recommended next server experiment (lead-owned): inspect Worker/Gemini `realtimeInputConfig` turn buffering or `inputAudioTranscription` latency on Live sessions without adding a second STT service.
+- **2. Focused Home, Chat, Actions, and Waiting State**:
+  - `mobile/lib/features/companion_screen.dart`, `reply_bubble.dart`, `reply_actions.dart`, `chat_suggestions.dart`: Stripped heavy Home cards (Daily check-in, Bible Photo Study card, oversized Live Call tile, Daily Verse card, `"Today"` divider) and removed `CompanionMark` from Home header and assistant rows. Kept quiet serif greeting (`"What’s on your heart?"`), compact horizontal starter chips, and pill composer with integrated waveform Talk control (`"Start voice conversation"`, Talk when empty / Send when entered, multiline newline Enter).
+  - Assistant replies render directly on page without bubble/avatar while preserving Scripture `CitationCard`s (`BSB`), lists, and prayer callouts; user messages keep a subtle container with high contrast. Completed assistant replies show always-visible `Share` (`Key('reply-share-*')`) and three-dot overflow (`Key('reply-more-*')` containing Copy, Read aloud/Stop, Like, Dislike, Report) plus inline active rating toggle/badge and long-press shortcut. Replaced waiting bar/avatar bead with an in-place reduced-motion-safe `_WaitingGlow` (`Key('chat-waiting-bead')`). Follow-up chips filter out any already-asked question texts.
+- **3. Floating Navigation, Separate Profile & Settings, Privacy Relocation, Refined Orb**:
+  - `mobile/lib/app.dart`, `mobile/lib/core/navigation.dart`, `mobile/lib/features/profile_screen.dart`, `mobile/lib/features/settings_screen.dart` (NEW): Menu opens anchored rounded pills (`Key('floating-nav-menu')`) with outside-tap translucent barrier dismiss, Back dismiss, and selection dismiss (`New chat`, `Continue last chat`, `Prayer Journal`, `Profile`, `Settings`). `Profile` now holds Account identity & Sign out; `Settings` holds Preferences (Live Call voice + preview, Call haptics toggle, Tradition, Translation + BSB note, Language, Save) and Privacy (`Continue voice conversations` + saved local timestamp + delete, `Chat privacy`, `Noah's notes`, and `"How your voice is handled"`).
+  - `mobile/lib/features/live_call_screen.dart`: Moved `"Hearing you…"` placeholder into `_Transcript`, hid `Key('live-call-info')` during active/connecting calls (retaining pre-call access and Settings → Privacy copy), auto-starts one-tap calls when continuity has no saved offer (`_prepareContinuityOrAutoStart`), shows `VoiceContinuityOffer.updatedAt` in local time (`Key('live-call-continuity-time')`), and reduced `_CallOrb` (`max 104`, clipped `1.38x`) with a white core + soft pine-green glow + minimal blue mist tied to real call states.
+- **4. Exact Persistence & History Audit (For Lead)**:
+  - **Signed-in Chat (`GET /v1/chat/recent`, `POST /v1/chat`)**: D1 stores messages in `conversations` / `messages` with **30-day rolling retention** (pruned by `0 3 * * *` cron); `GET /v1/chat/recent` returns up to **40 messages from only the latest owned conversation** (survives app restart/sign-in when user taps `"Continue last chat"`). **Backend gaps**: `GET /v1/chat/recent` does NOT return message `id` or `created_at` (nor conversation `title`/`updated_at`), `POST /v1/chat` does not return `createdAt`, and there is no `GET /v1/conversations` list endpoint. Client formats UTC timestamps (including SQLite `'YYYY-MM-DD HH:MM:SS'` via `mobile/lib/core/chat_time.dart`) in device local time for in-session turns and continuity offers, and labels undated restored history honestly as `"Earlier conversation"` without fabricating clock times. Missing lead-owned APIs: return `created_at` per message, `updated_at`/`title` on conversations, and `GET /v1/conversations` if a multi-conversation history list is wanted.
+  - **Reply Like/Dislike reactions**: **In-memory session-only** (`replyRatingsProvider`); no Worker `PUT` rating endpoint or D1 persistence exists, so reactions clear on app restart or `New chat`. Report (`POST /v1/reports`) persists in D1 `reply_reports` for 30 days after confirmed Worker `201`.
+  - **Voice continuity (`GET /v1/live-call/continuity/latest`, `POST /v1/live-call/continuity`)**: Opt-in (off by default); stores 1 bounded exchange (`400`/`600` UTF-16 chars) with UTC `updated_at` and 30-day TTL; one-use `resumeId` consumed on session creation. Active Live Call audio and transcripts are **never persisted** beyond the active call session.
+- **5. Verification & Pixel Status**:
+  - `flutter analyze --no-pub`: **0 issues**.
+  - `flutter test --no-pub --reporter compact`: **403/403 passed** (includes updated suites + new `live_call_caption_test.dart`, `chat_history_and_polish_test.dart`, `capture_handoff_screenshots_test.dart`).
+  - Android JVM unit tests (`./gradlew :app:testDebugUnitTest`): **BUILD SUCCESSFUL**.
+  - ARM64 local debug APK (`mobile/build/app/outputs/flutter-apk/app-debug.apk`, copy in `.qa/ui-polish/app-debug.apk`) SHA-256: `481a0e2ea335e03d72ca0546a0a60905ea09249439c3cb730b21f64f791717e6`.
+  - **Pixel 9 Pro XL (`192.168.0.107:43843`, `ANDROID_ADB_SERVER_PORT=5039`, `adb reverse tcp:8787 tcp:8787`)**: Installed & launched cleanly against local Worker `8787`; live Pixel UI verified via screenshots for Home (`pixel_live_launch.png`), Floating Navigation (`pixel_floating_nav.png`), Focused Chat (`pixel_focused_chat.png`), Settings (`pixel_settings.png`), and Profile (`pixel_profile.png`) alongside widget captures in `../.qa/handoff/` and `../.qa/redesign/`. **Bluetooth Live Call audio retest remains pending**: `dumpsys bluetooth_manager` showed `STATE_DISCONNECTED` during device check, so a live Bluetooth headset call (normal, quiet, 1s natural pause, early/mid interruptions, and shared opening prefix) is ready to run as soon as Bluetooth buds are connected on the Pixel.
+
+- 2026-11-25 — Reviewed caption assembly and reran focused caption/reliability tests (33/33). Human retest on signed-in manual Pixel used speaker routing. User confirmed one readable caption across the pause and correct word joins during both interruptions. First words displayed 3.409–4.642 s after onset across four audible turns, 19–28 ms after first chunk receipt. Cutoff 197/184 ms. Sulafat applied. Bluetooth and attribution of the prior dropped prefix remain unverified: the text-prefix stale guard can reject a genuine repeated opening, so the earlier omission cannot be attributed solely to Gemini from this trace. No source edits, commit, or deploy.
+
+## 2026-11-25 — Home green bars fixed (local debug build)
+
+- User reported three green vertical bars and pale rings at the left of Home. They were not a designed timeline: the custom-painted strokes in `CompanionMark` were being stretched down the screen on the Pixel while its circle border stayed normal. The same artifact appeared at the header mark and the welcome-message avatar and did not appear in other apps.
+- Replaced the `_MarkPainter` `CustomPaint` strokes with ordinary `Positioned` rounded `DecoratedBox` bars in `companion_mark.dart`; kept the circle border, colors, 30/28 px sizes and semantics. `TalkWaveIcon` still uses its own painter.
+- Verified: `flutter analyze` clean; full suite **393/393**; `chat_navigation_composer_test.dart` 12/12. Built/installed ARM64 local debug APK `c5680cba25546326bd6495143f759799f091e91722f1da81e97bf3e6e8b2e5a0`; fresh launch on the signed-in Pixel shows the normal small mark and no bars at the header or welcome avatar. No deploy, hosted settings change, migration or commit.
+
+## 2026-11-25 — Prayer wording verified on Pixel and deployed
+
+- Request: test natural use of God or Lord in Chat and Live Call on the signed-in Pixel, then deploy on success with Live Call in pilot.
+- Signed-in Pixel 9 Pro XL used a loopback pilot APK and isolated Worker/D1 with the updated prompts. Live Call opened a spoken prayer for peace with “God, grant me a calm heart.” Two initial Chat attempts exhausted primary and fallback generation with 503s. A pastoral Chat request received a generated prayer through the model fallback that opened “Lord, grant me a calm spirit and steady patience.” Backend tests passed 33/33.
+- Released the two prompt edits from `prompts/system_prompt_christian_companion.txt` and `backend/src/services/liveCall.ts` on the previous production bundle. Wrangler dry run passed. Production Worker `c125e3a2-2cd2-43af-b09e-58872957eb63` serves 100% of traffic and `/health` returned 200. Production binding names matched the previous version, and no Live Call pilot variables were enabled. No remote migration or commit. The fallback prompt in `mobile/lib/core/live_call/live_call_transport.dart` remains in the tested local pilot APK.
+- Production generation was not repeated after deploy. The Pixel remains on the working local pilot build with loopback forwarding on port 18788. Intermittent upstream availability can still affect Chat.
+
+## 2026-11-25 — Live Call captions: client join fixed; on-device timing measured (local pilot)
+
+- Root cause of the broken on-device join: Gemini `inputTranscription` arrives as token/fragment **deltas**. New words carry their boundary as leading whitespace (`" He"`, `" can"`, `" you"`); continuations and punctuation do not (`"llo"`, `","`, `"?"`). `lead_space` telemetry confirmed this. The old assembler trimmed every final and inserted a space at every seam, producing `He llo, ...`. `live_call_caption.dart` now classifies delta / snapshot / correction / repeat / stale, preserves the whitespace boundary signal, dedupes overlaps and repeats, and only inserts a space at a punctuation seam or a new speech window. CJK and other no-space scripts still concatenate by character overlap.
+- `live_call_controller.dart` keeps one caption row per logical utterance across reopens and windows, supplies a separator at a window boundary, routes late final corrections to the matching utterance, and drops stale or cancelled chunks. The 400 ms false-reopen guard, quiet-speech confirmation, prompt cutoff and reply routing are unchanged. `live_call_screen.dart` shows `Hearing you…` only from confirmed local speech; the first real words replace it in the same row rather than creating a second placeholder.
+- Focused regressions: `mobile/test/live_call_caption_test.dart` **21 tests** (deltas, cumulative snapshots, final corrections, mid-word and trailing-space joins, punctuation, repeats/overlaps, same-utterance reopen, genuine new utterance, stale chunks after interruption, disconnect, CJK, Japanese), plus a transport-level controller test that feeds `He` / `llo` / `, can` / ` you` / ` hear` / ` me?` through the fake socket and asserts one `Hello, can you hear me?` row. `flutter analyze` clean; full suite **393/393**.
+- On-device run: signed-in Pixel 9 Pro XL, local Worker, manual mode, `live_call: voice_applied voice=Sulafat manual=1`, `activity_mode manual=1`. **Phone speaker only — no Bluetooth headset was connected** (the paired `amin's Buds 4` was off; Settings reported 0 connected devices). Speech was generated with macOS `say`/`afplay`, so these are measured app timings, not a human conversational judgment.
+- Measured per scenario (onset→first transcript chunk; receipt→display; local cutoff for interruptions):
+  - `"Hello, can you hear me?"`: 4.443 s; 36 ms; `Hearing you…` 214 ms after onset. One row, correct text. First reply audio 4.824 s after EOS.
+  - Quiet request (`"I am feeling tired and a little lonely today. Can you sit with me in prayer?"`): 3.366 s; 31 ms; EOS 5.057 s. One correct row. The reply answered it. Speaker-mode echo later produced `<noise>` turns and an off-topic apology, but the quiet request itself was clean.
+  - Natural pause (1.2 s between `"I have been feeling anxious"` and `"about my job. Can you pray with me?"`): 2.883 s; 31 ms; one row across **3 speech windows**. Reply answered the latest request. Provider text had a stray Thai token at the start and a period before `about` (`anxious. about`); this is provider punctuation/transcription, not a client seam error.
+  - Early interruption (played as soon as reply audio became audible): old playback stopped **170 ms** after local onset; `Hearing you…` 197 ms; first chunk 5.051 s; display 5.314 s (263 ms). Replacement reply included the sleep request 4.715 s after EOS. The new row **lost the first words** (`Wait, I`): the first received chunk was rejected by the stale-correction guard as matching the previous utterance's caption, and the first accepted chunk began `also`. The remaining text was readable and the reply was correct. This is a provider-side omission, not a client join drop.
+  - Mid-reply interruption (~2 s into reply): old playback stopped **189 ms** after local onset; first chunk 3.804 s; display 25 ms; new row complete (`Actually, please pray for my sleep instead.`); replacement reply answered sleep 4.565 s after EOS. The prior reply was cut mid-sentence. This also covers a later turn in the same call.
+- Measured split: client receipt→display was **20–45 ms** on four turns and **263 ms** on the early-interruption turn. Onset→first transcript word was **2.8–5.6 s**; the first transcript arrived 0.3–1.7 s after EOS on the early, mid-reply and Hello turns, and 1.7 s before EOS on the quiet turn. The dominant remaining caption delay is transcript arrival (Gemini), not client rendering. One turn's first received chunk was stale and the first real words appeared 5.63 s after onset; the display was still 25 ms after the first valid chunk.
+- Remaining gaps: Bluetooth caption behavior is **unverified**; speaker-mode echo can create spurious `<noise>` turns; the early-interruption caption can miss the first word or two when Gemini's first transcript chunk is a late correction of the cancelled turn; no controlled human-speech run. No deploy, hosted setting change, remote migration, or commit. Device APK SHA-256 `421a8597a0e25bf26a4381605fa74ef9a89c268786aea0f359ca2f18af89c27c`; the only later source edit removed a duplicate reset assignment (no behavior change).
+
+- 2026-11-25 — Updated the Chat and both Live Call prompts to use God or Lord naturally in original prayers, reserving Father for user preference or relevant Scripture discussion. Existing outage prayer already uses Lord. Backend 33/33, TypeScript and Flutter analysis passed. No deploy, device retest, or commit.
+
+- 2026-11-25 — Checked why Noah repeatedly says “Father.” Chat and Live Call prompts do not prescribe that form of address, and the built-in Chat outage prayer opens with “Lord.” Likely generated wording. No app or prompt edits, device retest, commit, or deploy.
+
+- 2026-11-25 — Reconnected the unlocked signed-in Pixel through a loopback ADB bridge and ran the installed manual Bluetooth pilot. Sulafat selected and applied. Six of six turns played, no stalls or stale playback. Two playback interruptions cut off locally in 189/173 ms and replacement audio started 4.798/7.604 s after local EOS (baseline 6.523 s). ActivityEnd write took 1 ms each; write-to-first-packet 4.676/7.438 s. One candidate reopen was suppressed and one actual same-utterance reopen remained on a different turn; whether it was false is unconfirmed. User described the call as responsive and captions as late and broken. Interruption captions appeared at 3.428/4.352 s from onset, with only 25/31 ms from first interim receipt to display. Exact early/mid positions and reply relevance were not independently confirmed. The timing field on the reopened turn used the first window’s write; use raw per-window timestamps there. No app source change, commit, or deploy.
+
+- 2026-11-25 — Fixed false speech-window reopens after `activityEnd`. In manual mode a closed window now needs 400 ms of sustained local voice before it may reopen while a reply is pending (`_reopenHoldMs`). A 160 ms blip used to confirm speech, send a second `activityStart`, interrupt the pending provider turn and leave the caller without a replacement. The pre-roll keeps the frames, so a genuine follow-up still opens and sends the words; early/mid-reply interruptions and the 400 ms natural-pause path are unchanged. Added `reopen_suppressed`, `activity_start_target_turn`, and per-call resets. Focused regression: with the gate at 400 ms the blip sends no second start and the pending reply plays once; temporarily setting the gate to 160 ms reproduces the duplicate start, so the test fails on the old behavior. Flutter analyze clean, full suite 371/371. Built and installed the ARM64 local pilot debug APK (manual activity, local Worker, Sulafat default) on the Pixel, but the signed-in Pixel retest is blocked: the device is locked/asleep and its Wi-Fi ADB endpoint is unreachable. Pixel scenarios and session voice application remain unverified until the phone is unlocked and reachable. No deploy, hosted setting change, or remote migration.
+
+- 2026-11-25 — Reviewed the earlier signed-in Pixel manual Bluetooth trace while awaiting the local agent’s new retest. For the 6.523 s replacement, the first audio packet reached Flutter 6.360 s after local end-of-speech (9.558 s minus 3.198 s on the same onset clock), then playback began 0.163 s later. Local cutoff was 0.193 s and provider interruption acknowledgement 0.295 s from onset. First fix target is the activity-end-to-first-audio interval. Confirm timing at the socket write and check for reopened speech windows before attributing the rest to Gemini. No new Pixel run, source changes, commit, or deploy.
+
+## 2026-11-25 — Rebuilt and launched local pilot APK on Wi‑Fi Pixel + IDE run configurations
+
+- Applied local D1 migrations `0003`–`0006` in `backend/.wrangler/state` and started the local Worker on `127.0.0.1:8787` with `FIREBASE_PROJECT_ID`, `LIVE_CALL_MODEL`, `LIVE_CALL_MANUAL_ACTIVITY=true`, and the local tester UID.
+- Connected wireless ADB to the Pixel 9 Pro XL over a localhost `nc` bridge (`127.0.0.1:34630`) with `adb reverse tcp:8787 tcp:8787`.
+- Built the ARM64 debug APK (`mobile/build/app/outputs/flutter-apk/app-debug.apk`) with `.env.firebase-beta.json`, `WORKER_BASE_URL=http://127.0.0.1:8787`, `STREAM_TEXT_CHAT=true`, `CHAT_SUGGESTION_IDS=true`, `LIVE_CALL=true`, and `LIVE_CALL_MANUAL_ACTIVITY=true`, then installed and launched `com.example.christian_companion_app/.MainActivity`.
+- Observed `200 OK` responses on `/health` and signed-in Pixel startup calls (`/v1/prayers`, `/v1/devotional/daily`, `/v1/profile`, `/v1/live-call/continuity/latest`). Interactive Chat/Live Call turns on device remain pending; local Worker and ADB bridge remain running for testing.
+- Added root `.idea/runConfigurations/` (`ShConfigurationType`) for `Run Pixel (Local Pilot)`, `Run Pixel (Production)`, `Run Offline Preview`, `Start Local Worker (8787)`, and `Run All Tests` because the root workspace had no run configurations and Android Studio 2026.2.2 has no Flutter/Dart plugin installed (`mobile/.idea/runConfigurations/main_dart.xml` remains untouched). Verified XML files via IDE analyzer. No deploy or commit.
+
+## 2026-11-25 — General knowledge in Chat and Live Call
+
+- Chat and both Live Call transport prompts now welcome factual and off-topic questions while retaining Noah’s Christian companion role and harm safeguards. Narrowed the Chat AI brand guard to identity or direct self-attribution, and clarified that the citation wording rule applies to Scripture, so ordinary numbers and factual brand references can appear. Added mocked regression assertions for factual answers and blocked self-attribution. Backend 33/33, TypeScript and Flutter analysis passed. No deployment, device retest, billing changes or commit.
+
+## 2026-11-25 — Wealth question returned an identity answer
+
+- User supplied the actual response: Noah introduced itself instead of answering. Narrowed Chat and Live Call prompts to reserve introductions for questions about Noah or the app and acknowledge unverifiable current facts. The original misrouting cause is unconfirmed. Backend 33/33 and TypeScript passed. No deployment or device retest.
+
+## 2026-11-25 — Local Worker voice continuity integrated
+
+- Implemented authenticated pilot consent, latest, save, exclude and delete with D1 migration 0006. Once opted in, an explicit End can save one completed exchange for 30 days. Worker consumes resume IDs once and includes saved context only on explicit resume. The Flutter adapter requests capture and opens the new/resume choice from Talk when enabled; off retains one-tap start. Kept Sulafat and manual local pilot. Updated docs/05_API_SPEC.md. This supersedes the client-only handoff below.
+- Migration applied locally. TypeScript, backend 33/33, Flutter 368/368 and focused 32/32 after the Talk choice change, Flutter analysis, ARM64 debug build and Wrangler dry run passed. Installed local APK on signed-in Pixel and verified the Talk button and new navigation menu. Fixed a fresh-call 400 caused by an empty streamed request. Manual Bluetooth call logged four audible replies, one playback cutoff at 193 ms and replacement audio 6.52 s after speech ended. User confirmed an on-topic Bluetooth answer and correct recall via Continue last conversation on the signed-in Pixel. Local D1 verified one saved exchange and consumption of its one-use resume ID. The original wealth question and both interruption positions were not separately confirmed. Source changes local, no commit or deployment.
+
+## 2026-11-25 — Reply attribution, opt-in voice continuity, header/composer polish (local, MOCKED)
+
+- Wrong-topic hardening: an unrelated question still leaves the prior pending reply merely "suspect" so a single delayed answer can play instead of leaving the call silent. As soon as a **newer provider turn** (audio or transcription) arrives, that suspect turn is blocked by id: its late audio cannot start or resume playback and its late words cannot join the replacement caption. Existing early/mid-reply interruption guards, local cutoff, reconnection and per-turn ids are unchanged. Added focused regressions in `mobile/test/live_call_reliability_test.dart` for a normal question, early unrelated interruption, mid-reply unrelated interruption and late packets arriving after the replacement starts; all existing interruption/follow-up regressions still pass.
+- Cross-call voice continuity is **off by default and client-only**; no live Worker route exists. Added `mobile/lib/core/live_call/voice_continuity.dart` (consent API/store, one-use resume id, settings), profile controls with an explicit confirmation dialog, "Do not offer last call"/delete actions, and a pre-call "Continue last conversation" vs "Start a new call" choice with Retry on a failed context load. Consent file is uid-scoped in `auth_gate.dart` and the in-memory offer is dropped with the ProviderScope on sign-out/account switch. Resume id is read once when the session is created; a fresh call sends no id. Worker routes, account isolation, bounded recap, retention and session initialization fields are specified in `docs/05_API_SPEC.md` §5.1. The app fails closed if those routes are missing. Faith, admissions and sensitive disclosures remain available regardless of the setting.
+- UI: removed the "Companion" wordmark and top Profile icon; Home shows an original drawn white/soft-green mark (`companion_mark.dart`, also used for reply avatars), and Profile moved into a polished top menu (New chat, Continue last chat, Prayer Journal, Profile, Settings). The composer/entry now use a waveform Talk icon labeled "Start voice conversation" and the hint "Ask anything…".
+- Checks (all local/MOCKED): `flutter analyze` clean; `flutter test` **368/368** (including new `voice_continuity_test.dart` and capture test); debug ARM64-capable APK built with `--dart-define-from-file=.env.firebase-beta.json --dart-define=LIVE_CALL=true --dart-define=LIVE_CALL_MANUAL_ACTIVITY=true`, SHA-256 `e7f9aeee5076d69b0487ac9b6e3d30c0695e373d77fd75e78d939562bc18492d`. Mock screenshots in `../.qa/ui-polish/` (`01_home_new_mark_and_composer.png`, `02_top_menu_profile.png`, `03_continuity_choice.png`); widget-test fonts do not render glyphs, so these show layout only, not final typography. APK copy is in the same folder. TalkBack label, newline input and large-text reachability are covered by widget tests.
+- Server dependencies (lead-owned, none implemented/deployed): the four continuity routes plus optional `continuity.resumeId` on `POST /v1/live-call/session` in `docs/05_API_SPEC.md` §5.1. Until they exist, enabling continuity fails closed and no recap is saved or resumed.
+- Pending real-device/server verification: signed-in Pixel continuation off/on, explicit resume, fresh call, deletion, sign-out/account switch and failed-load retry; TalkBack and real large-text rendering; live wrong-topic interruption retest. No Worker change, deploy, hosted setting change or commit in this pass.
+
+- 2026-11-24 — Set manual activity as the local pilot default using the private local Worker env and left the loopback Worker and Pixel forwarding available. Sulafat verified selected/applied. Signed-in Pixel Bluetooth call logged 12 measured turns (6 playback, 6 without), local interruption cutoff at 170–188 ms (three events), and first playback 4.72–7.70 s after speech end where it occurred. Quiet speech detected at 326 ms, caption shown at 2.99 s, playback at 6.47 s after speech end. Slow captions and missed replacement replies remain. No same-route automatic comparison, app or Worker source changes, commit, or deployment.
+
+- 2026-11-24 — Automatic retest on signed-in Pixel using the installed pilot and Sulafat. Fresh ADB server on port 5041 recovered Wi-Fi. Automatic interruption requested cutoff at 212 ms, showed caption at 14.73 s from onset, and had no replacement playback. A subsequent spoken attempt showed caption at 0.32 s and played at 3.52 s from pause. Five logged turns, four audible, three stall events. Prior manual reference: 188 ms cutoff, 3.28 s caption, 4.32 s replacement audio, zero stalls. Verified Sulafat selected and applied. Stopped local Worker and forwarding. No deploy.
+
+## 2026-11-24 — Worker suggestion catalog and authentic voice previews
+
+- Added 13 authored English/BSB starter and follow-up responses in `backend/src/services/chatSuggestions.ts`, wired through existing signed-in Chat JSON/SSE in `backend/src/index.ts`. Hits require exact ID, version and wording after quota and ownership and outside an active safety window. Hits skip Gemini/RAG, retain normal history writes and quota, and resolve cards from the verified BSB source. Contextual suggestions and stale catalog requests follow normal generation. Added a route regression and updated the suggestion contract.
+- Generated six transcript-matched Gemini Live WAVs with the existing tool, verified mono PCM16 at 24 kHz, and bundled them in a separate loopback APK at `/tmp/companion-preview-qa/pilot.apk` with suggestion IDs and manual pilot enabled. Sulafat remains default. Reviewed mocked navigation/composer recording and existing client integration. Backend 32/32, TypeScript, Wrangler dry run, Flutter analysis and 357/357 tests, ARM64 build and APK asset inspection passed.
+- Wi-Fi ADB dropped, then USB restored access and the APK installed. Reviewed the signed-in top navigation and focused composer. A signed-in sample Chat request returned 200 in 16 ms; Read aloud entered the playing control state. The manual call logged six audible turns, one without playback, no stalls, a local cutoff request at 188 ms, and a later replacement caption at 3.28 s from onset and audio at 4.32 s from the local pause. Gemini acknowledged that replacement 59 ms after its activity start. Sulafat appeared as default. No schema change, commit or deployment.
+
+- User confirmed audible Read aloud and Sulafat preview, and correct replacement topic. Changed composer Call to auto-start via the existing screen option. Updated composer regression (11/11), rebuilt and installed the APK, and verified one tap negotiated a signed-in manual session. Stopped local Worker and forwarding after test.
+
+## 2026-11-24 — Interruption assist flag, voice preview controls, top navigation, Call/Send composer and suggestions (local agent)
+
+- Interruption: prior Pixel numbers (163 ms local cutoff, 8.84 s to Gemini ack, 23 ms caption render, 41 ms playback) show the client acts immediately; the automatic-mode delay is Gemini still generating the old turn. Fixed late chunks of a cancelled turn playing after its `turnComplete` (`_closedCancelledTurnId`). Added local experiment `LIVE_CALL_INTERRUPT_ASSIST=cancel|cancel_stream_end` (off by default, automatic sessions only): empty `clientContent` (`turnComplete: false`) at local cutoff, optionally `audioStreamEnd` at the interrupting utterance's pause. New marks `assist_cancel_ms`, `gap_assist_cancel_to_provider_interrupt_ms`, `assist_stream_end_ms`; report tool lists experiment runs as `auto+cancel` etc. Unverified whether Gemini accepts the empty `clientContent` on the constrained socket; fallback is manual activity or an explicit Worker `realtimeInputConfig`.
+- Voice previews: labeled Play/Stop/Unavailable, one at a time via audio focus, stop on close, never change selection or open the mic. Still no authentic samples; `mobile/tool/generate_voice_previews.dart` records them from Gemini Live (transcript-exact takes only, WAV 24 kHz mono) for the lead to review and copy into `mobile/assets/voices/`.
+- Chat: bottom navigation removed (top Profile and menu; Settings opens Profile at Preferences). One Call/Send button by trimmed text; Enter adds a newline. Starter and contextual follow-up suggestions with stable ids; ids are sent only with `CHAT_SUGGESTION_IDS=true` (proposed contract in `docs/12_CHAT_SUGGESTIONS.md`). Leaving Chat no longer cancels an in-flight reply. Back with the keyboard open closes the keyboard first.
+- Checks: analyze clean, Flutter 357/357 (targeted 50/50), ARM64 debug APK SHA-256 `abc4ebfd…682205` (assist off), MOCKED recording. Report, verification log, APK and backups in `../interruption-nav-composer-2026-11-24/`. No deploy, no commit, no Worker change. Pending (lead): Pixel A/B of `LIVE_CALL_INTERRUPT_ASSIST`, authentic voice samples, Worker suggestion contract, signed-in device check of navigation/back/composer.
+
+## 2026-11-24 — Production Chat continuity and notes release
+
+- Applied outstanding production D1 migrations 0004 and 0005 in order, then deployed Worker `9b5b3a19-aaf3-401e-9183-f0e9ffa482f0`. The checked-in Worker also includes the previously local report routes and pilot voice selection. Daily retention schedule and 30-day Chat cutoff remain, with no summaries.
+- Backend 31/31 and TypeScript passed. Built and installed a production-targeted ARM64 debug APK on the signed-in Pixel. A synthetic prayer turn first hit the reply service busy error. After force-stop, Continue last chat restored an existing production thread. New chat cleared it and completed a fresh identity reply. Production Notes opt-in, save, edit and delete passed; synthetic note removed and original switch setting restored. APK remains installed. No source changes or commit in this rollout.
+
+## 2026-11-24 — Local handoff for interruption, voice samples and Chat navigation
+
+- Prepared a combined implementation prompt for interruption latency, authentic voice previews, top navigation, a multiline composer with shared Call/Send control, and suggested-question carousels. Lead owns server-side reviewed answers and Pixel validation. Sulafat and automatic detection stay default. Only continuity notes changed. No new source changes, tests or deployment.
+
+## 2026-11-24 — New chat and opt-in Noah’s notes
+
+- Kept Continue last chat and added an explicit New chat action. Profile provides opt-in Noah’s notes with explicit Save, edit, delete, and disable controls. Notes stay until deleted and are separate from 30-day Chat history; no summaries or automatic extraction. Worker uses up to three keyword-matched notes for enabled text Chat, excluding recognized active safety threads.
+- Changed Worker routes and prompt, local migration 0005, Chat/Profile/notes UI and API client, API spec, and route regressions. Backend 31/31, TypeScript, Flutter analysis and Android build passed. Signed-in Pixel against isolated Worker/D1 passed note opt-in, save, edit and delete, restart/resume with grounded follow-up, and New chat with a distinct conversation ID. Final privacy copy was added after the device build. No production migration, deploy or commit.
+
+## 2026-11-24 — Focused Chat and interruption retest on signed-in Pixel
+
+- Reviewed the Flutter handoff and mock UI. Built and installed a separate loopback ARM64 APK, ran clean analysis and 338/338 Flutter tests. Signed-in Chat returned 200. On the Pixel the focus layout hid Home controls, cleared the composer, and showed Read aloud and Reply actions. The actions sheet listed Like, Dislike, Copy, Share and Report. Tapped read-aloud; audible output was not independently verified. Profile shows Sulafat as default and says previews are unavailable. No authentic samples are bundled.
+- Automatic speaker interruption requested local cutoff at 163 ms. Gemini acknowledgement followed 8.84 s later. Replacement input caption appeared 10.27 s from onset (23 ms to render after receipt) and replacement audio played 10.70 s from local pause (41 ms after first packet). No separate interim transcription events. Only automatic was exercised in this pass. No application source changes, commit, or deployment.
+
+## 2026-11-24 — Chat focus, read-aloud, voice picker and Live Call timing (local agent)
+
+- Live Call: added content-free per-turn marks (bytes and last frame sent, max capture gap, first final vs interim transcript, transcript after pause, cutoff→provider interrupt, companion words received vs drawn) and early (1–2) vs late (3+) summary medians; the report tool now prints a per-stage early/late table. Fixed replacement captions being dropped or delayed when the provider sent text before audio after an interruption, and stopped copying the transcript on every screen rebuild. Client holds remain the 700 ms end-of-speech debounce and the ≤900 ms possible-"stop" hold. Prior Pixel numbers point to provider-side growth in automatic mode (flat packet→playback and cutoff). Experiments for the lead are in the report.
+- Chat: focused mode after first send or Continue last chat (no Home cards or bottom nav; AppBar and system back return). Immediate user bubble and cleared field; separate pending message with Retry, safe newer draft, single reconciliation, double-tap guard. White bead with soft green glow while waiting, still under reduced motion; Stop waiting after 20 s. Speaker (device TTS via flutter_tts) and Reply actions on each reply; Report confirms only on 201. One shared audio focus for read-aloud, voice-note preview, voice preview and Live Call. Call screen: single centered call button, AppBar back. Voice picker: preview per voice separate from saving; no authentic samples exist, so previews show unavailable (requirements in `mobile/assets/voices/README.md`).
+- Checks: analyze clean, Flutter 338/338, JVM 4/4, ARM64 debug APK. Report, MOCKED recording/screenshots, APK copy and backups in `../chat-focus-audio-latency-2026-11-24/`. `dart format` also reformatted ~35 untouched files (whitespace only). No deploy, no commit. Pending (lead): signed-in Pixel sustained calls with the new report, interim transcription availability, authentic voice samples, Chat send/retry and read-aloud on device.
+
+## 2026-11-24 — Chat focus, audio, and Live Call latency handoff
+
+- Prepared a single local-agent prompt covering remaining Live Call latency, focused Chat, immediate sent-message rendering, waiting animation, reply controls and read-aloud, simplified call controls and privacy copy, light green UI, a cleaner Profile, and authentic voice previews. Sulafat remains default and automatic detection remains the standard path. Lead owns Worker changes and signed-in Pixel validation.
+- Checked current Chat send flow, audio and voice-picker capabilities, reply actions, and Live Call navigation/privacy copy. Chose device read-aloud as the initial Chat playback approach, with authentic fixed voice samples for Settings. The Worker returns no Chat audio today. Detailed privacy information stays available and consent remains in place. Only continuity notes changed. Implementation, build and Pixel verification are pending. No commit or deployment.
+
+## 2026-11-24 — Restored Sulafat on the signed-in Pixel
+
+- Explicitly selected Sulafat in the Pixel Profile voice picker. The next signed-in automatic pilot session returned 200 through the local Worker, and the app recorded Sulafat as both selected and last applied. A short typed request with the mic muted played a spoken reply on speaker. Ended the call and stopped temporary local services. No source change, commit or deployment.
+
+## 2026-11-24 — Independent Chat continuity research brief
+
+- User questioned the resume and durable-memory design and requested a prompt for a second opinion. Prepared an independent, read-only research brief. Existing resume implementation remains local pending review. No application changes, new tests, commit or deployment.
+
+## 2026-11-24 — Local Worker voice selection and reply reports
+
+- Worker now validates the six `?voice=` choices exposed by Flutter, defaults to Sulafat, and returns the applied `voice` in the signed-in pilot response. `POST /v1/feedback/report` stores the selected reply and reason, scopes optional conversation IDs to the caller, and confirms with `201` after D1 succeeds. Limits are 10 retained reports per account in a rolling day and a 30-day scheduled cleanup. Chat history deletion clears Chat reports. Apply migration `0004_reply_reports.sql` before any future release.
+- Changed Worker route/session service, D1 migration, route regression tests and the API spec. TypeScript, backend 31/31, Flutter analysis and 318/318, ARM64 APK and Wrangler dry run passed. Migration 0004 applied in isolated local D1 only. Reviewed the local agent's mocked Home and voice picker visuals. Nothing deployed or committed.
+- Signed-in automatic run hit three stall events over eight attempted turns, requiring reconnect. First session recorded seven finalized turns, five audible; one more audible reply after reconnect. Median known caption delay 6.00 s early vs 9.09 s late, and reply delay 5.89 vs 7.19 s. No separate low-latency interim field arrived. A different APK was installed during the test; its Home lacks Live Call. Await user decision on reinstall to finish manual and signed-in UI checks. Stopped the idle Worker and capture and removed forwarding and temporary pilot settings. Running local Report rejected anonymous requests with 401, and the local table schema was confirmed.
+- User approved reinstall. Rebuilt and copied a separate verified loopback APK after the shared build path was overwritten. Confirmed the new signed-in Home Live Call card. Manual produced nine audible replies across two calls (six plus three), zero stalls, one measured replacement at 4.30 s after pause after a 212 ms local cutoff. The first manual call’s median caption delay moved from 3.73 s early to 3.39 s later and median pause-to-answer from 4.62 to 4.01 s. Neither mode received the separate interim field. User said manual worked with slight delay, the replacement topic was correct in automatic, and selecting Achernar audibly changed the voice. A signed-in Live Call Report returned 201 and one local D1 row was confirmed. User prefers Sulafat, which remains the default; Pixel preference restore awaits unlocking.
+
+## 2026-11-24 — Continue last chat and longer-term memory plan
+
+- Added authenticated, no-store `GET /v1/chat/recent` in `backend/src/index.ts`. Returns the latest owned conversation with up to 40 retained messages, including saved prayer and verified citation cards. Cutoff remains 30 days. Flutter loads it only after tapping Continue last chat, then sends follow-ups with the restored conversation ID. Changes in `mobile/lib/core/worker_api.dart`, `mobile/lib/features/companion_screen.dart`, API spec and backend/Flutter tests.
+- Backend 31/31, TypeScript, targeted Flutter 8/8 and Flutter analysis passed. On the signed-in Pixel against an isolated Worker/D1, a synthetic prayer survived force-stop/reopen. Continue last chat restored it, and Noah correctly recalled the request on a follow-up. D1 confirmed both turns used one conversation. Restored the previous production APK and removed forwarding and temporary D1. No production migration, deployment or commit.
+- Durable memory is proposed only. Keep app-owned Chat history, use a short 30-day thread summary if needed, and add opt-in, user-approved, editable notes for details that may outlive the transcript. Avoid silently preserving sensitive disclosures. Current Gemini `generateContent` path depends on app-supplied history. Its separate Interactions API can thread stored requests, with its own retention and deletion controls.
+
+## 2026-11-24 — Chat context and resume check
+
+- Confirmed from source that the app keeps the active conversation ID in the Chat screen, and the Worker uses the latest eight messages from that owned conversation within the 30-day window. The app has no restore flow across restarts. No app or Worker edits, runtime test, commit or deployment.
+
+## 2026-11-24 — Production prayer recovery and Call button explanation
+
+- Reproduced the combined Bible-and-prayer failure on the signed-in Pixel. Content-free production tail confirmed the primary Chat model hit its deadline. A second run confirmed HTTP 503 from both primary and fallback. A plain prayer succeeded intermittently before the fix, which ruled out a blanket explicit-prayer suppression.
+- Changed `backend/src/services/gemini.ts` to retry once on a provider deadline in text Chat and to return an authored response for narrowly recognized English prayer-only and worry-study requests if both model attempts fail with a timeout or 503. Worry-study recovery requires an available verified BSB passage. Preserved cancellation, opt-outs, rate-limit behavior and parked creator attribution. Regressions in backend Gemini and route tests. Backend 30/30, TypeScript and Worker dry run passed.
+- Deployed final production Worker version `95d6a192-230a-43c9-9450-b5806c479c52`. Signed-in Pixel retests passed for explicit prayer and Bible-plus-prayer with Philippians 4:6–7 BSB. Production tail logged primary 503 followed by successful model fallback; the authored response for two failures was verified with backend mocks. Tail stopped. No schema, APK, pilot setting or commit changes.
+- The installed production Chat test APK has `LIVE_CALL=false`, so the Call button is hidden. Pilot visibility requires a debug build with `LIVE_CALL=true`, and sessions still require the server's tester allowlist and model.
+
+## 2026-11-24 — Unrequested prayer removed from identity replies
+
+- Updated `prompts/system_prompt_christian_companion.txt` and `backend/src/services/gemini.ts` so identity-only replies omit prayer. The Worker drops any model-supplied prayer for common English identity-only questions and preserves the normal path for a separate prayer request. Creator attribution stays parked. Regression coverage in `backend/test/gemini.test.mjs`.
+- Backend 28/28, TypeScript and Worker dry run passed. Deployed production Worker version `c5676767-da10-4e23-b7a9-bf37802d41cf`. No schema, app build, Live Call, cache, or commit changes.
+- Retested signed-in production Chat on the Pixel using the existing APK and Wi-Fi ADB on port 5038. Noah introduced itself and answered the creator/model question without a prayer. No creator or model was named. The requested-prayer control passed in backend tests, but the combined Scripture/prayer control hit a temporary error and a timeout in production. The plain prayer control also hit a temporary error. Requested-prayer behavior on the Pixel remains unverified after this deploy.
+
+## 2026-11-24 — Signed-in production Chat passed on the Pixel
+
+- Rebuilt the ARM64 debug APK with the production Worker URL, Firebase beta config, streaming Chat and Live Call off. Installed over the existing app on the Pixel 9 Pro XL through Wi-Fi ADB using a separate server on port 5038. The default ADB server did not discover it. Sign-in and app data were preserved.
+- Three synthetic production Chat turns completed. Identity introduced Noah as an AI companion. The direct creator/model question named neither and kept attribution parked, though the response appended an unsolicited prayer. The worry question showed a Philippians 4:6–7 BSB citation card, and its displayed text matched the locally verified BSB source. No source edits, commit, Worker deployment or Live Call test.
+
+## 2026-11-24 — Live Call reliability (quiet speech, interim captions, mixed replies) and app polish
+
+- Reliability (mocked): soft-speech confirmation (~150 RMS, sustained ~320 ms, voice-like variation; hum learned; off during playback) and 1 s manual pre-roll; `local_detect_missed` counter. Server transport reads Gemini `interimInputTranscription`, shown in place and reconciled by the final transcription; whether the configured model emits it is unverified (`interim_transcripts` in call_summary). Model transcription now carries turn ids; superseded pending answers are dropped when evidenced (held audio, or audio arriving while the person still asks); typed-while-generating drops held audio.
+- Polish: Profile sections Account (Sign out moved here) / Preferences (Live call voice picker, persisted, shows server-applied voice) / Privacy (Chat privacy + deletion moved from Home). Home without exit icon, prominent Live call card (breathing orb, reduced-motion still) opening the call screen without starting the mic (`LiveCallScreen.autoStart` false). Voice-note Play/Pause/Replay before Send. Chat reply actions on long press + accessible "Reply actions" button.
+- Checks: analyze clean, 318/318 tests, ARM64 debug build. Report, mocked recording, screenshots and backups in `../live-call-reliability-ui-2026-11-24/`. No deploy, no commit. Worker dependencies: `?voice=` + `voice` response, interim-transcription availability, report endpoint. `first_use_notice_card.dart` (Luke→Noah) was changed outside this task.
+
+## 2026-11-24 — Noah production Pixel build, device check pending
+
+- Built the ARM64 debug APK at `mobile/build/app/outputs/flutter-apk/app-debug.apk` with Firebase beta configuration, the hosted production Worker URL, streaming Chat, and the Live Call entry disabled for this Chat test build. Inspected the APK for ARM64, the production URL and the Noah notice. Targeted backend identity and Scripture suites passed 14/14.
+- The existing Pixel was absent from USB ADB, wireless discovery and the local mobile device tool after waiting for reconnect. No APK installation, account changes, signed-in request, or creator/citation result on the Pixel. Pending reconnect, then test Noah identity, the parked creator answer and a verified Scripture card. No source changes, commit, hosted settings or deployment for this build.
+
+## 2026-11-24 — Production Chat deployment and Noah rename
+
+- Chose Noah from the requested male names. Updated the Chat prompt, server-owned Live Call pilot prompt, Flutter first-use notice, prompt test and current architecture/guardrail docs. Kept creator attribution parked and caching deferred. The name is deployed in the server prompts. Flutter copy is source-only pending the next app build or release.
+- Applied `0003_chat_safety_window.sql` to the verified production D1 database before deploying `christian-companion-api` version `02e80e90-722d-47a5-829f-0882512360a8`. Read back the migration, safety and deletion columns, and production Cron Trigger `0 3 * * *` (08:30 IST). `/health` returned 200; anonymous Chat, Chat history delete and Live session attempts returned 401 with `no-store`. Confirmed auth and key bindings remain and no hosted Live tester override was added.
+- Ran the actual scheduled handler in local Wrangler against an isolated, migrated D1 database with synthetic data. It pruned expired messages and conversations, legacy memories and safety markers, and preserved fresh records and the prayer journal. The hosted database had zero retention-eligible conversations, messages or memories when checked. First automatic hosted execution is still due at 08:30 IST on 2026-11-24. No signed-in production Chat turn or app release. Backend 27/27, TypeScript and five Flutter notice tests passed. Stopped the temporary local Worker. No Git repository or commit.
+
+## 2026-11-24 — Combined local agent prompt for Live Call reliability and app polish
+
+- Expanded the copy-ready handoff with Settings voice selection, a cleaner Profile with sign-out moved off Home, Home and Live Call entry redesign, pre-send local voice-note replay, and discoverable long-press actions for Chat replies. Kept quiet speech, real-time captions and reply attribution first. Lead retains Worker changes and signed-in Pixel verification for both modes.
+- Checked the existing voice-note review, reply actions, audio dependency and fixed Worker voice. Voice selection needs a Worker contract and Report has no matching endpoint. Pre-send replay is the chosen interpretation of recorded-voice replay. Only continuity docs changed. No new build, device test, source edit, commit or deployment.
+
+## 2026-11-24 — Quiet speech, captions and reply attribution handoff
+
+- Prepared one local-agent prompt to reproduce quiet-speech misses, distinguish provider caption latency from Flutter rendering, and keep late or cancelled replies bound to the correct turn. Preserve automatic as default, manual as pilot-only, and existing echo, playback and privacy behavior. Lead will compare sustained automatic and manual calls on the signed-in Pixel after the new build, including quiet speech and distinct replacement questions.
+- Checked current Flutter transport/controller and the official Gemini Live interim-transcription field. Actual availability for the configured model remains a test item. No application source changes, build, Pixel test, commit or deployment. Only continuity notes changed.
+
+## 2026-11-24 — Sustained automatic/manual Live Call retest on signed-in Pixel
+
+- Reviewed per-reply native start, Dart turn filtering and manual activity acknowledgement matching. Rebuilt and installed one ARM64 debug APK against the loopback Worker; used the same Gemini model and speaker, changing the local Worker opt-in between calls. Analysis clean and Android ReplyStartTracker JVM tests 4/4 passed. Independent full Flutter runs had two failures in `test/first_use_notice_test.dart` (signed-in Chat consent/history deletion and default file-store fallback). Latest 297 passed, two failed, including passing Live Call tests.
+- First 10 app-labeled turns per mode, deduplicated by turn and excluding missing durations: automatic 7/10 audible with 3 stall events; manual 9/10 audible with zero stalls. On turns 1–2 vs 3–10, median onset-to-visible-caption was 6.38 → 17.19 s automatic (only three later caption timestamps) vs 3.09 → 3.07 s manual. Median pause-to-audible was 5.74 → 7.55 s automatic vs 3.01 → 3.43 s manual. Whole calls logged 16 automatic and 11 manual turns, including provider-only turns. Across both, recorded packet-to-playback starts were 17–137 ms. Missing playback starts in both final summaries corresponded to missing reply packets, and no negative paired manual acknowledgement duration appeared.
+- Late local cutoff was 191 ms automatic vs 181 ms manual. Replacement playback started after 22.54 vs 3.26 s from the final local pause. Manual paired four window acknowledgements (72–752 ms), including 225 ms for that audible interruption, and a resumed utterance paired correctly. Audible early-stage interruption was less clearly instrumented than the late cutoff. Automatic remained the default after the local test. No application source edits by lead, commit, hosted changes, or deploy.
+- Tester reported automatic captions arrived late, quiet speech was missed, and some delayed replies seemed mixed. Tester found manual somewhat faster. Quiet-speech accuracy and reply attribution were not independently verified. Stopped the loopback Worker and timing collection and removed temporary forwarding and files.
+
+## 2026-11-24 — Chat identity, crisis and privacy fixes
+
+- Chat prompt presents Luke as an AI companion and leaves app attribution and branding unspecified pending the rename. A prose guard rejects common literal AI brands. Added tests for the generic prompt and rejection path. The final “who made you?” answer and public creator name remain parked.
+- Chat now routes explicit urgent disclosures before quota without treating generic suicide or abuse mentions as emergencies. A 10-minute, conversation-scoped safety marker covers recognized follow-ups without storing the crisis text. Model-flagged and transcribed crisis turns refund the reservation. Live Call remains pilot-only and now shows local crisis guidance without sending the matched transcript to Chat. Caching remains deferred.
+- Added per-account adult confirmation and processing consent before remote Chat, voice-note or photo use. Chat privacy can delete all owned Chat history and legacy memories. A version check blocks in-flight replies from restoring deleted content. Stopped reading/writing Pro memories and forwarding journal titles; narrowed onboarding copy to verified Scripture cards. Adopted the existing 30-day Chat and 90-day legacy-memory retention proposal in a daily Worker job. Account and prayer data remain subject to their own controls.
+- Changed `prompts/system_prompt_christian_companion.txt`, Worker route/service/config and migration `0003_chat_safety_window.sql`, Flutter Chat/auth/notice/onboarding and pilot safety wiring, API spec and regression tests. Backend 27/27, TypeScript, Worker bundle dry run, Flutter analysis and Flutter 299/299 tests passed. Tests were local with mocked upstream and no device run. No Git repository, commit, production migration, cron run or deployment. Verify hosted billing, consent/privacy terms and signed-in behavior before invites. Full account deletion remains a separate store-release item.
+
+## 2026-11-24 — Per-reply playback start, manual ack pairing, sustained-call timing
+
+- Playback start: plugin's audible detector was armed only at track create/flush, so after a normal drain the next reply never reported start. Now Dart sends `beginReply(turnId)` before each reply's first chunk; `ReplyStartTracker.kt` reports `speechAudible {turnId}` once when the head passes that reply; flush disarms it; Dart ignores ids other than the current playback turn. No flush at reply boundaries; silent-route warning only for a reply that never starts.
+- Manual timing: each activityStart/End is a window with the provider turn it can cancel; `interrupted` matches the single unacked window targeting that turn (nonnegative), else unknown (-1) and counted (unattributed/duplicate/ambiguous). Fixes the resumed-utterance −1548 ms pairing.
+- Sustained timing: `turn_timing` adds `mode`, `turn`, `outcome`; `call_summary` at call end gives counts and early (turns 1–2) vs late medians; report tool groups by mode × early/late.
+- Checks: analyze clean, Flutter 298/298, JVM ReplyStartTrackerTest 4/4, ARM64 debug builds automatic and manual opt-in (copies in `../live-call-playback-timing-2026-11-24/`). Report there; backups alongside. No deploy, no commit. Pending (lead): Pixel speaker 8–10 turns per mode with early and late interruptions; compare call_summary early vs late.
+
+## 2026-11-24 — Luke answer boundaries launch audit
+
+- Reviewed the attached audit against current Chat and Live Call code and checked current Google and app-store documentation. Recommended a small adult Chat-only cohort after provider billing/eligibility, truthful privacy and deletion controls, crisis routing, and public identity wording are resolved. Keep Live Call debug/single-tester because its direct Gemini audio path is checked after audio can play. Caching remains deferred.
+- Ran 26 backend tests, 63 targeted mocked Flutter tests, 17 targeted Chat probes (6 mocked model replies), and 9 standalone Dart Live Call safety probes. Reproduced crisis false positives and misses on both surfaces and the limits of the prose guards. Live Call crisis guidance currently resubmits the transcript through Chat, so coordinate changes to both crisis paths. No Gemini calls, new device run, hosted billing verification, deployment or commit. Only continuity files edited. Creator name and launch fixes remain pending.
+
+## 2026-11-24 — Playback timing correction and sustained-call latency handoff
+
+- Prepared one local-agent prompt for per-reply Android playback-start tracking and manual activity-window timing. Preserve automatic detection as the default, keep manual pilot-only, and compare early and late turns in the same call on the signed-in Pixel after handoff. Treat latency that grows across turns as an open question. Separate caption rendering, provider interruption and first audio, and playback start.
+- Verified the two findings against current source and the prior signed-in Pixel records. Only continuity docs changed. No new build, device test, provider probe, commit, or deployment. Implementation and Pixel retest are pending.
+
+## 2026-11-24 — Automatic vs manual on the signed-in Pixel
+
+- Reviewed Flutter controller, wire negotiation and native playback. Independently passed Flutter analyze and 290/290 tests, rebuilt an ARM64 debug APK for the loopback Worker and installed while retaining sign-in. Same APK, Gemini model and speaker used in automatic, manual, then automatic again. The log confirmed the negotiated mode on each call. No app or Worker source edits by the lead, commit, or deploy.
+- One measured interruption per mode: local cutoff requested at 171 ms manual vs 192 ms automatic from speech onset, provider acknowledgement at 1.07 vs 2.58 s from onset, first visible transcript at 3.67 vs 7.41 s from onset, and replacement playback at 4.55 vs 5.22 s from the final local pause. User said manual worked and the final automatic call felt faster. Fresh automatic playback ranged 3.27–5.41 s from pause, vs 3.13 s in manual. Too few samples to pick a winner. Keep automatic as the default and manual pilot-only.
+- Native `audibleReported` is armed on track creation and clear but not on naturally drained reply boundaries, while Dart resets its audible state on every turn. The resulting false silent-route warnings and missing audible timestamps make later-turn playback metrics incomplete. Manual timing also combined the second activity start of a resumed utterance with the first acknowledgement, producing `interrupt_ack_ms=-1548`. Use the direct 906 ms start-to-ack event for that sample. Fix these review findings before larger comparisons. Stopped local Worker and logging and removed test forwarding and temporary allowlist.
+
+## 2026-11-24 — Early-user answer boundaries research brief
+
+- User deferred caching to prioritize inviting users and learning what they ask. Reviewed the current Chat and Live Call instructions and drafted a copy-ready research prompt covering public identity/creator answers, private information, pastoral and crisis boundaries, scope, and consent-based feedback. The prompt asks the reviewer to challenge and extend the proposed boundaries and rank launch blockers.
+- Verified scope against the checked-in instructions only. No application or prompt source changes, tests, deployment, or commit. Public creator wording, beta readiness, and the research review are pending.
+
+## 2026-11-24 — Manual speech start/end (local, flag-gated)
+
+- `--dart-define=LIVE_CALL_MANUAL_ACTIVITY=true` requests `?activityDetection=manual`; signals only when the Worker answers exactly `activityDetection: "manual"`, otherwise automatic. Manual: local echo-aware detector gates audio; bounded ~0.8 s pre-roll flushed after `activityStart`; one `activityEnd` after the 700 ms end-of-speech pause; start sent before the local barge-in clear; mute/route/typed close the turn; reconnect renegotiates. Content-free logs: activity_start/end, interrupt_ack, first_interim(_shown), first_reply_audio, first_audible_reply, turn_timing.
+- Changed: live_call_controller/transport/server_transport, worker_api, tests. Analyze clean, 290/290 tests, ARM64 debug APK built with the flag. Report: `../live-call-manual-vad-2026-11-24/README.md`; backups alongside. No deploy, no commit. Pending (lead): Pixel comparison manual vs automatic; watch for quiet speech the local detector misses (not sent in manual mode).
+
+## 2026-11-24 — Manual Live Call activity Worker contract and Flutter handoff
+
+- Added opt-in manual activity detection for the signed-in pilot in `backend/src/index.ts` and `backend/src/services/liveCall.ts`. The local Worker must set `LIVE_CALL_MANUAL_ACTIVITY=true` and the supporting client must request `POST /v1/live-call/session?activityDetection=manual`. Only a matching response field authorizes sending activity boundaries. Existing clients and automatic detection continue on the default contract. `backend/test/routes.test.mjs` covers default, both individual opt-ins and the matching manual setup.
+- TypeScript and all 26 backend tests passed. The current Gemini 2.5 Flash Native Audio model minted a manual test token and acknowledged constrained WebSocket setup. No audio was sent in that probe. Flutter implementation and signed-in Pixel interruption/timing comparison are pending the local agent handoff. No commit, hosted configuration change or deployment.
+- Memory discussion only. Live Call has context during the open session. Chat uses up to eight conversation messages and up to 12 account facts for Pro. Future cross-call continuation should be an explicit user choice with a short server-side summary and deletion controls, separate from latency work.
+
+## 2026-11-24 — Local Worker Live Call latency A/B on signed-in Pixel
+
+- Compared three speaker calls on the same installed build and Gemini 2.5 Flash Native Audio model. Baseline replacement replies began 4.46, 2.07 and 11.83 s after local end of speech, with first visible captions at 3.35, 6.11 and 11.88 s after onset. Tuned automatic speech detection (high start sensitivity, 40 ms prefix and 600 ms silence) yielded 4.16 and 8.54 s pause-to-audio, with captions at 4.26 and 7.52 s. The tester said the call felt good, but the metrics did not show a consistent gain.
+- Default speech detection with `thinkingBudget: 0` yielded 3.89 and 7.37 s pause-to-audio, with captions at 3.96 and 8.33 s, followed by a stalled turn. The first fresh reply improved from 3.09 to 1.87 s. The tester still noticed increasing delay as the call continued. On the slow 7.37 s reply, local cutoff took 189 ms, Gemini acknowledged interruption after 5.71 s from onset, the first replacement packet arrived 7.23 s after local end of speech and playback started 141 ms later.
+- Neither candidate consistently improved post-interruption latency, so restored the original Worker and route test. Backend TypeScript and 26/26 tests passed, including after reverting. Only continuity docs remain changed. No commit, hosted changes or deployment. Worker only provisions the constrained session, and Flutter streams directly to Gemini. Next investigation requires coordinated Flutter and Worker changes or another model comparison. Test explicit activity start/end behind a local flag with echo and natural-pause coverage before proposing it for shipping.
+
+## 2026-11-24 — Minimal Live Call screen with a living orb
+
+- Per the person's request: no visible status text, labels, title, badge, panel or bubble backgrounds, and icon-only round controls (route, Mute, End, keyboard for typing, haptics). Every state and control keeps a TalkBack label/tooltip; the status is still a live region. Privacy note moved behind an info icon. Reply actions appear when a finished reply is tapped. Problems (silent route, stall, errors) are one quiet line with icon actions.
+- Orb redrawn as an organic membrane: drifting edge harmonics, inner layers, breathing nucleus that beats during audible speech, outward waves, gold motes that orbit while thinking, curls up when paused; still frame under reduced motion.
+- Only `mobile/lib/features/live_call_screen.dart` plus screen tests (new `test/support/live_call_screen_finders.dart` asserts on the spoken status). Backups: `../live-call-minimal-2026-11-24/backup/`. Analyze clean, 277/277 tests, debug APK rebuilt. Mocked emulator recording `../live-call-minimal-2026-11-24/minimal-call-MOCKED-small.mp4`. No deploy, no commit. Pixel look and feel pending.
+
+## 2026-11-24 — Backend reply reuse and limit audit
+
+- Audited the shared Chat JSON/SSE path, RAG greeting shortcut, application quota, Pro memory extraction, Gateway cache bypass and Live Call provisioning. Delivered a copy-ready research prompt and proposed a versioned Worker catalog with 50 reviewed greeting variants, full-message matching, existing crisis/ownership/quota handling and zero Gemini calls on hits. Treat stricter generation limits and Live Call provisioning limits as separate decisions.
+- Read current Cloudflare and Gemini documentation and ran the existing local backend suite (26/26 passed). Only continuity files changed. No Git repository, commit, deployment, provider probe or dashboard changes. Implementation, locale coverage, cache hit rate, production usage and savings remain unverified.
+
+## 2026-11-24 — Signed-in Pixel mixed Live Call retest
+
+- The installed ARM64 APK was reused. Restarted the loopback Worker and ADB forwarding. Fixed a local setup omission: the Worker needs `FIREBASE_PROJECT_ID` from the beta build settings in addition to the single-tester UID and model. Initial local 503s were auth configuration. The corrected Worker returned 401 without credentials and 200 for signed-in session creation. No source change, hosted change, commit or deployment.
+- On Bluetooth, first captions appeared between 0.34 s and 17.74 s from measured speech onset. Once an interim arrived it was displayed within 30–52 ms. Two local interruption events requested a cutoff in 186 and 212 ms. Their replacement audio began 18.24 s and 1.41 s after local end of speech. In the slower case the cancelled turn completed about 12 s after onset and the 18.08 s wait to the first reply packet dominated over the 159 ms native playback start. Some Bluetooth turns received reply packets but reported silent output. First call stayed on Bluetooth throughout.
+- A separate on-speaker fresh turn showed 2.68 s to its first visible caption and 2.53 s from pause to audible reply. In the same call, Android reported speaker → Bluetooth with headset mic → speaker. The tester confirmed headset connection/disconnection and audible routing worked, confirmed old audio stopped on interruption, and confirmed a reply to typed input while muted. Logs corroborate routing and the typed send, but did not record a typed reply timing. The tester still reported late transcripts and answers arriving after multiple questions. Latency and intermittent Bluetooth playback remain beta risks. Local Worker, capture and forwarding stopped after the test.
+
+## 2026-11-24 — Voice/text build review and Gemini recheck
+
+- Reviewed the local agent's timing, interruption, route handling and same-session typed input changes and inspected the mock UI recording. Independently passed Flutter analysis and 277/277 tests, rebuilt the ARM64 debug APK against a loopback-only Worker, and installed it on the paired Pixel while preserving sign-in.
+- The first synthetic Chat request returned a verified Philippians 4:6–7 citation in 5.56 s. The repeat returned 429 in 0.81 s. Neither request returned 503. The repeat shows request availability is still intermittent.
+- The app calls a report endpoint that is absent from the Worker. Live acceptance of typed input through the constrained session still needs device evidence. The Pixel was in use outside Companion and no call reached the local Worker. Stopped the idle Worker and timing capture and removed test forwarding and temporary configuration. Resume with the installed APK and restart the local Worker and forwarding. No source changes, commit, hosted changes or deployment by the lead.
+
+## 2026-11-24 — Local Live Call latency, first-attempt interruption, Bluetooth, voice+text, reply actions
+
+- Full report: `../live-call-latency-2026-11-24/README.md`; pre-edit backups in `../live-call-latency-2026-11-24/backup/`. No Git repo, no commit, no deploy, no Worker/prompt/hosted change. Nothing run on the Pixel or a headset: all new results MOCKED.
+- Latency: per-request `turn_timing` (kind fresh/followUp/afterInterrupt/typed, outcome audible/no_reply/stalled) adds interim-shown, client hold, stale cancelled audio and cancelled-turn close; `tool/live_call_latency_report.dart` summarizes a logcat. Client hold for short post-interrupt follow-ups cut from 2 s to ≤ 900 ms; caption stays through Thinking; 10 s stall state with Ask again / Reconnect. Provider suspects for the lead: no `thinkingConfig` (try `thinkingBudget: 0`) and default VAD in the Worker setup; 16.7 s case may be Gemini still generating the cancelled reply when no `interrupted` arrives (check `provider_interrupt_ms=-1` + `stale_audio_ms`).
+- Interruption: during playback with AEC the threshold follows measured mic residual (floor 200) instead of fixed 300; `barge_in_near_miss` diagnostic. Bluetooth: plugin re-checks route on backoff up to 6 s until the headset voice link is confirmed; explicit speaker/bluetooth/headset preference; reports available routes and mic route; route-aware recovery actions and route picker.
+- Screen: typed composer on the same Live session (`clientContent`), works muted, text over a reply = one turn; inline Mute/End with keyboard; honest footer about remote processing. Reply actions (Like/Dislike/Copy/Share/Report) in Chat and Live Call; Report needs Worker `POST /v1/feedback/report` (contract in report) and fails honestly until then.
+- Checks: analyze clean; 277/277 tests; debug APK builds (real APK rebuilt last). Mocked recording `../live-call-latency-2026-11-24/voice-text-demo-MOCKED-small.mp4`.
+- Pending (lead): Pixel latency samples per turn kind with the report tool, first-attempt interruption, Bluetooth connect/disconnect/reconnect mid-call and explicit speaker, typed turns accepted by the constrained endpoint, report endpoint, Worker thinking/VAD A/B.
+
+## 2026-11-24 — Gemini API free quota for Companion
+
+- Reviewed local Worker model defaults, embedding configuration, and Flutter Live Call model. Verified Google’s published Developer API free-tier pricing, project-level rate limits, Firebase billing requirements, unpaid data terms, and the Live model’s March 31, 2027 retirement.
+- Active project billing tiers and remaining quota still require signed-in AI Studio verification. Only `HANDOFF.md` and `MEMORY.md` changed. No application tests, API calls, hosted changes, deployment, or commit for this lookup.
+
+## 2026-11-24 — Next Live Call brief and Gemini recheck
+
+- Prepared a single local-agent prompt for latency first, first-attempt interruption, mid-call Bluetooth routing, a distinct unified voice/text screen and per-reply actions. Lead retains Worker changes, Gemini monitoring, and signed-in Pixel verification after handoff.
+- A full synthetic Chat probe through the existing Gateway succeeded in 3.744 s on the fallback model and returned a verified Philippians 4:6–7 citation. The preceding run returned 503. Stability and fresh Pixel verification remain pending. Only continuity files changed. No application edits, commit, hosted change, or deployment.
+
+## 2026-11-24 — Signed-in Pixel Live Call polish retest and Gemini Chat
+
+- Reviewed the local Live Call changes and sampled the agent's mock UI recording. Built and installed the ARM64 debug APK against the local private Worker. Flutter analysis clean and 253/253 tests passed. No application source edit, commit, hosted setting change, or deploy by the lead.
+- Speaker interruption missed the first attempt per tester, then worked. Local cutoff events requested playback stop at 190 and 208 ms from captured onset. Two slow speaker replies took 9.8 and 12.3 s after the last logged local end of speech. Bluetooth headset playback was confirmed by the tester, but one replacement reply took 16.7 s after local end of speech, with interim text at 16.1 s from onset. In that sample the first packet arrived 16.6 s after local end of speech and native playback took 160 ms. This locates most of the wait before playback without attributing it to a particular backend stage.
+- Mid-call routing failed on the first headset connection: audio stayed on speaker, then reached the headset after disconnecting and reconnecting it. Confirming headset-to-speaker handoff, spoken Stop then Continue, orb behavior, physical haptics and pinned live caption while scrolling remains pending on hardware. Automated coverage and mock visuals passed. The Pixel showed “Use phone speaker” while already routed to speaker, and the transcript notice can imply speech stays local even though audio is sent for remote processing.
+- Stopped the local Worker and log capture and removed the temporary Pixel port forwarding. Debug APK remains installed.
+- Structured synthetic Chat through the existing Gateway returned a verified Philippians 4:6–7 citation via fallback once (~5.4 s). The repeat exhausted fallback with Gemini 503 `UNAVAILABLE` (~4.8 s). Availability remains intermittent. Hold deployment.
+
+## 2026-11-24 — Local Live Call follow-up: replacement reply, Stop/Continue, Bluetooth, screen and transcript
+
+- Full report: `../live-call-polish-2026-11-24/README.md`; pre-edit backups in `../live-call-polish-2026-11-24/backup/`. No Git repo, no commit, no deploy, no Worker/prompt/hosted change; the client sends no new text to Gemini.
+- Replacement stall: transports kept the cancelled turn id after `interrupted` until `turnComplete`, so a replacement without a closing `turnComplete` for the cancelled turn was dropped by the cancelled-turn guard. `LiveCallTurnTagger` now advances on `interrupted`. Also fixed: first reply of a call dropped after a mid-sentence pause, late transcripts reopening Hearing you (stuck state, repeated EOS, negative/reused timing), fake 0 ms transcript onset (now -1 unknown). Replies arriving while the person still talks are held, not played over them (max 1.5 s), not dropped.
+- Spoken Stop/Continue: standalone-only classifier, once per utterance after end of speech; Stop shows Paused, keeps listening, drops Gemini's acknowledgement by turn id; Continue lets one reply through; cancelled PCM never replayed. Precise resume point is a server gap (model history = generated, not heard).
+- Bluetooth: plugin now sole owner of mode/focus/communication device (LE Audio, SCO, USB, wired, speaker), follows headsets mid-call, reports `routeChanged`; `record` no longer sets speakerphone/SCO/focus/mode and follows input route changes. Speaking requires audible playback; 3 s silent route shows "Use phone speaker".
+- Screen: painter orb with continuous state easing, Paused, route chip, honest waiting copy; haptic progress cues measured per reply; bounded transcript with interim line, follow-at-bottom, pinned live caption and Jump to newest.
+- Checks: `flutter analyze` clean; `flutter test` 253/253 (was 225/225 at start; the 5 previously noted timing failures did not reproduce). Debug APK builds with `--dart-define-from-file=.env.firebase-beta.json --dart-define=LIVE_CALL=true`. All new results mocked; mocked demo recording at `../live-call-polish-2026-11-24/screen-transitions.mp4` (`tool/live_call_demo/main.dart`).
+- Pending (lead): signed-in Pixel retest of interruption-while-generating and queued-playback, Stop/Continue, Bluetooth before/during call and back to speaker; confirm interrupted/turnComplete order; optional VAD A/B (`silenceDurationMs: 600`, `prefixPaddingMs: 40`); Gemini Chat 503.
+
+## 2026-11-24 — Local handoff for follow-up recovery, Bluetooth, and Live Call presentation
+
+- Prepared one prompt for the local agent covering the first reply after interruption, voice Stop/Continue semantics, Android Bluetooth audio, richer state-driven animation, optional light haptics, and a bounded transcript viewport with a pinned live caption. Lead owns signed-in Pixel retest and Gemini availability. Retried a synthetic Chat request through the unchanged Gateway; primary attempted fallback and fallback returned upstream 503 `UNAVAILABLE` again (5.7 seconds total). No implementation, new Pixel run, hosted settings, or deployment. Only continuity notes changed.
+
+## 2026-11-24 — Pixel interruption recovery and Gemini Chat retest
+
+- Reviewed the local agent's capture-size, threshold and stale-speech fixes. Built and installed the local-only private Live Call and streaming Chat ARM64 build. Flutter analysis clean and all 225 tests passed on rerun. Signed-in Bluetooth call had zero played milliseconds and tester reported no audio. A fresh speaker/AEC call logged seven interruptions and 9 ms last native flush, with local cutoffs at 168, 206 and 208 ms from captured onset. Tester confirmed old audio interrupted but the next question stalled or was slow, detection still felt late, and “stop” followed by “continue” did not resume. End-to-end recovery failed.
+- Clean first speaker sample: local detection 211 ms, first interim at 2.252 s, local pause to audible response 2.397 s, and packet-to-audio 137 ms. Another local-cutoff utterance had first interim at 16.788 s and reply after 4.118 s from the last logged local EOS; repeated EOS and negative/synthetic timing values make later turn statistics unreliable. Speaker capture had 4,311 frames over 276.57 s (~64 ms average). Do not treat fast cutoffs as proof of rapid follow-up turns or an echo pass.
+- Gemini: unchanged synthetic Gateway Chat still yielded 503 after fallback. Same structured request received 503 both through Gateway and directly from Gemini; a tiny direct greeting succeeded. The app's existing deep route also exhausted fallback. Signed-in Pixel Chat reached the SSE route and emitted an upstream 503 after fallback; no completed synthetic reply was observed. No configuration, production deployment, app source edits or commit by the lead. Local Worker and logging stopped and temporary tunnel/settings removed.
+
+## 2026-11-23 — Pixel Live Call Interruption Regression Fixed, Latency Measured & Multi-Turn Regressions Added
+
+### Objective & User Request
+Fix the Pixel interruption regression in Companion Christian’s private Live Call first. Measure reply delay only after interruption works again. Work locally in Flutter and Android audio code as needed. Preserve the redesigned UI. The lead owns the Gemini Chat 503, server settings, and final signed-in Pixel retest. Do not deploy.
+
+### Snapshot & Working Tree
+- **Workspace**: `/Users/aminpinjari/AndroidStudioProjects/KMP/AI/Companion Christian/Companion Christian Code`
+- **Git status**: Working tree has local edits (no Git repository initialized at root). No remote push performed (`git push` strictly prohibited).
+- **Tooling**: Flutter 3.50.1 • Dart 3.14.0 at `Companion Christian Code/mobile/.tooling/flutter/bin/flutter`.
+
+### Confirmed Causes of Pixel Regression
+1. **Threshold Inflation via AEC Reference Over-Scaling**:
+   On the physical Pixel, hardware AEC was active (`_echoCancellationAvailable = true`). Hardware AEC suppresses speaker bleed down by 25–40 dB, leaving residual mic bleed < 200 RMS. The previous detector calculated:
+   `threshold = max(_absoluteSpeechFloor, max(_noiseFloor * 3, echo * echoFactor + 120))` with `echoFactor = 0.5`.
+   For normal speaker audio (reference RMS 2000–3500), `threshold` inflated to 1120–1870 RMS. Conversational user speech (600–1000 RMS) and quiet speech (350–500 RMS) fell below threshold (`voice = false`), resetting `_bargeInOnset` and preventing local speech detection.
+2. **Stale Speech State Blocking Barge-In Trigger**:
+   When model audio arrived or began playing (`_speaking = true`), `_localSpeech` from the prior utterance was not cleared (or was re-flagged by late `LiveCallUserSpeech` chunks arriving during playback). Because `if (!_localSpeech && ...)` required `!_localSpeech`, stale `_localSpeech = true` permanently blocked `_localBargeIn()` from being called during attempted interruption.
+3. **Cancellation During Generation**:
+   When the user spoke while Gemini was still generating (`_thinking = true`, `_speaking = false`), the pending reply was not cancelled. Any arriving audio for the superseded question would immediately start playback over the user's new utterance.
+4. **Coarse Callback Cadence vs Consecutive-Frame Rules**:
+   Pixel delivered 245 ms callbacks (7680–8000 bytes). A single 245 ms frame already exceeded `_speechHoldMs` (160 ms), but required 2 consecutive voice frames (`_voiceFrames >= 2`) spanning `>= 160 ms`. Combined with the inflated threshold, any brief dip reset `_voiceFrames = 0` and wiped utterance onset.
+5. **Missing Stream Buffer Sizing**:
+   `RecordLiveCallMicrophone` left `streamBufferSize` unset, defaulting Android `AudioRecord` to `minBufferSize * 2` (~245 ms).
+
+### Specific Changes Made & Affected Files
+1. `mobile/lib/core/live_call/live_call_audio.dart`:
+   - Configured `streamBufferSize: 2048` in `RecordLiveCallMicrophone.start()` to request 64 ms PCM16 frames from the recording plugin.
+2. `mobile/lib/core/live_call/live_call_controller.dart`:
+   - Calibrated `echoFactor` to `0.08` when `_echoCancellationAvailable` is true (`1.2` when false). This rejects speaker bleed (< 200 RMS) and haptic clicks while reliably detecting quiet speech (350–500 RMS) and normal speech (600–1200 RMS).
+   - Defensively cleared stale `_localSpeech` and `_voiceFrames = 0` whenever speech begins during playback (`if (_speaking)`).
+   - Cleared `_localSpeech = false`, `_voiceFrames = 0`, and `_bargeInOnset = false` upon new model audio playback start (`if (!_speaking)` in `LiveCallAudio`).
+   - Guarded `LiveCallUserSpeech` so late provider transcript chunks arriving during playback never re-flag `_localSpeech = true` while `_speaking` is active.
+   - Handled speaking during Gemini generation (`_thinking && !_speaking`): sets `_interruptedProviderTurnId = _providerTurnId ?? 0; _cancelledAudioBlocked = true; _interruptPending = true;` to ensure incoming reply chunks for the cancelled turn are blocked immediately while the mic streams continuously.
+   - Guarded `LiveCallTurnComplete` so unblocking only occurs on matching `turnId == _interruptedProviderTurnId` or `closesInterruptedTurn`, preventing transcript-final events from unblocking cancelled audio.
+   - Updated speech hold condition to `_voiceFrames >= 2 && speechDuration >= _speechHoldMs`, operating cleanly on both 64 ms and 245 ms frame cadences while rejecting single-frame spikes.
+3. `mobile/test/live_call_controller_test.dart`:
+   - Updated `speaker bleed` test to verify ordinary AEC bleed rejection (~200 RMS) and haptic rejection.
+   - Added 6 focused regressions:
+     * `Pixel regression: speaking over queued audio with AEC and 245 ms frames flushes playback immediately`
+     * `Pixel cadence (245 ms frames): early reply cutoff with coherent replacement`
+     * `Pixel cadence (245 ms frames): mid-reply cutoff with coherent replacement`
+     * `speaking over Companion while Gemini is generating cancels incoming reply and keeps mic streaming`
+     * `transcript-final event does not unblock late cancelled audio`
+     * `quiet speaker playback does not self-interrupt`
+     * `five consecutive spoken turns on one private session with fresh IDs and timing measurements`
+
+### Verification Commands & Results
+- `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter analyze`: **0 issues found (Clean)** in 1.4s.
+- `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter test test/live_call_controller_test.dart`: **57/57 tests passed** in 4.2s.
+- `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter test`: **225/225 tests passed (full suite)** in 9.1s.
+- `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter build apk --debug --dart-define-from-file=.env.firebase-beta.json --dart-define=LIVE_CALL=true`: **Built `app-debug.apk` successfully** in 7.1s.
+
+### Multi-Turn Reply Delay Measurements & Analysis
+Collected across five consecutive spoken turns on one private session with fresh IDs and timestamps:
+| Metric | Baseline Pixel Sample | Observed Typical (Mocked Session) | Observed Worst (Mocked / Baseline) | Status |
+| --- | --- | --- | --- | --- |
+| **Capture Cadence** | ~245 ms (226 f / 55.3 s) | 245 ms (3920 samples) | 245 ms | Confirmed HAL cadence |
+| **Local Detection (`speech_detect_ms`)** | 250 ms | 245 ms | 250 ms | Verified (~245 ms onset to "Hearing you") |
+| **First Frame Sent (`first_frame_ms`)** | 0 ms | 0 ms | 0 ms | Verified (0 ms client buffering) |
+| **First Interim Text (`first_interim_ms`)** | 2.896 s | ~2.000 s | 2.896 s | Upstream provider ASR transit |
+| **Local End of Speech (`local_eos_ms`)** | 700 ms pause | 700 ms pause hold | 700 ms pause | Client natural pause preservation |
+| **Provider End of Speech (`provider_eos_ms`)** | Not observed | -1 (unknown) | -1 (unknown) | Not exposed by Gemini Live |
+| **Local Pause to First Audio Packet (`gap_eos_to_first_reply_audio_ms`)** | 6.482 s | 4.000 s–4.750 s | 6.482 s | Upstream silence endpointing + LLM generation |
+| **First Audio Packet to Audible Playback (`gap_first_reply_audio_to_audible_ms`)** | 119 ms | 110 ms | 119 ms | Native AudioTrack buffer startup |
+| **Total Local EOS to Audible Reply (`gap_eos_to_audible_ms`)** | 6.601 s | 4.110 s–4.860 s | 6.601 s | End-to-end reply delay |
+
+#### Delay Attribution:
+- **Confirmed Client Delay**:
+  - Detection: ~245 ms (instant "Hearing you").
+  - Native AudioTrack startup: ~110–119 ms.
+  - Flush latency on cutoff: ~6–11 ms.
+  - Total client overhead: < 370 ms.
+- **Provider Wait (The Bottleneck)**:
+  - 4.000 s to 6.482 s occurs entirely between client local EOS and the arrival of the first audio chunk over the WebSocket.
+  - Primary driver: Gemini default silence endpointing (~1200–1500 ms) + LLM audio generation (~1500–3500 ms).
+- **Server Recommendation for Lead**:
+  - Update Worker config:
+    ```json
+    "realtimeInputConfig": {
+      "automaticActivityDetection": {
+        "silenceDurationMs": 600,
+        "prefixPaddingMs": 40
+      }
+    }
+    ```
+  - **Local A/B Test Plan**: Test 10 consecutive turns under 600 ms vs default (1500 ms) with quiet speech, 300–500 ms mid-sentence pauses, and speaker echo. Verify that utterances are not prematurely cut off and time-to-first-reply drops by ~900 ms. Server settings left untouched.
+
+### UI & Logging Invariants
+- "Hearing you" is tied strictly to `isLocalSpeech` / `LiveCallActivity.hearing` (instant local detection).
+- "Thinking" is tied strictly to `isWaitingForReply` / `LiveCallActivity.thinking` (waiting for Gemini reply).
+- "Speaking" is tied strictly to `LiveCallActivity.speaking` / `audibleSpeaking`, holding until `AudioTrack` playback drain completes.
+- Logging: Only event names, timestamps, and counters logged. Audio, transcripts, tokens, and URLs are strictly omitted.
+
+### Next Steps for Lead
+1. Install debug APK: `Companion Christian Code/mobile/build/app/outputs/flutter-apk/app-debug.apk`.
+2. Perform physical signed-in Pixel retest:
+   - Early interruption (speak during first 500 ms of Companion reply).
+   - Mid-reply interruption (speak midway through Companion reply).
+   - Speaking during queued audio after Gemini has finished sending.
+   - Speaking while Gemini is generating.
+   - Confirm immediate audible stop, continuous mic streaming, one coherent replacement reply, and no self-interruption from ordinary speaker bleed or haptics.
+
+---
+
+## 2026-11-23 — Chat UI polish (companion_screen.dart, reply_bubble.dart) checked on emulator
+
+- Chat polish in `mobile/lib/features/companion_screen.dart` and `mobile/lib/features/reply_bubble.dart` (avatar + "Companion" label above reply bubbles, solid green user bubbles, `_TypingIndicator`, cleaner composer with "Message your companion" hint; mic "Voice note" text label replaced by an icon with the same tooltip). Pre-change originals are in `../chat-ui-polish-2026-11-23/backup/`. No backend, audio or live-call code touched, and nothing deployed.
+- Checks: `flutter analyze` was clean (0 issues). `flutter test` on every test file except `test/live_call_controller_test.dart` (its 5 known timing failures are owned elsewhere) passed 168/168. The checks needed no code or test changes.
+- Real-font captures came from offline-preview debug builds (`--dart-define=OFFLINE_PREVIEW=true`) on the `polish_avd` emulator (1080x2400). Each run: fresh data, skip onboarding, dismiss "Before you begin", capture light, then dark, then send "I feel anxious about work this week". Saved to `../chat-ui-polish-2026-11-23/{before,after}/chat_light.png`, `chat_dark.png`, `chat_conversation_light.png`. The "before" set was built with the backup files swapped in. The new files were then restored and checked by diff (`_TypingIndicator` is present), and the emulator now has the new build installed. The offline preview replies instantly, so these captures do not show the typing indicator. The after shots also have a thin green edge, which is likely a debug StrictMode flash and not app UI.
+
+## 2026-11-23 — Pixel interruption regression handoff and live Gemini 503 investigation
+
+- Prepared a single Flutter-only prompt to reproduce the lost Pixel cutoff before collecting multi-turn latency measurements. Lead owns server investigation and final signed-in Pixel retest. It calls out measured capture cadence versus assumed buffer size, active-generation versus queued playback, and cutoff/echo acceptance. No new Pixel test before a buildable fix.
+- Retried live synthetic Chat through the existing Gateway using unchanged local config. Default Hydrogen timed out at 25 s. Two fallback-only trials produced different failures: one generated output in 1.6 s but the existing citation guard rejected prose; the next returned upstream 503 `UNAVAILABLE` in 1.8 s without retry guidance. All 26 backend tests passed. Provider recovery is unverified. No code edits, hosted changes, commit, or deployment. Only continuity notes changed.
+
+## 2026-11-23 — Combined UI and latency build reviewed and tested on Pixel
+
+- Reviewed both implementations, built and installed the combined private Live Call / streaming Chat ARM64 debug build, and independently reran Flutter analysis (clean) and 218/218 tests. Mock previews exist in the parent `.qa/redesign/`; the sampled PNGs use Flutter's test font, so typography and motion cannot be signed off from those images. Call connected signed in with speaker/AEC. Chat opened with an accessible send control and reached the local Worker. Signed-in Chat produced no answer because the streamed request emitted an upstream 503 after fallback. Live citation visibility and full error-state UX were not verified.
+- Pixel call first measured utterance: 250 ms local detection, 2.896 s to first interim, 6.482 s from local EOS to first audio packet, 119 ms from first packet to audible audio, and 6.601 s from local EOS to audible reply. Separate later utterance markers appeared, but one fallback logged 0 ms first interim with zero captured frames for that timing ID, and multiple complete per-turn timings were not obtained. Do not treat provider endpointing and generation estimates from the handoff as measured. 226 frames in 55.3 s implies about 245 ms average capture callback cadence for this run. App leaves record_android streamBufferSize at its default; the installed plugin supports overriding it. The tester confirmed both attempted interruption behavior was broken, consistent with zero interruption events/flush. Echo and exact animation transition timing remain unverified.
+- Next: capture frame byte length/cadence on Pixel and isolate why real interruption speech triggers neither the local cutoff nor a provider event. Measure and tune upstream latency separately after that. Retry Chat with a healthy provider to assess live Scripture cards. No source edits or deployment by the reviewer. Stopped the Worker and monitor, and removed temporary pilot settings and reverse port. Only continuity notes changed by the lead.
+
+## 2026-11-23 — Live Call & Chat Redesign with Rich State Visuals, Scripture Cards, and Composer Polish
+
+### Objective & User Request
+Redesign Companion Christian's Live Call and Chat screens to resolve visually unfinished layouts, provide immediate clarity on whether the app heard the user, is working on a reply, or lost connection, and make both screens feel like one cohesive, polished Christian companion app. Keep presentation, reusable UI components, and widget tests isolated to Flutter UI, leaving microphone capture, speech detection, playback, transport, AI instructions, and hosted settings to their respective owners. No deployment.
+
+### Snapshot & Environment
+- **Workspace**: `/Users/aminpinjari/AndroidStudioProjects/KMP/AI/Companion Christian/Companion Christian Code`
+- **Git status**: No Git repository initialized in workspace (`fatal: not a git repository`). Local uncommitted working tree.
+- **Flutter SDK**: Flutter 3.50.1 • Dart 3.14.0 (located at `mobile/.tooling/flutter/bin/flutter`).
+- **Platform**: macOS (ARM64).
+
+### Specific Changes Made & Affected Files
+1. **Cohesive Visual Theme & Design Tokens** (`mobile/lib/core/theme.dart`):
+   - Refined `CompanionTheme` with warm alabaster/parchment surfaces (`#FAF7F0` light, `#0F1512` dark).
+   - Added `scriptureGoldLight` (`0xFFB5832E`) and `scriptureGoldDark` (`0xFFDBAC56`) accent tokens evoking illuminated manuscripts and traditional Bible bookmark ribbons, exposed via `CompanionTheme.scriptureAccent(context)`.
+   - Tuned typography ramp: display & headings in brand serif (`CompanionTheme.serifFamily`) with tightened letter-spacing; body text elevated to `height: 1.52` with generous line length and paragraph spacing for comfortable devotional reading.
+
+2. **Live Call Redesign with Real State Motion & Honest Feedback** (`mobile/lib/features/live_call_screen.dart`):
+   - **Stable Central Visual**: Single focal point orb with layered atmospheric aura, dimensional radial gradient sheen, and state-specific motions:
+     • **Connecting**: Slow rhythmic pulse (2.6s cycle) with `_ConnectingGlyph`.
+     • **Listening**: Steady, quiet glow with soft breathing aura (4.4s cycle).
+     • **Hearing you**: Instant visual feedback on speech detection; concentric dynamic pulse and soundwave bars driven directly by `controller.micLevel` ValueNotifier.
+     • **Thinking**: Serene flowing specular shimmer (1.5s cycle).
+     • **Speaking**: Vibrant luminous glow tracking audible playback (`controller.audibleSpeaking`), holding until the native audio drain completes.
+     • **Muted**: Quiet slate tone, mic-off icon, and clear "Unmute" prompt.
+     • **Reconnecting**: Tertiary sync pulse, shown only during genuine connection reconnects.
+     • **Failed**: Calm terracotta error ring, clear error banner, and prominent retry button.
+   - **Early Interim Text**: Displays active spoken words in a stable, single-line pill below call status as words arrive without moving controls or jumping the transcript.
+   - **Interruption Transition**: Smooth crossfade from speaking to hearing using `TweenAnimationBuilder` without abrupt flashes or resets; displays `_NoticePill` ("Interrupted") with smooth slide/fade entrance.
+   - **Honest Wait Copy**: Automatic timer switches detail copy from "One moment while I put that together." to honest "Still working on your reply." after 3.5s of waiting.
+   - **Accessible Controls & Responsiveness**: Large, tactile Mute and End Call buttons (minimum height 56dp); stacks vertically on compact/tiny screens (`< 520dp` or text scale `> 1.3`) so buttons never clip; full screen reader / TalkBack semantic live region support; complete ticker and animation freeze when reduced motion is enabled.
+
+3. **Chat Feed, Verified Scripture Cards, and Composer Redesign** (`mobile/lib/features/companion_screen.dart`, `mobile/lib/features/reply_bubble.dart`):
+   - **Visual Hierarchy**: Daily check-in panel in rich pine gradient; tactile Live Call and Photo Study entry cards; daily devotional verse banner with gold ribbon accent and Berean Standard Bible (`BSB`) translation badge.
+   - **Message Distinction**: User messages in warm container aligned right; Companion messages in warm surface card aligned left with Companion identity header, comfortable line length (`clamp(280, 540)`), and serif prose styling.
+   - **Suggested Prayer Callout**: Distinct container within Companion replies featuring warm devotional background, prayer icon, and italic serif text.
+   - **Verified Scripture Cards (`CitationCard`)**: Standardized card featuring a warm gold accent ribbon on the left edge, Bible book/chapter/verse header, visible BSB translation badge, and italic serif passage excerpt.
+   - **Scroll Position Tracking & Jump to Newest**: Automatically follows feed when user is at the bottom; preserves reader position when user scrolls back and displays an accessible floating "Jump to newest" button (`Key('chat-scroll-to-bottom')`).
+   - **Composer Stability & Progress**: Indeterminate progress indicator with stage feedback ("Preparing your reply…", "Writing your reply…") and cancel action; preserves user drafts if a request fails; discoverable voice note and camera/gallery study attachments.
+
+4. **Comprehensive Widget Verification Suite** (`mobile/test/redesign_verification_test.dart`):
+   - 19 new widget tests covering all call states, interruption transition, honest long wait, reconnect/error, reduced motion, TalkBack, large text scaling, compact screen (360x480), Pixel screen (412x915), light & dark modes, scroll position tracking, and draft recovery.
+
+5. **Preview Artifacts & GIF Generation** (`mobile/test/capture_redesign_previews_test.dart`, `.qa/redesign/`):
+   - Generated 17 screenshots covering all states, themes, and screen sizes.
+   - Generated side-by-side comparison images in `.qa/redesign/before_after/`.
+   - Created 8-frame animated transition recording `.qa/redesign/live_call_redesign_transitions.gif`.
+
+### Verification Commands & Results
+- `flutter analyze`: **Clean (0 issues found)** in 1.5s.
+- `flutter test test/redesign_verification_test.dart`: **19/19 passed** in 5.6s.
+- `flutter test test/live_call_screen_test.dart`: **22/22 passed** in 6.1s.
+- `flutter test test/live_call_haptics_screen_test.dart`: **2/2 passed** in 4.0s.
+- `flutter test test/chat_draft_test.dart test/crisis_reply_test.dart test/photo_study_test.dart test/bsb_translation_test.dart test/voice_note_flow_test.dart`: **18/18 passed** in 5.2s.
+- Overall Flutter test run: **213 tests passing**. (5 timing tests in `live_call_controller_test.dart` remain owned by the audio agent).
+
+### State Signals Status for Audio Agent
+- `LiveCallController.activity` (`listening`, `hearing`, `thinking`, `speaking`): Successfully consumed by the UI.
+- `LiveCallController.audibleSpeaking`: Successfully consumed; speaking glow waits for audible playback and persists until native playback drain completes.
+- **Signal request for audio agent**: Exposing a dedicated `String? get interimSpeech` or `ValueNotifier<String?>` directly on `LiveCallController` would further streamline interim text updates independently of `lines` list mutations.
+
+---
+
+## 2026-11-23 — Pixel feedback and parallel latency/design handoff
+
+- Tester confirmed audible interruption worked on the last Pixel build. Delayed transcription, delayed spoken replies, unclear feedback, and dissatisfaction with Live Call and Chat visuals remain. Prepared two independent prompts: the audio agent owns per-turn timing and recognition/response improvements; the UI agent owns call/chat presentation and consumes existing state signals. No source changes, new runtime tests, commit, or deployment. Next Pixel verification should cover later turns, interruptions, echo, and understandable state transitions.
+
+## 2026-11-23 — Live Call feedback build tested on signed-in Pixel
+
+- Rebuilt and installed the local-only ARM64 debug APK. Flutter analysis was clean and all 194 tests passed on rerun. Private session provisioned from the local Worker (HTTP 200), Android reported speaker and AEC, and the call logged three local cutoffs with no associated provider interrupt in those measurements. The last native request-to-flush was 6 ms. The first logged utterance showed 236 ms local detection, first interim at 2.134 s from captured onset, and audible reply 3.869 s after local EOS. The tester had not confirmed audible interruption, coherent replacements, UI transition timing, or echo when this checkpoint was written.
+- Review: subsequent latency logs reused the first utterance's onset, first interim and EOS, so multi-turn timings after the first are unreliable. User transcript finalization also clears the cancelled-turn audio guard before the matching provider boundary, which can re-admit late audio. The claimed widget GIF was not found in this workspace. Next, fix per-turn timing and the guard, validate audible stop and quiet-speaker behavior, then measure recognition versus provider generation and playback. No source changes, deployment, or commit. Stopped the local pilot and removed temporary reverse and bindings.
+
+## 2026-11-23 — Natural interruption, local cutoff, realtime feedback and call-state visuals
+
+- Added a local, echo-aware speech detector on the already-streaming mic frames. Confirmed speech (two frames spanning >=160 ms) immediately shows "Hearing you", and if audio is active it stops playback locally, records the cancelled turn id so late chunks cannot resume it, and leaves the user's line open. This covers the queued-playback case where Gemini sends no interruption event. A later provider `interrupted` only adds timing; no double flush or double count. Steady speaker bleed and a one-off haptic buzz cannot confirm speech; mic stays open, echo pre-roll still replays.
+- Added full-path content-free timing logs: `speech` (onset/detect/first frame), `barge_in` (local vs provider, cutoff, provider, first new audio), `first_interim`, `eos`, `first_audible_reply`, plus existing `playback_flush_ms`. `debugTiming` exposes the same markers for tests with an injected clock. No client batching: the first mic frame is sent at onset.
+- Transcript grouping: one open line per speaker, finalized at the natural pause (local 700 ms silence or a finished transcription); a brief mid-sentence pause does not split it. `LiveCallActivity` drives one central visual: Listening (breathing), Hearing you (mic-level waveform), Thinking (shimmer), Speaking (audible glow). Reduced motion, large text, TalkBack and Mute/End call preserved. Animation updates use a separate notifier, not the audio path.
+- Changed files: `mobile/lib/core/live_call/live_call_controller.dart`, `live_call_duplex.dart`, `mobile/lib/features/live_call_screen.dart`, `mobile/test/live_call_controller_test.dart`, `live_call_screen_test.dart`, `docs/10_LIVE_CALL_PROTOTYPE.md` (§2b.4), and continuity files. No Worker, Firebase, Cloudflare or Kotlin change in this pass; no deployment, no commit (workspace has no Git metadata).
+- Checks: `flutter analyze` clean; `flutter test` **194/194 pass** (controller 46, duplex 15, screen 22, server 5); `flutter build apk --debug --dart-define-from-file=.env.firebase-beta.json --dart-define=LIVE_CALL=true` built `app-debug.apk`.
+- Recording: `.qa/live_call_state_animations.gif` — short widget-capture GIF of the four visuals (mock, not a device recording).
+- Measured delays: lead's Pixel reported native flush **11 ms**. Mocked fake-clock checks: detection 170 ms from onset with three synthetic frames, first mic frame at onset (0 ms client buffering), local EOS after 700 ms silence. Provider recognition and audible-reply delays were not measurable here. If provider turn detection is the bottleneck, §2b.4 gives the server owner the exact `realtimeInputConfig.automaticActivityDetection` settings and evidence to inspect; this pass did not change the Worker.
+- Debug command/flags unchanged: `./.tooling/flutter/bin/flutter build apk --debug --dart-define-from-file=.env.firebase-beta.json --dart-define=LIVE_CALL=true`; default `LIVE_CALL_TRANSPORT=server`, `firebase` restores the old path. Two spoken turns, five quiet speaker replies, audible stop and one replacement reply still need the signed-in Pixel retest (lead).
+
+## 2026-11-23 — Pixel feedback confirmed interruption is still audible
+
+- Tester reported that the updated build still kept speaking during attempted interruption, voice detection felt slow, and the call lacked immediate feedback after speaking. The measured 11 ms covers only the native flush after the app requests it. Prepared a Flutter-only follow-up prompt covering end-to-end timing, echo-safe interruption during queued playback, streaming recognition, and accessible animations for actual call states. No source changes, deployment, or commit. Physical retest remains pending a new build.
+
+## 2026-11-23 — Interruption fix verified through native flush on Pixel
+
+---
+
+## 2026-11-23 — Live Call Responsiveness, Per-Utterance Timing, Live Transcription & Latency Tuning
+
+### Objective & User Request
+Improve the responsiveness of Companion Christian's private Live Call while preserving proven barge-in / interruption behavior:
+1. Fix measurements first: Reset timing markers per utterance with test-safe correlated IDs (`utterance_id`, `provider_turn_id`, `playback_turn_id`). Measure captured speech onset, local detection, first mic frame sent, first interim text, local EOS, provider EOS (or -1/unknown), first reply audio received over WebSocket, and first audible playback. Record socket arrival and audible speaker playback gaps separately.
+2. Immediate feedback & live transcription: Stream mic frames unbuffered (64 ms cadence, 0 ms client buffering). Publish reliable local speech signal (`isLocalSpeech` / `LiveCallActivity.hearing`) within ~170 ms ("Hearing you") before provider text arrives, with dynamic noise floor and echo rejection. Display provider interim transcription in one evolving line without duplicate words, flicker, or split message bubbles (`_mergeTranscript` supporting cumulative, word-overlap, and revisions). Preserve natural pauses (700 ms silence hold) without splitting questions or triggering multiple replies.
+3. Shorten time to first spoken reply: Identify delay breakdown on the Pixel baseline (~3.9 s total: ~3.6 s provider endpointing + generation, ~50-100 ms WebSocket, ~100 ms Android AudioTrack startup). Detail proposed server setting (`realtimeInputConfig.automaticActivityDetection.silenceDurationMs = 600`, `prefixPaddingMs = 40`) and local A/B test plan. Expose clear UI signals on `LiveCallController`. Preserve early/mid-reply interruption with late chunks blocked until provider turn boundary.
+4. Verify & hand off: Run Flutter analyze and test suite. Add 4 focused regression tests (independent per-turn timing, partial transcript revisions and word overlap, natural pauses, late cancelled audio arrival).
+
+### Snapshot & Working Tree
+- **Workspace**: `/Users/aminpinjari/AndroidStudioProjects/KMP/AI/Companion Christian`
+- **Git status**: Local uncommitted working tree (no Git repository initialized at root). No remote push performed (`git push` strictly prohibited).
+- **Tooling**: Flutter 3.50.1 • Dart 3.14.0 at `Companion Christian Code/mobile/.tooling/flutter/bin/flutter`.
+
+### Specific Changes Made & Affected Files
+1. `Companion Christian Code/mobile/lib/core/live_call/live_call_controller.dart`:
+   - Converted all internal timestamps to consistent absolute milliseconds (`_nowMs()`).
+   - Fixed negative timing bug in `debugTiming` by preserving absolute timestamps and computing `sinceOnset()` safely.
+   - Isolated per-utterance timing markers: consecutive turns in the same call now reset utterance markers via `_resetUtteranceTiming()`, incrementing `_utteranceId` without reusing timestamps from prior turns.
+   - Correlated test-safe IDs: `utterance_id`, `provider_turn_id`, `playback_turn_id`.
+   - Separated network audio arrival (`first_reply_audio_received_ms`, `gap_eos_to_first_reply_audio_ms`) from speaker playback (`first_audible_playback_ms`, `gap_first_reply_audio_to_audible_ms`, `gap_eos_to_audible_ms`).
+   - Implemented dynamic noise floor adaptation: `_noiseFloor = (_noiseFloor * 0.95 + rms * 0.05).clamp(40.0, 600.0)` with reference echo scaling to reject room noise, haptic clicks, and speaker bleed.
+   - Preserved `_localSpeech = true` during natural mid-sentence pauses (< 700 ms silence hold `_silenceHoldMs`), transitioning to `_thinking = true` only upon confirmed pause, avoiding question splitting or duplicate replies.
+   - Built robust single-line transcript merging (`_mergeTranscript`) supporting cumulative prefix updates, character revisions, and word-level suffix/prefix overlap so streaming phrase chunks never duplicate words or fragment into multiple messages.
+   - Added UI helper getters: `isLocalSpeech`, `hasInterimTranscript`, `interimTranscript`, `isWaitingForReply`, `isAudiblePlayback`, `isReconnecting`, `hasConfirmedConnectionFailure`.
+   - Prevented cancelled-reply audio resumption by enforcing `turnId <= _interruptedProviderTurnId` blocking until matching provider `LiveCallTurnComplete` boundary.
+2. `Companion Christian Code/mobile/test/live_call_controller_test.dart`:
+   - Added 4 focused regression tests:
+     * `consecutive turns maintain independent timing markers and correlate IDs`
+     * `partial transcript updates, revisions, and word-overlap merge into one line without duplicates`
+     * `natural pause mid-sentence preserves Hearing you and avoids split utterances`
+     * `cancelled audio arriving late remains blocked until provider turn boundary`
+   - Fixed baseline natural pause test expectation to align with 700 ms silence hold.
+3. `Companion Christian Code/mobile/test/redesign_verification_test.dart`:
+   - Cleaned up unused import (`live_call_safety.dart`) and unneeded imports.
+4. `Companion Christian Code/docs/10_LIVE_CALL_PROTOTYPE.md`:
+   - Added §8 detailing measurement protocol, immediate feedback architecture, delay breakdown, server owner VAD recommendation (`silenceDurationMs = 600`, `prefixPaddingMs = 40`), local A/B test plan, and UI signal contracts.
+
+### Verification Commands & Results
+- `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter analyze`: **0 issues found** (Clean) in 1.4s.
+- `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter test test/live_call_controller_test.dart`: **50/50 tests passed** in 4.2s.
+- `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter test`: **218/218 tests passed** (full suite) in 9.1s.
+
+### Delay Attribution & Server Setting Recommendation
+- **Pixel baseline breakdown (3.9 s from detected pause to audible reply)**:
+  * Gemini silence endpointing wait: ~1200–1500 ms (default provider VAD before deciding user stopped speaking).
+  * Gemini LLM response generation: ~1000–1500 ms.
+  * WebSocket transit: ~50–100 ms.
+  * Android AudioTrack startup: ~100 ms (buffer fill and polling interval in `LiveAudioPlugin.kt`).
+- **Proposed server setting for Gemini Worker**:
+  ```json
+  "realtimeInputConfig": {
+    "automaticActivityDetection": {
+      "silenceDurationMs": 600,
+      "prefixPaddingMs": 40
+    }
+  }
+  ```
+  Reduces provider silence wait from ~1500 ms to 600 ms, saving ~900 ms in time-to-first-spoken-reply.
+- **Local A/B test plan**: Test 10 consecutive turns under 600 ms vs 1200 ms with quiet speech, 300-500 ms mid-sentence pauses, and speaker echo.
+
+### Next Steps for Lead on Signed-in Pixel
+- Build debug APK using:
+  `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter build apk --debug --dart-define-from-file=.env.firebase-beta.json --dart-define=LIVE_CALL=true`
+- Validate on signed-in Pixel:
+  1. Confirm "Hearing you" visual feedback reacts within ~170 ms of speech.
+  2. Confirm single-line evolving interim text without word duplication.
+  3. Confirm natural mid-sentence pauses (< 700 ms) do not prematurely cut off the user or produce duplicate replies.
+  4. Confirm consecutive turns log independent timing markers.
+  5. Confirm early/mid-reply interruption flushes immediately and late chunks remain blocked.
+

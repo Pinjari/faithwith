@@ -1,0 +1,6 @@
+analyzer:
+  exclude:
+    - .tooling/**
+    - build/**
+    - android/**
+    - ios/**

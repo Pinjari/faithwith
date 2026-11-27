@@ -1,0 +1,17 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="Start Local Worker (8787)" type="ShConfigurationType">
+    <option name="SCRIPT_TEXT" value="TEST_UID=$(npx wrangler d1 execute christian-companion-db --local --json --command &quot;SELECT id FROM users LIMIT 1;&quot; | node -e &quot;const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d[0]?.results?.[0]?.id ?? '');&quot;); npx wrangler dev --local --ip 127.0.0.1 --port 8787 --var FIREBASE_PROJECT_ID:christiancompanion-erp --var LIVE_CALL_MODEL:gemini-2.5-flash-native-audio-preview-12-2025 --var LIVE_CALL_MANUAL_ACTIVITY:true --var &quot;LIVE_CALL_TEST_UID:$TEST_UID&quot;" />
+    <option name="INDEPENDENT_SCRIPT_PATH" value="true" />
+    <option name="SCRIPT_PATH" value="" />
+    <option name="SCRIPT_OPTIONS" value="" />
+    <option name="INDEPENDENT_SCRIPT_WORKING_DIRECTORY" value="true" />
+    <option name="SCRIPT_WORKING_DIRECTORY" value="$PROJECT_DIR$/backend" />
+    <option name="INDEPENDENT_INTERPRETER_PATH" value="true" />
+    <option name="INTERPRETER_PATH" value="/bin/zsh" />
+    <option name="INTERPRETER_OPTIONS" value="" />
+    <option name="EXECUTE_IN_TERMINAL" value="true" />
+    <option name="EXECUTE_SCRIPT_FILE" value="false" />
+    <envs />
+    <method v="2" />
+  </configuration>
+</component>

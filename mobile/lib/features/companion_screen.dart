@@ -1,0 +1,2015 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart' show CancelToken, DioException;
+import 'package:flutter_image_compress/flutter_image_compress.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../core/audio_focus.dart';
+import '../core/chat_suggestions.dart';
+import '../core/chat_time.dart';
+import '../core/first_use_notice.dart';
+import '../core/live_call/live_call_controller.dart';
+import '../core/live_call/voice_continuity.dart';
+import '../core/navigation.dart';
+import '../core/onboarding_preferences.dart';
+import '../core/read_aloud.dart';
+import '../core/reply_feedback.dart';
+import '../core/worker_api.dart';
+import 'companion_mark.dart';
+import 'crisis_reply_card.dart';
+import 'first_use_notice_card.dart';
+import 'live_call_screen.dart';
+import 'photo_study_card.dart';
+import 'reply_actions.dart';
+import 'reply_bubble.dart';
+import 'settings_screen.dart' show replyLanguageProvider;
+import 'voice_note_controller.dart';
+
+/// One shown Chat line. [id] is stable for the life of the app session, so
+/// ratings, read-aloud and Report stay tied to the reply they were chosen on
+/// even when the list is restored, cleared or grows.
+typedef _Message = ({
+  int id,
+  bool fromUser,
+  String text,
+  Json? details,
+  DateTime? timestamp,
+});
+
+int _messageIds = 1;
+int _nextMessageId() => _messageIds++;
+
+/// What happened to a message the person submitted, independently of the
+/// composer: a slow, failed or retried request never loses the text and never
+/// touches a newer draft.
+enum PendingSendState { pending, sent, failed }
+
+class _PendingMessage {
+  _PendingMessage(this.id, this.text, {this.suggestion})
+    : createdAt = DateTime.now();
+
+  final int id;
+  final String text;
+  final DateTime createdAt;
+
+  /// Set when the message came from a suggestion chip; a retry sends it the
+  /// same way.
+  final ChatSuggestion? suggestion;
+  PendingSendState state = PendingSendState.pending;
+
+  /// Content-free reason shown beside a failed message.
+  String? error;
+
+  /// Waited longer than [_CompanionScreenState._stallAfter] without a reply.
+  bool stalled = false;
+
+  /// Increases on every retry; only the current attempt may finish the turn.
+  int attempt = 0;
+}
+
+/// Bumped by Settings -> Privacy after the Worker deleted the Chat history, so
+/// the Chat screen drops what it shows and starts a new conversation.
+final chatHistoryClearedProvider = StateProvider<int>((ref) => 0);
+
+final _messages = StateProvider<List<_Message>>((ref) => const []);
+
+class CompanionScreen extends ConsumerStatefulWidget {
+  const CompanionScreen({super.key});
+
+  @override
+  ConsumerState<CompanionScreen> createState() => _CompanionScreenState();
+}
+
+class _CompanionScreenState extends ConsumerState<CompanionScreen> {
+  final _composer = TextEditingController();
+  final _composerFocus = FocusNode(debugLabel: 'chat-composer');
+  final _scroll = ScrollController();
+  final _starterScroll = ScrollController();
+  late final ChatMenuActions _menu;
+
+  /// Suggestion ids already asked in this conversation, never offered again.
+  final Set<String> _askedSuggestions = {};
+  late final VoiceNoteController _voice;
+  String? _conversationId;
+  bool _busy = false;
+  bool _noticeDismissed = false;
+  CancelToken? _streamCancel;
+  ChatStage? _chatStage;
+  bool _isNearBottom = true;
+  bool _showScrollToBottom = false;
+
+  // Empty-Home starter state: locked for the life of the open empty Chat so
+  // keyboard/focus/rebuilds or slow network responses never reorder chips while
+  // the user is reading or interacting with them.
+  late List<ChatSuggestion> _activeStarters;
+  int _starterSessionId = 0;
+  bool _starterInteracted = false;
+  bool _starterCanReplace = false;
+  Timer? _starterGraceTimer;
+  Set<String> _lastStarterIds = const {};
+
+  /// Submitted text messages not yet reconciled with a completed turn.
+  final List<_PendingMessage> _pending = [];
+
+  /// The attempt whose request currently owns [_busy].
+  ({int id, int attempt})? _activeSend;
+  Timer? _stallTimer;
+
+  /// After this long without a reply the waiting turn offers recovery.
+  static const Duration _stallAfter = Duration(seconds: 20);
+
+  @override
+  void initState() {
+    super.initState();
+    _voice = ref.read(voiceNoteControllerFactoryProvider)();
+    _menu = ref.read(chatMenuActionsProvider);
+    _scroll.addListener(_onScroll);
+    _composer.addListener(_onStarterInteractionSignal);
+    final initialDraft = ref.read(onboardingInitialDraftProvider);
+    if (initialDraft != null && initialDraft.isNotEmpty) {
+      _composer.text = initialDraft;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          ref.read(onboardingInitialDraftProvider.notifier).state = null;
+        }
+      });
+    }
+    _initStarters();
+  }
+
+  void _onStarterInteractionSignal() {
+    if (_composer.text.isNotEmpty) _markStarterInteracted();
+  }
+
+  void _markStarterInteracted() {
+    if (_starterInteracted) return;
+    _starterInteracted = true;
+    _starterCanReplace = false;
+    _starterGraceTimer?.cancel();
+  }
+
+  void _initStarters({bool rotateFallback = false}) {
+    final session = ++_starterSessionId;
+    _starterInteracted = false;
+    _starterCanReplace = true;
+    _starterGraceTimer?.cancel();
+    _starterGraceTimer = Timer(const Duration(milliseconds: 900), () {
+      if (mounted && session == _starterSessionId) {
+        _starterCanReplace = false;
+      }
+    });
+    if (_starterScroll.hasClients) {
+      _starterScroll.jumpTo(0);
+    }
+
+    final snapshotStore = ref.read(starterSnapshotStoreProvider);
+    final cached = snapshotStore.cached;
+    final seeded = (!rotateFallback && cached != null && cached.items.isNotEmpty)
+        ? cached.items.take(maxStarterSuggestions).toList(growable: false)
+        : selectStarterFallback(
+            random: ref.read(starterRandomProvider),
+            excludeIds: rotateFallback ? _lastStarterIds : const {},
+          );
+    _activeStarters = seeded;
+    _lastStarterIds = seeded.map((s) => s.id).toSet();
+
+    unawaited(_refreshStartersAsync(session, rotateFallback: rotateFallback));
+  }
+
+  Future<void> _refreshStartersAsync(
+    int session, {
+    required bool rotateFallback,
+  }) async {
+    final snapshotStore = ref.read(starterSnapshotStoreProvider);
+    final api = ref.read(workerApiProvider);
+
+    // Load disk snapshot when no in-memory snapshot was available yet.
+    if (!rotateFallback && snapshotStore.cached == null) {
+      final loaded = await snapshotStore.load();
+      if (mounted &&
+          loaded != null &&
+          loaded.items.isNotEmpty &&
+          session == _starterSessionId &&
+          _starterCanReplace &&
+          !_starterInteracted &&
+          ref.read(_messages).isEmpty &&
+          _pending.isEmpty &&
+          !_busy) {
+        setState(() {
+          _activeStarters = loaded.items
+              .take(maxStarterSuggestions)
+              .toList(growable: false);
+          _lastStarterIds = _activeStarters.map((s) => s.id).toSet();
+        });
+      }
+    }
+
+    if (api == null) return;
+    final fresh = await api.fetchStarterSuggestions();
+    if (fresh == null || fresh.items.isEmpty) return;
+
+    // Always persist valid public starter snapshot for the next empty Chat /
+    // app launch, even if the current response arrived after user interaction.
+    await snapshotStore.save(fresh);
+    if (!mounted ||
+        session != _starterSessionId ||
+        !_starterCanReplace ||
+        _starterInteracted ||
+        ref.read(_messages).isNotEmpty ||
+        _pending.isNotEmpty ||
+        _busy) {
+      return;
+    }
+    setState(() {
+      _activeStarters = fresh.items
+          .take(maxStarterSuggestions)
+          .toList(growable: false);
+      _lastStarterIds = _activeStarters.map((s) => s.id).toSet();
+      _starterCanReplace = false;
+    });
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    final maxScroll = _scroll.position.maxScrollExtent;
+    final current = _scroll.position.pixels;
+    final nearBottom = (maxScroll - current) <= 100;
+    final showButton = (maxScroll - current) > 180;
+    if (nearBottom != _isNearBottom || showButton != _showScrollToBottom) {
+      setState(() {
+        _isNearBottom = nearBottom;
+        _showScrollToBottom = showButton;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _stallTimer?.cancel();
+    _starterGraceTimer?.cancel();
+    _cancelTextReply();
+    _scroll.removeListener(_onScroll);
+    _composer.removeListener(_onStarterInteractionSignal);
+    _voice.dispose();
+    _menu.unbind();
+    _composer.dispose();
+    _composerFocus.dispose();
+    _scroll.dispose();
+    _starterScroll.dispose();
+    super.dispose();
+  }
+
+  void _showError(String message) {
+    if (mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
+  Future<void> _dismissNotice() async {
+    setState(() => _noticeDismissed = true);
+    await ref.read(firstUseNoticeStoreProvider).markSeen();
+    if (mounted) ref.invalidate(firstUseNoticeSeenProvider);
+  }
+
+  bool get _chatAllowed =>
+      _noticeDismissed ||
+      ref.read(firstUseNoticeSeenProvider).valueOrNull == true;
+
+  void _cancelTextReply() {
+    final token = _streamCancel;
+    if (token != null && !token.isCancelled) token.cancel();
+  }
+
+  void _enterFocus() {
+    final focus = ref.read(chatFocusedProvider.notifier);
+    if (!focus.state) focus.state = true;
+  }
+
+  /// Send: the person's message appears immediately and the draft clears; the
+  /// submitted text lives in its own pending message until reconciled.
+  Future<void> _send() async {
+    final text = _composer.text.trim();
+    if (text.isEmpty) return;
+    await _submit(text, fromComposer: true);
+  }
+
+  /// A starter or follow-up chip: exactly the same flow as a typed message
+  /// (consent, immediate bubble, waiting, retry, history). The composer and
+  /// its draft are never touched.
+  Future<void> _sendSuggestion(ChatSuggestion suggestion) =>
+      _submit(suggestion.text, suggestion: suggestion);
+
+  Future<void> _submit(
+    String text, {
+    bool fromComposer = false,
+    ChatSuggestion? suggestion,
+  }) async {
+    if (text.isEmpty || _busy || _voice.isRecording) return;
+    final api = ref.read(workerApiProvider);
+    if (api == null) {
+      _enterFocus();
+      if (suggestion != null) _askedSuggestions.add(suggestion.id);
+      final now = DateTime.now();
+      _append(
+        text,
+        'Take a quiet moment to reflect on what you shared. What matters '
+            'most to you right now?',
+        followNewest: true,
+        userTimestamp: now,
+        replyTimestamp: now,
+      );
+      if (fromComposer) _composer.clear();
+      return;
+    }
+    if (!_chatAllowed) return;
+    final pending = _PendingMessage(
+      _nextMessageId(),
+      text,
+      suggestion: suggestion,
+    );
+    if (suggestion != null) _askedSuggestions.add(suggestion.id);
+    // Accepted: claim the request synchronously so a second tap can never
+    // submit twice.
+    _busy = true;
+    if (fromComposer) _composer.clear();
+    _enterFocus();
+    setState(() => _pending.add(pending));
+    _scrollToEnd(force: true);
+    await _request(api, pending);
+  }
+
+  /// Retry a failed message with exactly the text that was submitted.
+  Future<void> _retry(_PendingMessage pending) async {
+    final api = ref.read(workerApiProvider);
+    if (api == null || _busy || pending.state != PendingSendState.failed) {
+      return;
+    }
+    _busy = true;
+    _scrollToEnd(force: true);
+    await _request(api, pending);
+  }
+
+  void _removeFailed(_PendingMessage pending) {
+    if (pending.state != PendingSendState.failed) return;
+    setState(() => _pending.remove(pending));
+  }
+
+  /// Stop waiting for a stalled reply: the message is kept, marked not sent,
+  /// and can be retried. A reply that still arrives for it is accepted.
+  void _stopWaiting(_PendingMessage pending) {
+    if (pending.state != PendingSendState.pending) return;
+    _cancelTextReply();
+    _stallTimer?.cancel();
+    setState(() {
+      pending
+        ..state = PendingSendState.failed
+        ..stalled = false
+        ..error = 'No reply yet.';
+      _activeSend = null;
+      _busy = false;
+      _streamCancel = null;
+      _chatStage = null;
+    });
+  }
+
+  Future<void> _request(WorkerApi api, _PendingMessage pending) async {
+    final attempt = ++pending.attempt;
+    final cancel = ref.read(streamTextChatProvider) ? CancelToken() : null;
+    _stallTimer?.cancel();
+    _stallTimer = Timer(_stallAfter, () {
+      if (!mounted || pending.attempt != attempt) return;
+      if (pending.state != PendingSendState.pending) return;
+      setState(() => pending.stalled = true);
+    });
+    setState(() {
+      _busy = true;
+      _activeSend = (id: pending.id, attempt: attempt);
+      _streamCancel = cancel;
+      _chatStage = null;
+      pending
+        ..state = PendingSendState.pending
+        ..stalled = false
+        ..error = null;
+    });
+    final text = pending.text;
+    final suggestion = pending.suggestion;
+    final sendSuggestionId =
+        suggestion != null &&
+        suggestion.contextFree &&
+        (suggestion.catalogVersion != null ||
+            ref.read(chatSuggestionIdsProvider));
+    final startedAt = DateTime.now();
+    if (sendSuggestionId && mounted) {
+      setState(() => _chatStage = ChatStage.preparing);
+    }
+    try {
+      final language = ref.read(replyLanguageProvider);
+      final result = sendSuggestionId
+          ? await _chatWithSuggestion(api, text, suggestion, language)
+          : cancel == null
+          ? await api.chat(
+              text,
+              conversationId: _conversationId,
+              language: language,
+            )
+          : await api.streamChat(
+              text,
+              conversationId: _conversationId,
+              language: language,
+              cancelToken: cancel,
+              onStage: (stage) {
+                if (mounted && !cancel.isCancelled) {
+                  setState(() => _chatStage = stage);
+                }
+              },
+            );
+      if (!mounted || cancel?.isCancelled == true) return;
+      if (sendSuggestionId) {
+        // Reviewed suggestion hits return in ~16 ms; pace them through the
+        // same preparing -> generating stages so replies feel natural.
+        const minPrepareMs = 450;
+        const minTotalMs = 1200;
+        final elapsedMs = DateTime.now().difference(startedAt).inMilliseconds;
+        if (elapsedMs < minPrepareMs) {
+          await Future<void>.delayed(
+            Duration(milliseconds: minPrepareMs - elapsedMs),
+          );
+          if (!mounted ||
+              cancel?.isCancelled == true ||
+              pending.attempt != attempt ||
+              pending.state != PendingSendState.pending) {
+            return;
+          }
+        }
+        setState(() => _chatStage = ChatStage.generating);
+        final totalElapsedMs =
+            DateTime.now().difference(startedAt).inMilliseconds;
+        if (totalElapsedMs < minTotalMs) {
+          await Future<void>.delayed(
+            Duration(milliseconds: minTotalMs - totalElapsedMs),
+          );
+          if (!mounted ||
+              cancel?.isCancelled == true ||
+              pending.attempt != attempt ||
+              pending.state != PendingSendState.pending) {
+            return;
+          }
+        }
+      }
+      if (!_pending.contains(pending) ||
+          pending.state == PendingSendState.sent) {
+        return;
+      }
+      pending.state = PendingSendState.sent;
+      _pending.remove(pending);
+      _accept(result, text, userTimestamp: pending.createdAt);
+    } catch (error) {
+      if (!mounted || pending.attempt != attempt) return;
+      if (pending.state != PendingSendState.pending) return;
+      final cancelled = error is DioException && CancelToken.isCancel(error);
+      setState(() {
+        pending
+          ..state = PendingSendState.failed
+          ..stalled = false
+          ..error = cancelled ? 'Reply cancelled.' : requestError(error);
+      });
+    } finally {
+      final active = _activeSend;
+      if (mounted && active?.id == pending.id && active?.attempt == attempt) {
+        _stallTimer?.cancel();
+        setState(() {
+          _busy = false;
+          _activeSend = null;
+          _streamCancel = null;
+          _chatStage = null;
+        });
+      }
+    }
+  }
+
+  /// The reviewed-answer path, with the ordinary Chat fallback when the
+  /// Worker does not accept the suggestion field (400 from a strict schema).
+  Future<Json> _chatWithSuggestion(
+    WorkerApi api,
+    String text,
+    ChatSuggestion suggestion,
+    String language,
+  ) async {
+    try {
+      return await api.chatWithSuggestion(
+        text,
+        suggestionId: suggestion.id,
+        catalogVersion:
+            suggestion.catalogVersion ?? chatSuggestionCatalogVersion,
+        conversationId: _conversationId,
+        language: language,
+      );
+    } on DioException catch (error) {
+      if (error.response?.statusCode != 400) rethrow;
+      return api.chat(
+        text,
+        conversationId: _conversationId,
+        language: language,
+      );
+    }
+  }
+
+  /// New chat (top menu): starts a fresh empty Home conversation with rotated
+  /// starter questions. Any unsent draft in the composer is kept.
+  void _newChat() {
+    if (_busy || _voice.isRecording) return;
+    _composerFocus.unfocus();
+    setState(() {
+      _conversationId = null;
+      _pending.clear();
+      _askedSuggestions.clear();
+      ref.read(_messages.notifier).state = const [];
+      _initStarters(rotateFallback: true);
+    });
+    ref.read(chatFocusedProvider.notifier).state = false;
+  }
+
+  /// Up to three follow-ups for the latest completed reply; none for crisis
+  /// or safety replies, Photo study, offline replies, or while waiting.
+  List<ChatSuggestion> _followUps(List<_Message> messages) {
+    if (_busy || _pending.isNotEmpty || messages.isEmpty) return const [];
+    final last = messages.last;
+    final details = last.details;
+    if (last.fromUser || details == null) return const [];
+    if (details['extractedText'] is String) return const [];
+    final question =
+        messages.length > 1 && messages[messages.length - 2].fromUser
+        ? messages[messages.length - 2].text
+        : '';
+    final askedTexts = <String>{
+      for (final m in messages)
+        if (m.fromUser) m.text.trim().toLowerCase(),
+    };
+    return followUpSuggestions(
+      reply: last.text,
+      question: question,
+      asked: _askedSuggestions,
+      askedTexts: askedTexts,
+      safety: details['crisis'] == true || details['safety'] == true,
+    );
+  }
+
+  Future<void> _record() async {
+    if (_busy || !_chatAllowed) return;
+    final started = await _voice.start();
+    if (!started && mounted) {
+      final message = _voice.errorMessage;
+      if (message != null) _showError(message);
+    }
+  }
+
+  Future<void> _stopRecording() async {
+    await _voice.stop();
+    if (!mounted || _voice.hasPending) return;
+    final message = _voice.errorMessage;
+    if (message != null) _showError(message);
+  }
+
+  Future<void> _discardVoice() => _voice.discard();
+
+  /// The voice-note preview shares one audio focus with read-aloud and Live
+  /// Call: starting it stops a reply being read, and vice versa.
+  Future<void> _previewVoice(Future<void> Function() action) async {
+    if (!_voice.isPlaying) {
+      await ref
+          .read(audioFocusProvider)
+          .claim('voice-note', _voice.stopPlayback);
+    }
+    await action();
+  }
+
+  _PendingMessage? get _waitingPending {
+    final active = _activeSend;
+    if (active == null) return null;
+    for (final p in _pending) {
+      if (p.id == active.id && p.state == PendingSendState.pending) return p;
+    }
+    return null;
+  }
+
+  bool get _waitingStalled => _waitingPending?.stalled ?? false;
+
+  Future<void> _sendVoice(WorkerApi api) async {
+    if (_busy || !_voice.canSend || !_chatAllowed) return;
+    setState(() => _busy = true);
+    try {
+      final sentAt = DateTime.now();
+      await _voice.send((path) async {
+        final result = await api.voice(
+          path,
+          conversationId: _conversationId,
+          language: ref.read(replyLanguageProvider),
+        );
+        if (mounted) {
+          _enterFocus();
+          _accept(
+            result,
+            result['transcript'] as String? ?? 'Voice note',
+            userTimestamp: sentAt,
+          );
+        }
+      });
+    } catch (error) {
+      _showError(requestError(error));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _photo(WorkerApi api, ImageSource source) async {
+    if (_busy || _voice.isRecording || !_chatAllowed) return;
+    setState(() => _busy = true);
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: source,
+        requestFullMetadata: false,
+      );
+      if (picked == null || !mounted) return;
+      final bytes = await FlutterImageCompress.compressWithFile(
+        picked.path,
+        minWidth: 1600,
+        minHeight: 1600,
+        quality: 85,
+        format: CompressFormat.jpeg,
+      );
+      if (bytes == null || bytes.isEmpty || bytes.length > 2000000) {
+        _showError('Choose a readable photo under 2 MB after compression.');
+        return;
+      }
+      if (!mounted) return;
+      final sentAt = DateTime.now();
+      final result = await api.vision(
+        bytes,
+        conversationId: _conversationId,
+        language: ref.read(replyLanguageProvider),
+      );
+      if (!mounted) return;
+      _conversationId = result['conversationId'] as String? ?? _conversationId;
+      _enterFocus();
+      _appendPhotoStudy(result, userTimestamp: sentAt);
+    } catch (error) {
+      _showError(requestError(error));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _studySource(ImageSource source) async {
+    final api = ref.read(workerApiProvider);
+    if (api != null) await _photo(api, source);
+  }
+
+  void _appendPhotoStudy(Json result, {DateTime? userTimestamp}) {
+    final state = ref.read(_messages.notifier);
+    final now = DateTime.now();
+    final replyAt = parseServerTimestamp(result['createdAt']) ?? now;
+    final details = {
+      ...result,
+      'localId': now.microsecondsSinceEpoch,
+    };
+    state.state = [
+      ...state.state,
+      (
+        id: _nextMessageId(),
+        fromUser: true,
+        text: 'Bible photo study',
+        details: null,
+        timestamp: userTimestamp ?? now,
+      ),
+      (
+        id: _nextMessageId(),
+        fromUser: false,
+        text: result['reply'] as String? ?? '',
+        details: details,
+        timestamp: replyAt,
+      ),
+    ];
+    _scrollToEnd();
+  }
+
+  void _accept(Json result, String label, {DateTime? userTimestamp}) {
+    final response = result['reply'] as String;
+    _conversationId = result['conversationId'] as String;
+    final replyTime =
+        parseServerTimestamp(result['createdAt']) ?? DateTime.now();
+    _append(
+      label,
+      response,
+      details: result,
+      userTimestamp: userTimestamp ?? DateTime.now(),
+      replyTimestamp: replyTime,
+    );
+  }
+
+  Future<void> _continueLastChat(WorkerApi api) async {
+    if (_busy || _conversationId != null || !_chatAllowed) return;
+    final generation = ref.read(chatHistoryClearedProvider);
+    setState(() => _busy = true);
+    try {
+      final recent = await api.recentChat();
+      if (!mounted || generation != ref.read(chatHistoryClearedProvider)) {
+        return;
+      }
+      final id = recent['conversationId'] as String?;
+      if (id == null) {
+        _showError('No recent chat to continue.');
+        return;
+      }
+      final messages = (recent['messages'] as List).cast<Json>().map<_Message>((
+        message,
+      ) {
+        final fromUser = message['role'] == 'user';
+        final ts = parseServerTimestamp(
+          message['createdAt'] ?? message['created_at'],
+        );
+        return (
+          id: _nextMessageId(),
+          fromUser: fromUser,
+          text: fromUser && message['modality'] == 'vision'
+              ? 'Bible photo study'
+              : message['content'] as String,
+          details: fromUser ? null : {...message, 'conversationId': id},
+          timestamp: ts,
+        );
+      }).toList();
+      _conversationId = id;
+      ref.read(_messages.notifier).state = messages;
+      _enterFocus();
+      _scrollToEnd(force: true);
+    } catch (error) {
+      _showError(requestError(error));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _append(
+    String userText,
+    String reply, {
+    Json? details,
+    bool followNewest = false,
+    DateTime? userTimestamp,
+    DateTime? replyTimestamp,
+  }) {
+    final now = DateTime.now();
+    final state = ref.read(_messages.notifier);
+    state.state = [
+      ...state.state,
+      (
+        id: _nextMessageId(),
+        fromUser: true,
+        text: userText,
+        details: null,
+        timestamp: userTimestamp ?? now,
+      ),
+      (
+        id: _nextMessageId(),
+        fromUser: false,
+        text: reply,
+        details: details,
+        timestamp: replyTimestamp ?? now,
+      ),
+    ];
+    _scrollToEnd(force: followNewest);
+  }
+
+  void _scrollToEnd({bool force = false}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scroll.hasClients) {
+        if (force || _isNearBottom) {
+          if (MediaQuery.disableAnimationsOf(context)) {
+            _scroll.jumpTo(_scroll.position.maxScrollExtent);
+            return;
+          }
+          _scroll.animateTo(
+            _scroll.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOut,
+          );
+        }
+      }
+    });
+  }
+
+  /// The call owns the microphone and the provider session while its screen is
+  /// up; leaving that screen ends the call (see `LiveCallScreen`).
+  void _openLiveCall({bool autoStart = false}) {
+    if (autoStart) ref.read(liveCallResumeIdProvider.notifier).state = null;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => LiveCallScreen(autoStart: autoStart),
+      ),
+    );
+  }
+
+  /// Widest the feed and composer grow on tablets and in landscape.
+  static const double _maxContentWidth = 720;
+
+  Widget _messageTile(
+    List<_Message> messages,
+    int index, {
+    required bool use24Hour,
+  }) {
+    final message = messages[index];
+    final sameSpeaker =
+        index > 0 && messages[index - 1].fromUser == message.fromUser;
+    final gap = index == 0 ? 0.0 : (sameSpeaker ? 6.0 : 18.0);
+    final timeLabel = message.timestamp == null
+        ? null
+        : formatLocalTime(message.timestamp!, use24Hour: use24Hour);
+    final Widget child;
+    if (!message.fromUser && message.details?['crisis'] == true) {
+      child = CrisisReplyCard(guidance: message.text);
+    } else if (!message.fromUser &&
+        message.details?['extractedText'] is String) {
+      child = PhotoStudyCard(
+        key: ValueKey('photo-${message.details!['localId']}'),
+        details: message.details!,
+        onRetake: () => _studySource(ImageSource.camera),
+        onChooseAnother: () => _studySource(ImageSource.gallery),
+      );
+    } else {
+      final completed = !message.fromUser && message.details != null;
+      final replyId = 'chat-${message.id}';
+      final citations = ReplyCitation.fromDetails(
+        message.details?['citations'],
+      );
+      final conversationId = message.details?['conversationId'] is String
+          ? message.details!['conversationId'] as String
+          : null;
+      void openActions() => unawaited(
+        ReplyActions.showMenu(
+          context,
+          replyId: replyId,
+          text: message.text,
+          source: ReplySource.chat,
+          citations: citations,
+          conversationId: conversationId,
+          includeReadAloud: true,
+        ),
+      );
+      child = Align(
+        alignment: message.fromUser
+            ? AlignmentDirectional.centerEnd
+            : AlignmentDirectional.centerStart,
+        child: ReplyBubble(
+          text: message.text,
+          details: message.details,
+          fromUser: message.fromUser,
+          timestampLabel: timeLabel,
+          onLongPress: completed ? openActions : null,
+          actions: completed
+              ? _ReplyActionBar(
+                  replyId: replyId,
+                  text: message.text,
+                  citations: citations,
+                  onMore: openActions,
+                )
+              : null,
+        ),
+      );
+    }
+    return Padding(
+      key: ValueKey('chat-message-${message.id}'),
+      padding: EdgeInsets.only(top: gap),
+      child: child,
+    );
+  }
+
+  /// A submitted message that has not become a completed turn yet: shown at
+  /// once, and kept with Retry if it failed.
+  Widget _pendingTile(_PendingMessage pending, {required bool use24Hour}) {
+    final failed = pending.state == PendingSendState.failed;
+    return Padding(
+      key: ValueKey('chat-pending-${pending.id}'),
+      padding: const EdgeInsets.only(top: 18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: ReplyBubble(
+              key: Key('pending-bubble-${pending.id}'),
+              text: pending.text,
+              details: null,
+              fromUser: true,
+              timestampLabel: formatLocalTime(
+                pending.createdAt,
+                use24Hour: use24Hour,
+              ),
+            ),
+          ),
+          if (failed)
+            _SendFailedRow(
+              key: Key('pending-failed-${pending.id}'),
+              message: pending.error ?? 'Not sent.',
+              onRetry: _busy ? null : () => unawaited(_retry(pending)),
+              onRemove: () => _removeFailed(pending),
+            ),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _buildTimelineItems(
+    List<_Message> messages, {
+    required bool use24Hour,
+  }) {
+    final items = <Widget>[];
+    final now = DateTime.now();
+    DateTime? lastDay;
+    if (messages.isNotEmpty && messages.first.timestamp == null) {
+      items.add(const _DateSeparator(
+        key: Key('chat-date-earlier'),
+        label: 'Earlier conversation',
+      ));
+    }
+    for (var i = 0; i < messages.length; i++) {
+      final ts = messages[i].timestamp;
+      if (ts != null && (lastDay == null || !isSameLocalDay(lastDay, ts))) {
+        lastDay = ts;
+        items.add(
+          _DateSeparator(
+            key: ValueKey('chat-date-${ts.year}-${ts.month}-${ts.day}'),
+            label: formatChatDateSeparator(ts, now: now),
+          ),
+        );
+      }
+      items.add(_messageTile(messages, i, use24Hour: use24Hour));
+    }
+    for (final pending in _pending) {
+      final ts = pending.createdAt;
+      if (lastDay == null || !isSameLocalDay(lastDay, ts)) {
+        lastDay = ts;
+        items.add(
+          _DateSeparator(
+            key: ValueKey('chat-date-${ts.year}-${ts.month}-${ts.day}'),
+            label: formatChatDateSeparator(ts, now: now),
+          ),
+        );
+      }
+      items.add(_pendingTile(pending, use24Hour: use24Hour));
+    }
+    return items;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen<int>(chatHistoryClearedProvider, (previous, next) {
+      _conversationId = null;
+      ref.read(_messages.notifier).state = const [];
+    });
+    ref.listen<bool>(chatFocusedProvider, (previous, next) {
+      if (!next) unawaited(ref.read(readAloudProvider).stop());
+    });
+    ref.listen<int>(selectedTabProvider, (previous, next) {
+      if (next == 0) return;
+      unawaited(ref.read(readAloudProvider).stop());
+      if (_voice.isRecording) unawaited(_voice.stop());
+      unawaited(_voice.stopPlayback());
+    });
+
+    final messages = ref.watch(_messages);
+    final api = ref.watch(workerApiProvider);
+    final noticeSeen = ref.watch(firstUseNoticeSeenProvider);
+    final liveCallEnabled = ref.watch(liveCallEnabledProvider);
+    final focused = ref.watch(chatFocusedProvider);
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final use24Hour = MediaQuery.alwaysUse24HourFormatOf(context);
+    final showNotice = !_noticeDismissed && noticeSeen.valueOrNull == false;
+    final width = MediaQuery.sizeOf(context).width;
+    final gutter = width > _maxContentWidth + 32
+        ? (width - _maxContentWidth) / 2
+        : 16.0;
+
+    return ListenableBuilder(
+      listenable: _voice,
+      builder: (context, _) {
+        final idle = !_busy && !_voice.isRecording && !_voice.isUploading;
+        final actionsEnabled = idle && (api == null || _chatAllowed);
+        final showVoiceControls = api != null && !_voice.hasPending;
+        final chatOpen = api == null || _chatAllowed;
+        final isEmptyLanding =
+            !focused && messages.isEmpty && _pending.isEmpty && !_busy;
+        final showStarters =
+            chatOpen &&
+            !focused &&
+            !_busy &&
+            _pending.isEmpty &&
+            !_voice.hasPending &&
+            !_voice.isRecording &&
+            messages.every((m) => !m.fromUser);
+        final followUps = _followUps(messages);
+        final canNewChat = api != null && _chatAllowed && idle;
+        final canContinueLast =
+            api != null &&
+            _chatAllowed &&
+            idle &&
+            _conversationId == null &&
+            _pending.isEmpty;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _menu.bind(
+            newChat: _newChat,
+            continueLast: () {
+              final current = ref.read(workerApiProvider);
+              if (current != null) unawaited(_continueLastChat(current));
+            },
+            canNewChat: canNewChat,
+            canContinueLast: canContinueLast,
+          );
+        });
+
+        final timelineItems = _buildTimelineItems(
+          messages,
+          use24Hour: use24Hour,
+        );
+
+        return Column(
+          children: [
+            Expanded(
+              child: isEmptyLanding
+                  ? LayoutBuilder(
+                      builder: (context, constraints) => SingleChildScrollView(
+                        key: const Key('chat-feed'),
+                        padding: EdgeInsets.fromLTRB(gutter, 16, gutter, 16),
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            minHeight: (constraints.maxHeight - 32).clamp(
+                              0.0,
+                              double.infinity,
+                            ),
+                          ),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (showNotice)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 20),
+                                  child: FirstUseNoticeCard(
+                                    signedIn: api != null,
+                                    onDismiss: _dismissNotice,
+                                  ),
+                                ),
+                              Text(
+                                'What’s on your heart?',
+                                key: const Key('home-greeting'),
+                                textAlign: TextAlign.center,
+                                style: theme.textTheme.headlineSmall?.copyWith(
+                                  color: colors.onSurface,
+                                ),
+                              ),
+                              if (api != null &&
+                                  _chatAllowed &&
+                                  _conversationId == null &&
+                                  _pending.isEmpty) ...[
+                                const SizedBox(height: 12),
+                                Center(
+                                  child: TextButton.icon(
+                                    onPressed: actionsEnabled
+                                        ? () => _continueLastChat(api)
+                                        : null,
+                                    icon: const Icon(Icons.history, size: 18),
+                                    label: const Text('Continue last chat'),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    )
+                  : Stack(
+                      children: [
+                        ListView(
+                          key: const Key('chat-feed'),
+                          controller: _scroll,
+                          padding: EdgeInsets.fromLTRB(gutter, 12, gutter, 20),
+                          children: [
+                            if (!focused && showNotice)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 12),
+                                child: FirstUseNoticeCard(
+                                  signedIn: api != null,
+                                  onDismiss: _dismissNotice,
+                                ),
+                              ),
+                            ...timelineItems,
+                            if (followUps.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 12),
+                                child: _SuggestionCarousel(
+                                  key: const Key('followup-carousel'),
+                                  label: 'Suggested follow-up questions',
+                                  suggestions: followUps,
+                                  enabled: actionsEnabled,
+                                  onSelected: _sendSuggestion,
+                                ),
+                              ),
+                            if (_busy && !_voice.isRecording)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 16),
+                                child: Align(
+                                  alignment: AlignmentDirectional.centerStart,
+                                  child: _WaitingGlow(
+                                    stage: _chatStage,
+                                    stalled: _waitingStalled,
+                                    onCancel: _streamCancel != null
+                                        ? _cancelTextReply
+                                        : null,
+                                    onStopWaiting: _waitingPending == null
+                                        ? null
+                                        : () => _stopWaiting(_waitingPending!),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                        if (_showScrollToBottom)
+                          Positioned(
+                            bottom: 12,
+                            left: 0,
+                            right: 0,
+                            child: Center(
+                              child: FilledButton.tonalIcon(
+                                key: const Key('chat-scroll-to-bottom'),
+                                onPressed: () => _scrollToEnd(force: true),
+                                icon: const Icon(Icons.arrow_downward, size: 16),
+                                label: const Text('Jump to newest'),
+                                style: FilledButton.styleFrom(
+                                  backgroundColor:
+                                      colors.surfaceContainerHighest,
+                                  foregroundColor: colors.primary,
+                                  elevation: 3,
+                                  shadowColor: colors.shadow.withValues(
+                                    alpha: 0.3,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                    vertical: 8,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+            ),
+            // No strip or divider: the input floats on the page.
+            Padding(
+              padding: EdgeInsets.fromLTRB(gutter, 6, gutter, 10),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (api != null && _voice.isRecording)
+                    _RecordingStatus(
+                      label:
+                          'Recording ${_voice.elapsedLabel} · '
+                          '${_voice.remainingLabel} left',
+                    ),
+                  if (api != null && _voice.hasPending)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: _PendingVoiceNote(
+                        busy: _busy,
+                        playback: _voice.playback,
+                        playbackError: _voice.playbackError,
+                        onTogglePlayback: () =>
+                            unawaited(_previewVoice(_voice.togglePlayback)),
+                        onReplay: () =>
+                            unawaited(_previewVoice(_voice.replay)),
+                        onSend: () => _sendVoice(api),
+                        onDiscard: _discardVoice,
+                      ),
+                    ),
+                  if (showStarters && _activeStarters.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: _SuggestionCarousel(
+                        key: const Key('starter-carousel'),
+                        label: 'Starter questions',
+                        suggestions: _activeStarters,
+                        enabled: actionsEnabled,
+                        scrollController: _starterScroll,
+                        onInteract: _markStarterInteracted,
+                        onSelected: (s) {
+                          _markStarterInteracted();
+                          unawaited(_sendSuggestion(s));
+                        },
+                      ),
+                    ),
+                  _ComposerBox(
+                    controller: _composer,
+                    focusNode: _composerFocus,
+                    sendEnabled: actionsEnabled,
+                    callAvailable: liveCallEnabled,
+                    callEnabled: idle,
+                    onSend: _send,
+                    onCall: () => _openLiveCall(autoStart: true),
+                    leading: showVoiceControls && focused
+                        ? _PhotoSourceMenu(
+                            enabled: actionsEnabled,
+                            onSelected: (source) => _photo(api, source),
+                          )
+                        : null,
+                    trailing: showVoiceControls
+                        ? IconButton(
+                            tooltip: _voice.isRecording
+                                ? 'Stop recording'
+                                : 'Record voice note',
+                            onPressed: _voice.isRecording
+                                ? _stopRecording
+                                : actionsEnabled
+                                ? _record
+                                : null,
+                            color: _voice.isRecording
+                                ? colors.error
+                                : colors.onSurfaceVariant,
+                            icon: Icon(
+                              _voice.isRecording
+                                  ? Icons.stop_circle_outlined
+                                  : Icons.mic_none_rounded,
+                            ),
+                          )
+                        : null,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// WhatsApp-style date separator pill for local calendar days.
+class _DateSeparator extends StatelessWidget {
+  const _DateSeparator({required this.label, super.key});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Center(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          decoration: BoxDecoration(
+            color: colors.surfaceContainerHigh.withValues(alpha: 0.72),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Text(
+            label,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: colors.onSurfaceVariant,
+              fontWeight: FontWeight.w500,
+              letterSpacing: 0.2,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Light green used for the waiting pulse and active reply reaction accent.
+Color _softGreen(ColorScheme colors) => colors.brightness == Brightness.dark
+    ? const Color(0xFF7FC8A0)
+    : const Color(0xFF8FD3AE);
+
+/// Small, polished indicator rendered directly in the assistant reply area
+/// while waiting, then replaced cleanly by streamed/completed text with no
+/// layout shift or prolonged animation.
+class _WaitingGlow extends StatefulWidget {
+  const _WaitingGlow({
+    this.stage,
+    this.stalled = false,
+    this.onCancel,
+    this.onStopWaiting,
+  });
+
+  final ChatStage? stage;
+  final bool stalled;
+  final VoidCallback? onCancel;
+  final VoidCallback? onStopWaiting;
+
+  @override
+  State<_WaitingGlow> createState() => _WaitingGlowState();
+}
+
+class _WaitingGlowState extends State<_WaitingGlow>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1600),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _controller
+        ..stop()
+        ..value = 0.5;
+    } else if (!_controller.isAnimating) {
+      _controller.repeat(reverse: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final green = _softGreen(colors);
+    final stageLabel = switch (widget.stage) {
+      ChatStage.preparing => 'Preparing your reply…',
+      ChatStage.generating => 'Writing your reply…',
+      null => null,
+    };
+    final indicator = AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        final t = Curves.easeInOut.transform(_controller.value);
+        return SizedBox(
+          height: 28,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                key: const Key('chat-waiting-bead'),
+                width: 12,
+                height: 12,
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: green.withValues(alpha: 0.65)),
+                  boxShadow: [
+                    BoxShadow(
+                      color: green.withValues(alpha: 0.28 + 0.35 * t),
+                      blurRadius: 6 + 8 * t,
+                      spreadRadius: 1 + 2 * t,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                width: 56,
+                height: 6,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(3),
+                  gradient: LinearGradient(
+                    colors: [
+                      green.withValues(alpha: 0.14 + 0.22 * t),
+                      green.withValues(alpha: 0.42 - 0.18 * t),
+                      green.withValues(alpha: 0.12 + 0.18 * t),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+
+    return Semantics(
+      key: const Key('chat-waiting'),
+      label: widget.stalled
+          ? 'Companion is replying. Taking longer than usual.'
+          : 'Companion is replying',
+      liveRegion: true,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ExcludeSemantics(child: indicator),
+          if (widget.stalled) ...[
+            const SizedBox(width: 10),
+            Flexible(
+              child: ExcludeSemantics(
+                child: Text(
+                  'Taking longer than usual.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ),
+            if (widget.onStopWaiting != null)
+              TextButton(
+                key: const Key('chat-stop-waiting'),
+                onPressed: widget.onStopWaiting,
+                style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                child: const Text('Stop waiting'),
+              ),
+          ] else if (stageLabel != null) ...[
+            const SizedBox(width: 10),
+            Flexible(
+              child: ExcludeSemantics(
+                child: Text(
+                  stageLabel,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ),
+            if (widget.onCancel != null)
+              TextButton(
+                onPressed: widget.onCancel,
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  minimumSize: const Size(48, 48),
+                ),
+                child: const Text('Cancel reply'),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Always-visible Share and three-dot overflow actions on each completed
+/// assistant reply, plus active Like/Dislike or Stop-reading indicator.
+class _ReplyActionBar extends ConsumerWidget {
+  const _ReplyActionBar({
+    required this.replyId,
+    required this.text,
+    required this.citations,
+    required this.onMore,
+  });
+
+  final String replyId;
+  final String text;
+  final List<ReplyCitation> citations;
+  final VoidCallback onMore;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final colors = Theme.of(context).colorScheme;
+    final rating =
+        ref.watch(replyRatingsProvider.select((m) => m[replyId])) ??
+        ReplyRating.none;
+    final reader = ref.watch(readAloudProvider);
+    final playing = reader.isPlaying(replyId);
+    final buttonStyle = IconButton.styleFrom(
+      foregroundColor: colors.onSurfaceVariant,
+      highlightColor: _softGreen(colors).withValues(alpha: 0.35),
+      minimumSize: const Size(44, 44),
+      visualDensity: VisualDensity.compact,
+    );
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(
+          key: Key('reply-share-$replyId'),
+          tooltip: 'Share',
+          iconSize: 19,
+          style: buttonStyle,
+          onPressed: () => unawaited(
+            ReplyActions.shareReply(context, text: text, citations: citations),
+          ),
+          icon: const Icon(Icons.share_outlined),
+        ),
+        IconButton(
+          key: Key('reply-more-$replyId'),
+          tooltip: 'More actions',
+          iconSize: 20,
+          style: buttonStyle,
+          onPressed: onMore,
+          icon: const Icon(Icons.more_horiz),
+        ),
+        if (rating != ReplyRating.none)
+          Semantics(
+            toggled: true,
+            child: IconButton(
+              key: Key('reply-rating-$replyId'),
+              tooltip: rating == ReplyRating.like
+                  ? 'Remove like'
+                  : 'Remove dislike',
+              iconSize: 18,
+              style: IconButton.styleFrom(
+                foregroundColor: colors.primary,
+                backgroundColor: _softGreen(colors).withValues(alpha: 0.25),
+                minimumSize: const Size(44, 44),
+                visualDensity: VisualDensity.compact,
+              ),
+              onPressed: () {
+                final notifier = ref.read(replyRatingsProvider.notifier);
+                notifier.state = toggleReplyRating(
+                  notifier.state,
+                  replyId,
+                  rating,
+                );
+              },
+              icon: Icon(
+                rating == ReplyRating.like
+                    ? Icons.thumb_up
+                    : Icons.thumb_down,
+              ),
+            ),
+          ),
+        if (playing)
+          IconButton(
+            key: Key('reply-stop-speak-$replyId'),
+            tooltip: 'Stop reading aloud',
+            iconSize: 19,
+            style: IconButton.styleFrom(
+              foregroundColor: colors.primary,
+              backgroundColor: _softGreen(colors).withValues(alpha: 0.25),
+              minimumSize: const Size(44, 44),
+              visualDensity: VisualDensity.compact,
+            ),
+            onPressed: () => unawaited(reader.stop()),
+            icon: const Icon(Icons.stop_rounded),
+          ),
+      ],
+    );
+  }
+}
+
+/// Shown under a message that was not answered: what happened and the one
+/// obvious next step.
+class _SendFailedRow extends StatelessWidget {
+  const _SendFailedRow({
+    required this.message,
+    required this.onRetry,
+    required this.onRemove,
+    super.key,
+  });
+
+  final String message;
+  final VoidCallback? onRetry;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Wrap(
+        alignment: WrapAlignment.end,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 4,
+        children: [
+          Icon(Icons.error_outline, size: 18, color: colors.error),
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              'Not sent. $message',
+              style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
+            ),
+          ),
+          TextButton.icon(
+            key: const Key('chat-retry'),
+            onPressed: onRetry,
+            style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+            icon: const Icon(Icons.refresh, size: 18),
+            label: const Text('Retry'),
+          ),
+          IconButton(
+            key: const Key('chat-remove-failed'),
+            tooltip: 'Remove unsent message',
+            onPressed: onRemove,
+            icon: const Icon(Icons.close, size: 18),
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Live recording line above the composer: a red dot and elapsed/remaining.
+class _RecordingStatus extends StatelessWidget {
+  const _RecordingStatus({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(6, 0, 6, 10),
+      child: Row(
+        children: [
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(
+              color: colors.error,
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              label,
+              key: const Key('voice-recording-status'),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.onSurface,
+                fontWeight: FontWeight.w600,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PhotoSourceMenu extends StatelessWidget {
+  const _PhotoSourceMenu({
+    required this.enabled,
+    required this.onSelected,
+  });
+
+  final bool enabled;
+  final ValueChanged<ImageSource> onSelected;
+
+  @override
+  Widget build(BuildContext context) => PopupMenuButton<ImageSource>(
+    tooltip: 'Study a Bible photo',
+    enabled: enabled,
+    onSelected: onSelected,
+    icon: const Icon(Icons.add_photo_alternate_outlined),
+    itemBuilder: (_) => const [
+      PopupMenuItem(value: ImageSource.camera, child: Text('Take a photo')),
+      PopupMenuItem(value: ImageSource.gallery, child: Text('Choose a photo')),
+    ],
+  );
+}
+
+/// Review step for a stopped voice note: nothing uploads until Send is tapped.
+class _PendingVoiceNote extends StatelessWidget {
+  const _PendingVoiceNote({
+    required this.busy,
+    required this.onSend,
+    required this.onDiscard,
+    required this.onTogglePlayback,
+    required this.onReplay,
+    this.playback = VoiceNotePlayback.stopped,
+    this.playbackError,
+  });
+
+  final bool busy;
+  final VoidCallback onSend;
+  final VoidCallback onDiscard;
+  final VoidCallback onTogglePlayback;
+  final VoidCallback onReplay;
+  final VoiceNotePlayback playback;
+  final String? playbackError;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Card(
+      key: const Key('pending-voice-note'),
+      color: colors.secondaryContainer,
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.graphic_eq, color: colors.onSecondaryContainer),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Voice note ready',
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          color: colors.onSecondaryContainer,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        playbackError ??
+                            'Listen back, then send it or discard it.',
+                        key: const Key('voice-note-hint'),
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: playbackError == null
+                              ? colors.onSecondaryContainer
+                              : colors.error,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            Row(
+              children: [
+                IconButton.filledTonal(
+                  key: const Key('voice-note-play'),
+                  tooltip: playback == VoiceNotePlayback.playing
+                      ? 'Pause voice note'
+                      : 'Play voice note',
+                  onPressed: busy ? null : onTogglePlayback,
+                  icon: Icon(
+                    playback == VoiceNotePlayback.playing
+                        ? Icons.pause_rounded
+                        : Icons.play_arrow_rounded,
+                  ),
+                ),
+                IconButton(
+                  key: const Key('voice-note-replay'),
+                  tooltip: 'Replay voice note',
+                  onPressed: busy ? null : onReplay,
+                  icon: const Icon(Icons.replay_rounded),
+                ),
+                const Spacer(),
+                TextButton(
+                  onPressed: busy ? null : onDiscard,
+                  child: const Text('Discard'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: busy ? null : onSend,
+                  child: const Text('Send'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The one input: a lightweight multiline field with a clear focus ring and a
+/// single action at its right edge. Empty (after trimming): Talk, which opens
+/// the call screen. Any text: Send. Enter inserts a new line; only the
+/// visible button sends.
+class _ComposerBox extends StatefulWidget {
+  const _ComposerBox({
+    required this.controller,
+    required this.focusNode,
+    required this.sendEnabled,
+    required this.callAvailable,
+    required this.callEnabled,
+    required this.onSend,
+    required this.onCall,
+    this.leading,
+    this.trailing,
+  });
+
+  final TextEditingController controller;
+  final FocusNode focusNode;
+  final bool sendEnabled;
+
+  /// The build offers Live Call (pilot flag); otherwise the button is Send.
+  final bool callAvailable;
+  final bool callEnabled;
+  final VoidCallback onSend;
+  final VoidCallback onCall;
+
+  /// Attachments (Bible photo) in focused Chat.
+  final Widget? leading;
+
+  /// Voice note, just before the action button.
+  final Widget? trailing;
+
+  @override
+  State<_ComposerBox> createState() => _ComposerBoxState();
+}
+
+class _ComposerBoxState extends State<_ComposerBox> {
+  @override
+  void initState() {
+    super.initState();
+    widget.focusNode.addListener(_onFocus);
+  }
+
+  @override
+  void didUpdateWidget(_ComposerBox oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusNode != widget.focusNode) {
+      oldWidget.focusNode.removeListener(_onFocus);
+      widget.focusNode.addListener(_onFocus);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.focusNode.removeListener(_onFocus);
+    super.dispose();
+  }
+
+  void _onFocus() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final focused = widget.focusNode.hasFocus;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final motion = reduceMotion
+        ? Duration.zero
+        : const Duration(milliseconds: 160);
+    return ValueListenableBuilder<TextEditingValue>(
+      valueListenable: widget.controller,
+      builder: (context, value, _) {
+        final hasText = value.text.trim().isNotEmpty;
+        final isCall = !hasText && widget.callAvailable;
+        final enabled = isCall ? widget.callEnabled : widget.sendEnabled;
+        return AnimatedContainer(
+          key: const Key('chat-composer'),
+          duration: motion,
+          constraints: const BoxConstraints(minHeight: 52),
+          decoration: BoxDecoration(
+            color: theme.brightness == Brightness.dark
+                ? colors.surfaceContainer
+                : colors.surfaceContainerLowest,
+            borderRadius: BorderRadius.circular(26),
+            border: Border.all(
+              color: focused ? colors.primary : colors.outlineVariant,
+              width: focused ? 1.6 : 1,
+            ),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              if (widget.leading != null)
+                Padding(
+                  padding: const EdgeInsets.only(left: 2, bottom: 2),
+                  child: widget.leading,
+                ),
+              Expanded(
+                child: TextField(
+                  controller: widget.controller,
+                  focusNode: widget.focusNode,
+                  maxLength: 4000,
+                  minLines: 1,
+                  maxLines: 6,
+                  keyboardType: TextInputType.multiline,
+                  textInputAction: TextInputAction.newline,
+                  textCapitalization: TextCapitalization.sentences,
+                  style: theme.textTheme.bodyLarge,
+                  decoration: InputDecoration(
+                    hintText: 'Ask anything…',
+                    hintStyle: theme.textTheme.bodyLarge?.copyWith(
+                      color: colors.onSurfaceVariant.withValues(alpha: 0.8),
+                    ),
+                    filled: false,
+                    isDense: true,
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    disabledBorder: InputBorder.none,
+                    contentPadding: EdgeInsets.fromLTRB(
+                      widget.leading != null ? 2 : 18,
+                      15,
+                      4,
+                      15,
+                    ),
+                    counterText: '',
+                  ),
+                ),
+              ),
+              if (widget.trailing != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 2),
+                  child: widget.trailing,
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(2, 4, 4, 4),
+                child: Semantics(
+                  label: isCall ? 'Start voice conversation' : 'Send message',
+                  child: IconButton.filled(
+                    key: const Key('composer-action'),
+                    tooltip: isCall
+                        ? 'Start voice conversation'
+                        : 'Send message',
+                    onPressed: !enabled
+                        ? null
+                        : isCall
+                        ? widget.onCall
+                        : widget.onSend,
+                    style: IconButton.styleFrom(
+                      minimumSize: const Size.square(44),
+                      fixedSize: const Size.square(44),
+                      disabledBackgroundColor: colors.onSurface.withValues(
+                        alpha: 0.10,
+                      ),
+                    ),
+                    icon: AnimatedSwitcher(
+                      duration: motion,
+                      transitionBuilder: (child, animation) =>
+                          ScaleTransition(scale: animation, child: child),
+                      child: isCall
+                          ? const TalkWaveIcon(key: ValueKey('talk'), size: 22)
+                          : const Icon(
+                              Icons.arrow_upward_rounded,
+                              key: ValueKey('send'),
+                            ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// A compact, horizontally scrolling row of question chips. Tapping one
+/// sends it like a typed message.
+class _SuggestionCarousel extends StatelessWidget {
+  const _SuggestionCarousel({
+    required this.label,
+    required this.suggestions,
+    required this.enabled,
+    required this.onSelected,
+    this.scrollController,
+    this.onInteract,
+    super.key,
+  });
+
+  final String label;
+  final List<ChatSuggestion> suggestions;
+  final bool enabled;
+  final ValueChanged<ChatSuggestion> onSelected;
+  final ScrollController? scrollController;
+  final VoidCallback? onInteract;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Semantics(
+      container: true,
+      label: label,
+      child: SizedBox(
+        height: 44,
+        child: Listener(
+          onPointerDown: (_) => onInteract?.call(),
+          child: NotificationListener<ScrollNotification>(
+            onNotification: (_) {
+              onInteract?.call();
+              return false;
+            },
+            child: SingleChildScrollView(
+              controller: scrollController,
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (var index = 0; index < suggestions.length; index++) ...[
+                    if (index > 0) const SizedBox(width: 8),
+                    ActionChip(
+                      key: Key('suggestion-${suggestions[index].id}'),
+                      label: Text(suggestions[index].text),
+                      onPressed: enabled
+                          ? () => onSelected(suggestions[index])
+                          : null,
+                      side: BorderSide(
+                        color: colors.outlineVariant.withValues(alpha: 0.7),
+                      ),
+                      backgroundColor: Colors.transparent,
+                      labelStyle: TextStyle(color: colors.onSurface),
+                      shape: const StadiumBorder(),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

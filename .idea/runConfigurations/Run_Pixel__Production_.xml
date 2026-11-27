@@ -1,0 +1,17 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="Run Pixel (Production)" type="ShConfigurationType">
+    <option name="SCRIPT_TEXT" value="DEV=$(adb devices -l | awk '/komodo|Pixel|47031FDAS00C0D/ &amp;&amp; $2==&quot;device&quot; {print $1; exit}'); if [ -z &quot;$DEV&quot; ]; then echo &quot;Pixel not found in adb devices&quot;; exit 1; fi; ./.tooling/flutter/bin/flutter run -d &quot;$DEV&quot; --dart-define-from-file=.env.firebase-beta.json --dart-define=STREAM_TEXT_CHAT=true" />
+    <option name="INDEPENDENT_SCRIPT_PATH" value="true" />
+    <option name="SCRIPT_PATH" value="" />
+    <option name="SCRIPT_OPTIONS" value="" />
+    <option name="INDEPENDENT_SCRIPT_WORKING_DIRECTORY" value="true" />
+    <option name="SCRIPT_WORKING_DIRECTORY" value="$PROJECT_DIR$/mobile" />
+    <option name="INDEPENDENT_INTERPRETER_PATH" value="true" />
+    <option name="INTERPRETER_PATH" value="/bin/zsh" />
+    <option name="INTERPRETER_OPTIONS" value="" />
+    <option name="EXECUTE_IN_TERMINAL" value="true" />
+    <option name="EXECUTE_SCRIPT_FILE" value="false" />
+    <envs />
+    <method v="2" />
+  </configuration>
+</component>

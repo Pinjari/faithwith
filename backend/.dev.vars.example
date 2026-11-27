@@ -1,0 +1,4 @@
+# Copy to .dev.vars for local development. Never commit real values.
+FIREBASE_PROJECT_ID=
+GEMINI_API_KEY=
+CF_AIG_TOKEN=

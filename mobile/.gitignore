@@ -1,0 +1,17 @@
+.dart_tool/
+.flutter-plugins-dependencies
+.tooling/
+build/
+.idea/
+*.iml
+ios/Flutter/FirebaseBeta.xcconfig
+android/app/google-services.json
+ios/Runner/GoogleService-Info.plist
+
+# Generated tooling artifacts
+android/.kotlin/
+.gradle/
+local.properties
+ios/Pods/
+ios/Flutter/ephemeral/
+*.log

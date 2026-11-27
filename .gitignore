@@ -1,0 +1,17 @@
+node_modules/
+.wrangler/
+.dev.vars*
+!.dev.vars.example
+.env*
+!.env.example
+backend/worker-configuration.d.ts
+.DS_Store
+
+# Generated tooling artifacts
+android/.kotlin/
+.gradle/
+local.properties
+ios/Pods/
+ios/Flutter/ephemeral/
+*.log
+/Claude outputs/
