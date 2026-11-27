@@ -2,6 +2,7 @@ import type { Env } from '../index';
 
 export type PlanTier = 'free' | 'plus';
 export type PricePhase = 'launch' | 'reduced';
+export type StorefrontCode = 'IN' | 'US';
 export type BillingStatus = 'none' | 'active' | 'canceled' | 'grace' | 'billing_retry' | 'expired' | 'refunded';
 export type BillingStore = 'app_store' | 'play_store';
 
@@ -20,6 +21,7 @@ export interface ServerBillingConfig {
   safetyScreenDailyLimit: number;
   free: TierLimits;
   plus: TierLimits;
+  plusByStorefront: Record<StorefrontCode, TierLimits>;
 }
 
 export interface UserQuotaRow {
@@ -34,6 +36,7 @@ export interface UserQuotaRow {
   billing_plan: PlanTier;
   billing_status: BillingStatus;
   billing_store: BillingStore | null;
+  billing_storefront: StorefrontCode | null;
   billing_period_start: string | null;
   billing_period_end: string | null;
   will_renew: number;
@@ -79,11 +82,35 @@ function parsePriceConfig(value: string | undefined, fallback: number, name: str
   return parsed;
 }
 
+export function normalizePlusStorefront(raw: string | null | undefined): StorefrontCode | null {
+  const value = raw?.trim().toUpperCase();
+  if (!value) return null;
+  if (value === 'IN' || value === 'IND' || value === 'INR') return 'IN';
+  if (value === 'US' || value === 'USA' || value === 'USD') return 'US';
+  return null;
+}
+
+export function plusLimitsForStorefront(
+  config: ServerBillingConfig,
+  storefront?: StorefrontCode | null,
+): TierLimits {
+  if (storefront === 'IN') return config.plusByStorefront.IN;
+  if (storefront === 'US') return config.plusByStorefront.US;
+  return config.plus;
+}
+
 export function readServerConfig(env: Env): ServerBillingConfig {
   const phaseRaw = (env.PRICE_PHASE ?? 'launch').trim();
   if (phaseRaw !== 'launch' && phaseRaw !== 'reduced') {
     throw new Error('Invalid server config PRICE_PHASE');
   }
+  const plusBase: TierLimits = {
+    dailyText: parseIntConfig(env.PLUS_DAILY_TEXT_LIMIT, 25, 'PLUS_DAILY_TEXT_LIMIT'),
+    monthlyText: parseIntConfig(env.PLUS_MONTHLY_TEXT_LIMIT, 500, 'PLUS_MONTHLY_TEXT_LIMIT'),
+    dailyMedia: parseIntConfig(env.PLUS_DAILY_MEDIA_LIMIT, 5, 'PLUS_DAILY_MEDIA_LIMIT'),
+    monthlyMedia: parseIntConfig(env.PLUS_MONTHLY_MEDIA_LIMIT, 100, 'PLUS_MONTHLY_MEDIA_LIMIT'),
+    activePrayers: parseIntConfig(env.PLUS_ACTIVE_PRAYER_LIMIT, 100, 'PLUS_ACTIVE_PRAYER_LIMIT'),
+  };
   return {
     sellingEnabled: env.PAYWALL_SELLING_ENABLED === 'true',
     pricePhase: phaseRaw,
@@ -99,12 +126,22 @@ export function readServerConfig(env: Env): ServerBillingConfig {
       monthlyMedia: parseIntConfig(env.FREE_MONTHLY_MEDIA_LIMIT, 20, 'FREE_MONTHLY_MEDIA_LIMIT'),
       activePrayers: parseIntConfig(env.FREE_ACTIVE_PRAYER_LIMIT, 10, 'FREE_ACTIVE_PRAYER_LIMIT'),
     },
-    plus: {
-      dailyText: parseIntConfig(env.PLUS_DAILY_TEXT_LIMIT, 25, 'PLUS_DAILY_TEXT_LIMIT'),
-      monthlyText: parseIntConfig(env.PLUS_MONTHLY_TEXT_LIMIT, 500, 'PLUS_MONTHLY_TEXT_LIMIT'),
-      dailyMedia: parseIntConfig(env.PLUS_DAILY_MEDIA_LIMIT, 5, 'PLUS_DAILY_MEDIA_LIMIT'),
-      monthlyMedia: parseIntConfig(env.PLUS_MONTHLY_MEDIA_LIMIT, 100, 'PLUS_MONTHLY_MEDIA_LIMIT'),
-      activePrayers: parseIntConfig(env.PLUS_ACTIVE_PRAYER_LIMIT, 100, 'PLUS_ACTIVE_PRAYER_LIMIT'),
+    plus: plusBase,
+    plusByStorefront: {
+      IN: {
+        dailyText: parseIntConfig(env.PLUS_DAILY_TEXT_LIMIT_IN, plusBase.dailyText, 'PLUS_DAILY_TEXT_LIMIT_IN'),
+        monthlyText: parseIntConfig(env.PLUS_MONTHLY_TEXT_LIMIT_IN, plusBase.monthlyText, 'PLUS_MONTHLY_TEXT_LIMIT_IN'),
+        dailyMedia: parseIntConfig(env.PLUS_DAILY_MEDIA_LIMIT_IN, plusBase.dailyMedia, 'PLUS_DAILY_MEDIA_LIMIT_IN'),
+        monthlyMedia: parseIntConfig(env.PLUS_MONTHLY_MEDIA_LIMIT_IN, plusBase.monthlyMedia, 'PLUS_MONTHLY_MEDIA_LIMIT_IN'),
+        activePrayers: parseIntConfig(env.PLUS_ACTIVE_PRAYER_LIMIT_IN, plusBase.activePrayers, 'PLUS_ACTIVE_PRAYER_LIMIT_IN'),
+      },
+      US: {
+        dailyText: parseIntConfig(env.PLUS_DAILY_TEXT_LIMIT_US, plusBase.dailyText, 'PLUS_DAILY_TEXT_LIMIT_US'),
+        monthlyText: parseIntConfig(env.PLUS_MONTHLY_TEXT_LIMIT_US, plusBase.monthlyText, 'PLUS_MONTHLY_TEXT_LIMIT_US'),
+        dailyMedia: parseIntConfig(env.PLUS_DAILY_MEDIA_LIMIT_US, plusBase.dailyMedia, 'PLUS_DAILY_MEDIA_LIMIT_US'),
+        monthlyMedia: parseIntConfig(env.PLUS_MONTHLY_MEDIA_LIMIT_US, plusBase.monthlyMedia, 'PLUS_MONTHLY_MEDIA_LIMIT_US'),
+        activePrayers: parseIntConfig(env.PLUS_ACTIVE_PRAYER_LIMIT_US, plusBase.activePrayers, 'PLUS_ACTIVE_PRAYER_LIMIT_US'),
+      },
     },
   };
 }
@@ -226,11 +263,17 @@ export function isSafetySuppressed(user: Pick<UserQuotaRow, 'safety_suppressed_u
   return untilMs !== null && untilMs > now.getTime();
 }
 
-export function resolveQuotaWindow(user: UserQuotaRow, config: ServerBillingConfig, now = new Date()): QuotaWindow {
+export function resolveQuotaWindow(
+  user: UserQuotaRow,
+  config: ServerBillingConfig,
+  now = new Date(),
+  storefrontHint?: StorefrontCode | null,
+): QuotaWindow {
   const nowMs = now.getTime();
   const plus = isVerifiedPlus(user, now);
   const plan: PlanTier = plus ? 'plus' : 'free';
-  const limits = plus ? config.plus : config.free;
+  const effectiveStorefront = normalizePlusStorefront(user.billing_storefront) ?? storefrontHint ?? null;
+  const limits = plus ? plusLimitsForStorefront(config, effectiveStorefront) : config.free;
   const configuredTz = user.timezone ? (normalizeIanaTimeZone(user.timezone) ?? 'UTC') : 'UTC';
 
   // Daily window: stay on active_quota_tz until active_day_reset_at passes, so

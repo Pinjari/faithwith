@@ -1107,12 +1107,12 @@ test('voice continuity requires consent and isolates, consumes, and deletes save
   assert.equal((await consent(false)).status, 204);
 });
 
-test('GET /v1/chat/suggestions validates kind, sets no-store, rotates reviewed starters, and respects language', async t => {
+test('GET /v1/chat/suggestions rotates reviewed starters that still work at the text quota cap', async t => {
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());
   migrate(sqlite);
   const env = { DB: localD1(sqlite), FIREBASE_PROJECT_ID: 'sample-project',
-    USE_RAG: 'false', FREE_DAILY_TEXT_LIMIT: '5', FREE_DAILY_MEDIA_LIMIT: '1',
+    USE_RAG: 'false', FREE_DAILY_TEXT_LIMIT: '0', FREE_MONTHLY_TEXT_LIMIT: '0', FREE_DAILY_MEDIA_LIMIT: '1',
     GEMINI_API_KEY: 'test-key',
     AI_GATEWAY_BASE_URL: 'https://gateway.ai.cloudflare.com/v1/0123456789abcdef0123456789abcdef/test/google-ai-studio' };
   let providerCalls = 0;
@@ -1151,6 +1151,8 @@ test('GET /v1/chat/suggestions validates kind, sets no-store, rotates reviewed s
     assert.ok(reviewed);
     assert.equal(result.reply, reviewed.reply);
     assert.deepEqual(result.citations, reviewed.citations);
+    assert.equal(result.usage.dailyTextRemaining, 0);
+    assert.equal(result.usage.monthlyTextRemaining, 0);
   }
   assert.equal(providerCalls, 0);
 

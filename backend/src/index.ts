@@ -15,8 +15,9 @@ import { reviewedSuggestion, starterSuggestions } from './services/chatSuggestio
 import { createLiveCallSession, liveCallVoice } from './services/liveCall';
 import {
   buildUsageSnapshot, isSafetySuppressed, isVerifiedPlus, normalizeIanaTimeZone,
-  parseDbTimestampMs, readServerConfig, readUsageCounters, refundTurnAtomic,
-  reserveTurnAtomic, resolveQuotaWindow, type UserQuotaRow,
+  normalizePlusStorefront, parseDbTimestampMs, plusLimitsForStorefront, readServerConfig,
+  readUsageCounters, refundTurnAtomic, reserveTurnAtomic, resolveQuotaWindow,
+  type StorefrontCode, type UserQuotaRow,
 } from './services/quota';
 import {
   BillingConfigError, BillingProviderOutageError, processRevenueCatWebhook,
@@ -40,6 +41,12 @@ export type Env = {
   PLUS_DAILY_TEXT_LIMIT?: string; PLUS_MONTHLY_TEXT_LIMIT?: string;
   PLUS_DAILY_MEDIA_LIMIT?: string; PLUS_MONTHLY_MEDIA_LIMIT?: string;
   PLUS_ACTIVE_PRAYER_LIMIT?: string;
+  PLUS_DAILY_TEXT_LIMIT_IN?: string; PLUS_MONTHLY_TEXT_LIMIT_IN?: string;
+  PLUS_DAILY_MEDIA_LIMIT_IN?: string; PLUS_MONTHLY_MEDIA_LIMIT_IN?: string;
+  PLUS_ACTIVE_PRAYER_LIMIT_IN?: string;
+  PLUS_DAILY_TEXT_LIMIT_US?: string; PLUS_MONTHLY_TEXT_LIMIT_US?: string;
+  PLUS_DAILY_MEDIA_LIMIT_US?: string; PLUS_MONTHLY_MEDIA_LIMIT_US?: string;
+  PLUS_ACTIVE_PRAYER_LIMIT_US?: string;
   SAFETY_SCREEN_DAILY_LIMIT?: string;
   PAYWALL_SELLING_ENABLED?: string; PRICE_PHASE?: string;
   LAUNCH_PRICE_INR?: string; LAUNCH_PRICE_USD?: string;
@@ -97,7 +104,7 @@ type StoredPrayer = { title: string; body: string; scriptureRef: string | null }
 const USER_QUOTA_COLS = `id, preferred_language AS language, denomination, preferred_translation AS translation,
   chat_epoch, timezone, timezone_changed_at, active_quota_tz, active_day_date, active_day_reset_at,
   active_month_key, active_month_reset_at, billing_plan, billing_status, billing_store,
-  billing_period_start, billing_period_end, will_renew, is_pro, pro_expires_at,
+  billing_storefront, billing_period_start, billing_period_end, will_renew, is_pro, pro_expires_at,
   safety_suppressed_until, paywall_offer_seen_at`;
 
 type FullUserRow = UserQuotaRow & {
@@ -119,6 +126,15 @@ function requestHints(c: Ctx, userStore?: string | null) {
   const storefront = normalizeStorefront(c.req.header('x-companion-storefront') ?? c.req.header('cf-ipcountry'));
   const platform = normalizePlatform(c.req.header('x-companion-platform') ?? userStore);
   return { storefront, platform };
+}
+
+function effectiveStorefront(user: Pick<UserQuotaRow, 'billing_storefront'>, c: Ctx): StorefrontCode | null {
+  return (
+    normalizePlusStorefront(user.billing_storefront) ??
+    normalizePlusStorefront(
+      c.req.header('x-companion-storefront') ?? c.req.header('cf-ipcountry') ?? c.req.query('storefront'),
+    )
+  );
 }
 
 async function body<T extends z.ZodTypeAny>(c: Ctx, schema: T): Promise<z.output<T>> {
@@ -277,7 +293,9 @@ async function buildBillingStatusPayload(c: Ctx, uid: string, extra: Record<stri
   const config = readServerConfig(c.env);
   const now = new Date();
   const user = await loadOrCreateUser(c.env.DB, uid);
-  const window = resolveQuotaWindow(user, config, now);
+  const storefront = effectiveStorefront(user, c);
+  const window = resolveQuotaWindow(user, config, now, storefront);
+  const plusLimits = plusLimitsForStorefront(config, storefront);
   const [counts, activePrayerRow] = await Promise.all([
     readUsageCounters(c.env.DB, uid, window),
     c.env.DB.prepare("SELECT COUNT(*) AS n FROM prayer_journal WHERE user_id=? AND status='active'")
@@ -295,6 +313,7 @@ async function buildBillingStatusPayload(c: Ctx, uid: string, extra: Record<stri
     sellingEnabled: config.sellingEnabled,
     pricePhase: config.pricePhase,
     launchPrices: config.launchPrices,
+    storefront,
     plan: window.plan,
     isPro: plus,
     status: user.billing_status,
@@ -312,7 +331,8 @@ async function buildBillingStatusPayload(c: Ctx, uid: string, extra: Record<stri
     firstChatOfferEligible,
     limits: {
       free: config.free,
-      plus: config.plus,
+      plus: plusLimits,
+      plusByStorefront: config.plusByStorefront,
     },
     usage: {
       ...usageSnapshot,
@@ -329,11 +349,13 @@ app.get('/v1/billing/status', async c => {
 
 const billingRefreshBody = z.object({
   storefront: z.string().max(8).optional(),
+  currencyCode: z.string().max(8).optional(),
   platform: z.enum(['ios', 'android']).optional(),
 }).strict();
 
 app.post('/v1/billing/refresh', async c => {
   const raw = (await c.req.text()).trim();
+  let parsedBody: z.infer<typeof billingRefreshBody> | undefined;
   if (raw) {
     if (c.req.header('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
       throw new HTTPException(415, { message: 'Use application/json' });
@@ -342,6 +364,7 @@ app.post('/v1/billing/refresh', async c => {
     try { decoded = JSON.parse(raw); } catch { decoded = null; }
     const parsed = billingRefreshBody.safeParse(decoded);
     if (!parsed.success) throw new HTTPException(400, { message: 'Invalid request body' });
+    parsedBody = parsed.data;
   }
   const uid = c.get('uid');
   const { DB } = c.env;
@@ -368,8 +391,13 @@ app.post('/v1/billing/refresh', async c => {
      WHERE id = ?`,
   ).bind(uid).run();
 
+  const fallbackStorefront =
+    normalizePlusStorefront(parsedBody?.storefront) ??
+    normalizePlusStorefront(parsedBody?.currencyCode) ??
+    normalizePlusStorefront(c.req.header('x-companion-storefront') ?? c.req.header('cf-ipcountry'));
+
   try {
-    await reconcileUidWithRevenueCat(c.env, uid);
+    await reconcileUidWithRevenueCat(c.env, uid, undefined, { fallbackStorefront });
     return c.json(await buildBillingStatusPayload(c, uid, { verificationDegraded: false }));
   } catch (err) {
     if (err instanceof BillingProviderOutageError) {
@@ -447,7 +475,9 @@ app.post('/v1/prayers', async c => {
   const config = readServerConfig(c.env);
   const user = await loadOrCreateUser(DB, uid);
   const plus = isVerifiedPlus(user);
-  const activeLimit = plus ? config.plus.activePrayers : config.free.activePrayers;
+  const activeLimit = plus
+    ? plusLimitsForStorefront(config, effectiveStorefront(user, c)).activePrayers
+    : config.free.activePrayers;
   // One statement both deduplicates and enforces the active prayer cap: the NOT EXISTS check handles
   // a sequential retry, and the unique (user_id, save_key) index handles concurrent retries.
   const inserted = await DB.prepare(`INSERT INTO prayer_journal
@@ -497,7 +527,9 @@ app.patch('/v1/prayers/:id', async c => {
   const config = readServerConfig(c.env);
   const user = await loadOrCreateUser(DB, uid);
   const plus = isVerifiedPlus(user);
-  const activeLimit = plus ? config.plus.activePrayers : config.free.activePrayers;
+  const activeLimit = plus
+    ? plusLimitsForStorefront(config, effectiveStorefront(user, c)).activePrayers
+    : config.free.activePrayers;
   const row = await DB.prepare(`UPDATE prayer_journal SET title=COALESCE(?1,title), body=COALESCE(?2,body),
     scripture_ref=CASE WHEN ?3 THEN ?4 ELSE scripture_ref END, status=COALESCE(?5,status),
     answered_at=CASE WHEN ?5='answered' THEN COALESCE(answered_at,datetime('now')) WHEN ?5='active' THEN NULL ELSE answered_at END,
@@ -872,7 +904,7 @@ async function respond(c: Ctx, p: Omit<z.infer<typeof chat>, 'message'>, input: 
   const now = new Date();
   const id = p.conversationId ?? crypto.randomUUID();
   const user = await loadOrCreateUser(db, uid);
-  const window = resolveQuotaWindow(user, config, now);
+  const window = resolveQuotaWindow(user, config, now, effectiveStorefront(user, c));
   const lang = p.language ?? user.language;
   const hints = requestHints(c, user.billing_store);
   const usageSamples: ModelUsageSample[] = [];

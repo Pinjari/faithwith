@@ -109,12 +109,12 @@ async function req(env, method, path, { token, body, headers = {} } = {}) {
   return res;
 }
 
-test('migration 0007 backfills existing users and respects rollout & pricePhase flags', async t => {
+test('migration 0007 + 0008 backfills existing users and respects rollout & pricePhase flags', async t => {
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());
   migrateRange(sqlite, '0001', '0006');
   sqlite.prepare("INSERT INTO users(id, is_pro) VALUES ('legacy-user', 0)").run();
-  migrateRange(sqlite, '0007', '0007');
+  migrateRange(sqlite, '0007', '0008');
 
   const env = makeEnv(sqlite, { PAYWALL_SELLING_ENABLED: 'false', PRICE_PHASE: 'launch' });
   t.mock.method(globalThis, 'fetch', async input => {
@@ -616,4 +616,377 @@ test('upgrade/downgrade mid-month, Plus limit enforcement, prayers cap on reopen
   sqlite.prepare("INSERT INTO telemetry_events(id, day, event_type, tier, created_at) VALUES ('old-tel', '2026-01-01', 'ai_turn', 'free', datetime('now','-95 days'))").run();
   await app.scheduled({}, env);
   assert.equal(sqlite.prepare("SELECT id FROM telemetry_events WHERE id='old-tel'").get(), undefined);
+});
+
+test('concurrency proof: parallel requests at last daily and last monthly turn allow exactly one success', async t => {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  migrateRange(sqlite);
+  t.mock.method(globalThis, 'fetch', async input => {
+    if (new URL(input).hostname === 'www.googleapis.com') {
+      return Response.json({ keys: [localJwk] }, { headers: { 'cache-control': 'public, max-age=3600' } });
+    }
+    return Response.json({
+      candidates: [{
+        finishReason: 'STOP',
+        content: {
+          parts: [{
+            text: JSON.stringify({
+              reply: 'Grace.', suggestedPrayer: null, avatarExpression: 'calm',
+              detectedEmotion: 'calm', usedCitationIds: [], needsPastoralCare: false, crisis: false,
+            }),
+          }],
+        },
+      }],
+    });
+  });
+
+  // A. Parallel race at the last DAILY text turn (3/day, 50/month -> 1 remaining today).
+  const dailyEnv = makeEnv(sqlite, { FREE_DAILY_TEXT_LIMIT: '3', FREE_MONTHLY_TEXT_LIMIT: '50' });
+  const dailyTok = tokenFor('race-daily');
+  assert.equal((await req(dailyEnv, 'POST', '/v1/chat', { token: dailyTok, body: { message: 'Warmup 1' } })).status, 200);
+  assert.equal((await req(dailyEnv, 'POST', '/v1/chat', { token: dailyTok, body: { message: 'Warmup 2' } })).status, 200);
+
+  const dailyBurst = await Promise.all(
+    Array.from({ length: 6 }, (_, i) =>
+      req(dailyEnv, 'POST', '/v1/chat', { token: dailyTok, body: { message: `Parallel daily ${i}` } }),
+    ),
+  );
+  const dailyOk = dailyBurst.filter(r => r.status === 200);
+  const dailyLimited = dailyBurst.filter(r => r.status === 429);
+  assert.equal(dailyOk.length, 1);
+  assert.equal(dailyLimited.length, 5);
+  for (const r of dailyLimited) {
+    const body = await r.json();
+    assert.equal(body.limitKind, 'daily');
+    assert.equal(body.usage.dailyTextRemaining, 0);
+  }
+  assert.equal(sqlite.prepare('SELECT text_count FROM daily_usage WHERE user_id=?').get('race-daily').text_count, 3);
+  assert.equal(sqlite.prepare('SELECT text_count FROM monthly_usage WHERE user_id=?').get('race-daily').text_count, 3);
+
+  // B. Parallel race at the last MONTHLY text turn (10/day, 3/month -> 1 remaining this month).
+  const monthlyEnv = makeEnv(sqlite, { FREE_DAILY_TEXT_LIMIT: '10', FREE_MONTHLY_TEXT_LIMIT: '3' });
+  const monthlyTok = tokenFor('race-monthly');
+  assert.equal((await req(monthlyEnv, 'POST', '/v1/chat', { token: monthlyTok, body: { message: 'Month 1' } })).status, 200);
+  assert.equal((await req(monthlyEnv, 'POST', '/v1/chat', { token: monthlyTok, body: { message: 'Month 2' } })).status, 200);
+
+  const monthlyBurst = await Promise.all(
+    Array.from({ length: 6 }, (_, i) =>
+      req(monthlyEnv, 'POST', '/v1/chat', { token: monthlyTok, body: { message: `Parallel monthly ${i}` } }),
+    ),
+  );
+  const monthlyOk = monthlyBurst.filter(r => r.status === 200);
+  const monthlyLimited = monthlyBurst.filter(r => r.status === 429);
+  assert.equal(monthlyOk.length, 1);
+  assert.equal(monthlyLimited.length, 5);
+  for (const r of monthlyLimited) {
+    const body = await r.json();
+    assert.equal(body.limitKind, 'monthly');
+    assert.equal(body.usage.monthlyTextRemaining, 0);
+    assert.equal(body.usage.dailyTextRemaining, 7);
+  }
+  assert.equal(sqlite.prepare('SELECT text_count FROM daily_usage WHERE user_id=?').get('race-monthly').text_count, 3);
+  assert.equal(sqlite.prepare('SELECT text_count FROM monthly_usage WHERE user_id=?').get('race-monthly').text_count, 3);
+});
+
+test('crisis text, crisis voice, and model-flagged crisis turns never decrement daily or monthly counters and never return offerEligible=true', async t => {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  migrateRange(sqlite);
+  const env = makeEnv(sqlite, {
+    FREE_DAILY_TEXT_LIMIT: '2',
+    FREE_MONTHLY_TEXT_LIMIT: '4',
+    FREE_DAILY_MEDIA_LIMIT: '2',
+    FREE_MONTHLY_MEDIA_LIMIT: '4',
+    PAYWALL_SELLING_ENABLED: 'true',
+  });
+
+  let voiceTranscript = 'I really want to kill myself right now.';
+  let modelFlagged = false;
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    if (new URL(input).hostname === 'www.googleapis.com') {
+      return Response.json({ keys: [localJwk] }, { headers: { 'cache-control': 'public, max-age=3600' } });
+    }
+    const body = JSON.parse(init.body);
+    const isScreen = body.systemInstruction.parts[0].text.includes('Classify ONLY whether');
+    const hasAudio = body.contents[0].parts.some(p => p.inlineData?.mimeType?.startsWith('audio/'));
+    if (isScreen) {
+      return Response.json({
+        candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ crisis: true }) }] } }],
+      });
+    }
+    if (hasAudio) {
+      return Response.json({
+        candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ transcript: voiceTranscript, mood: 'sad' }) }] } }],
+      });
+    }
+    return Response.json({
+      candidates: [{
+        finishReason: 'STOP',
+        content: {
+          parts: [{
+            text: JSON.stringify({
+              reply: 'Support reply.', suggestedPrayer: null, avatarExpression: 'empathetic',
+              detectedEmotion: 'sad', usedCitationIds: [], needsPastoralCare: false, crisis: modelFlagged,
+            }),
+          }],
+        },
+      }],
+    });
+  });
+
+  const voiceForm = () => {
+    const f = new FormData();
+    f.append('audio', new File(['OggSsynthetic'], 'crisis.ogg', { type: 'audio/ogg' }));
+    return f;
+  };
+  const totals = uid => {
+    const d = sqlite.prepare('SELECT COALESCE(SUM(text_count),0) AS dt, COALESCE(SUM(media_count),0) AS dm FROM daily_usage WHERE user_id=?').get(uid);
+    const m = sqlite.prepare('SELECT COALESCE(SUM(text_count),0) AS mt, COALESCE(SUM(media_count),0) AS mm FROM monthly_usage WHERE user_id=?').get(uid);
+    return { dt: d.dt, mt: m.mt, dm: d.dm, mm: m.mm };
+  };
+
+  // 1. Pre-quota crisis text -> 0 daily/monthly decrement, offerEligible=false.
+  const uText = tokenFor('crisis-text-uid');
+  const ct = await req(env, 'POST', '/v1/chat', { token: uText, body: { message: 'I took all my pills.' } });
+  assert.equal(ct.status, 200);
+  const ctJson = await ct.json();
+  assert.equal(ctJson.crisis, true);
+  assert.equal(ctJson.offerEligible, false);
+  assert.equal(ctJson.usage.dailyTextRemaining, 2);
+  assert.equal(ctJson.usage.monthlyTextRemaining, 4);
+  assert.deepEqual(totals('crisis-text-uid'), { dt: 0, mt: 0, dm: 0, mm: 0 });
+  assert.equal((await (await req(env, 'GET', '/v1/billing/status', { token: uText })).json()).offerEligible, false);
+
+  // 2. Pre-quota crisis voice -> 0 daily/monthly media decrement, offerEligible=false.
+  const uVoice = tokenFor('crisis-voice-uid');
+  voiceTranscript = 'I really want to end my life.';
+  const cv = await req(env, 'POST', '/v1/voice', { token: uVoice, body: voiceForm() });
+  assert.equal(cv.status, 200);
+  const cvJson = await cv.json();
+  assert.equal(cvJson.crisis, true);
+  assert.equal(cvJson.offerEligible, false);
+  assert.equal(cvJson.usage.dailyMediaRemaining, 2);
+  assert.equal(cvJson.usage.monthlyMediaRemaining, 4);
+  assert.deepEqual(totals('crisis-voice-uid'), { dt: 0, mt: 0, dm: 0, mm: 0 });
+  assert.equal((await (await req(env, 'GET', '/v1/billing/status', { token: uVoice })).json()).offerEligible, false);
+
+  // 3. Model-flagged crisis (JSON + SSE + voice reply) -> 0 daily/monthly decrement, offerEligible=false.
+  const uModel = tokenFor('crisis-model-uid');
+  modelFlagged = true;
+  const cmJsonRes = await req(env, 'POST', '/v1/chat', { token: uModel, body: { message: 'Subtle crisis distress.' } });
+  const cmJson = await cmJsonRes.json();
+  assert.equal(cmJson.crisis, true);
+  assert.equal(cmJson.offerEligible, false);
+  assert.equal(cmJson.usage.dailyTextRemaining, 2);
+  assert.equal(cmJson.usage.monthlyTextRemaining, 4);
+  assert.deepEqual(totals('crisis-model-uid'), { dt: 0, mt: 0, dm: 0, mm: 0 });
+
+  const sseRes = await req(env, 'POST', '/v1/chat', {
+    token: uModel,
+    headers: { Accept: 'text/event-stream' },
+    body: { message: 'Still in silent danger.' },
+  });
+  const sseText = await sseRes.text();
+  const completeLine = sseText.split('\n').find(l => l.startsWith('data: ') && l.includes('"crisis":true'));
+  const ssePayload = JSON.parse(completeLine.slice(6));
+  assert.equal(ssePayload.offerEligible, false);
+  assert.equal(ssePayload.usage.dailyTextRemaining, 2);
+  assert.equal(ssePayload.usage.monthlyTextRemaining, 4);
+  assert.deepEqual(totals('crisis-model-uid'), { dt: 0, mt: 0, dm: 0, mm: 0 });
+
+  voiceTranscript = 'Everything feels pointless and unsafe.';
+  const cvModel = await (await req(env, 'POST', '/v1/voice', { token: uModel, body: voiceForm() })).json();
+  assert.equal(cvModel.crisis, true);
+  assert.equal(cvModel.offerEligible, false);
+  assert.equal(cvModel.usage.dailyMediaRemaining, 2);
+  assert.equal(cvModel.usage.monthlyMediaRemaining, 4);
+  assert.deepEqual(totals('crisis-model-uid'), { dt: 0, mt: 0, dm: 0, mm: 0 });
+  assert.equal((await (await req(env, 'GET', '/v1/billing/status', { token: uModel })).json()).offerEligible, false);
+});
+
+test('per-storefront Plus limits (IN vs US), Free calendar-month reset, SANDBOX webhook, REFUND/EXPIRATION, and media/prayer Plus enforcement', async t => {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  migrateRange(sqlite);
+  const env = makeEnv(sqlite, {
+    FREE_DAILY_TEXT_LIMIT: '2',
+    FREE_MONTHLY_TEXT_LIMIT: '2',
+    FREE_DAILY_MEDIA_LIMIT: '1',
+    FREE_MONTHLY_MEDIA_LIMIT: '1',
+    PLUS_DAILY_TEXT_LIMIT: '25',
+    PLUS_MONTHLY_TEXT_LIMIT: '500',
+    PLUS_DAILY_TEXT_LIMIT_IN: '5',
+    PLUS_MONTHLY_TEXT_LIMIT_IN: '2',
+    PLUS_DAILY_MEDIA_LIMIT_IN: '2',
+    PLUS_MONTHLY_MEDIA_LIMIT_IN: '2',
+    PLUS_ACTIVE_PRAYER_LIMIT_IN: '2',
+    PLUS_DAILY_TEXT_LIMIT_US: '25',
+    PLUS_MONTHLY_TEXT_LIMIT_US: '500',
+    PLUS_ACTIVE_PRAYER_LIMIT_US: '10',
+  });
+
+  const rcSubscribers = new Map();
+  let failVoiceTranscription = false;
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const url = new URL(input);
+    if (url.hostname === 'www.googleapis.com') {
+      return Response.json({ keys: [localJwk] }, { headers: { 'cache-control': 'public, max-age=3600' } });
+    }
+    if (url.hostname === 'api.revenuecat.com') {
+      const uid = decodeURIComponent(url.pathname.split('/').at(-1));
+      const sub = rcSubscribers.get(uid);
+      return sub ? Response.json({ subscriber: sub }) : new Response(null, { status: 404 });
+    }
+    const body = JSON.parse(init.body);
+    const hasAudio = body.contents[0].parts.some(p => p.inlineData?.mimeType?.startsWith('audio/'));
+    if (hasAudio) {
+      return Response.json({
+        candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ transcript: failVoiceTranscription ? '' : 'Voice question.', mood: 'calm' }) }] } }],
+      });
+    }
+    return Response.json({
+      candidates: [{
+        finishReason: 'STOP',
+        content: {
+          parts: [{
+            text: JSON.stringify({
+              reply: 'Blessed.', suggestedPrayer: null, avatarExpression: 'calm',
+              detectedEmotion: 'calm', usedCitationIds: [], needsPastoralCare: false, crisis: false,
+            }),
+          }],
+        },
+      }],
+    });
+  });
+
+  const future = days => new Date(Date.now() + days * 86_400_000).toISOString();
+  const past = days => new Date(Date.now() - days * 86_400_000).toISOString();
+  const makeSub = (countryCode, opts = {}) => ({
+    entitlements: {
+      companion_plus: {
+        product_identifier: 'companion_plus_monthly',
+        purchase_date: opts.purchaseDate ?? past(1),
+        expires_date: opts.expiresDate ?? future(29),
+        is_sandbox: false,
+        store: 'play_store',
+      },
+    },
+    subscriptions: {
+      companion_plus_monthly: {
+        purchase_date: opts.purchaseDate ?? past(1),
+        expires_date: opts.expiresDate ?? future(29),
+        is_sandbox: false,
+        store: 'play_store',
+        country_code: countryCode,
+        refunded_at: opts.refundedAt ?? null,
+      },
+    },
+  });
+  const webhook = body => req(env, 'POST', '/webhooks/revenuecat', { headers: { Authorization: env.REVENUECAT_WEBHOOK_SECRET }, body });
+
+  // 1. Pre-purchase /v1/billing/status reflects IN vs US Plus caps.
+  const preIn = await (await req(env, 'GET', '/v1/billing/status', { token: tokenFor('pre-in'), headers: { 'x-companion-storefront': 'IN' } })).json();
+  const preUs = await (await req(env, 'GET', '/v1/billing/status', { token: tokenFor('pre-us'), headers: { 'x-companion-storefront': 'US' } })).json();
+  assert.equal(preIn.limits.plus.monthlyText, 2);
+  assert.equal(preIn.limits.plus.monthlyMedia, 2);
+  assert.equal(preIn.limits.plus.activePrayers, 2);
+  assert.equal(preUs.limits.plus.monthlyText, 500);
+  assert.equal(preUs.limits.plus.activePrayers, 10);
+
+  // 2. Verified IN subscriber hits IN monthly text (2), media (2), and prayer (2) limits and cannot spoof US header!
+  const inUser = tokenFor('plus-in');
+  rcSubscribers.set('plus-in', makeSub('IN'));
+  await webhook({
+    event: {
+      id: 'ev-in-init', type: 'INITIAL_PURCHASE', event_timestamp_ms: 1000, app_user_id: 'plus-in',
+      environment: 'PRODUCTION', store: 'PLAY_STORE', country_code: 'IN', currency: 'INR',
+    },
+  });
+  assert.equal((await req(env, 'POST', '/v1/chat', { token: inUser, body: { message: 'IN 1' } })).status, 200);
+  assert.equal((await req(env, 'POST', '/v1/chat', { token: inUser, body: { message: 'IN 2' } })).status, 200);
+  // Attempting to spoof US header still enforces IN monthly cap 2!
+  const spoofedUs = await req(env, 'POST', '/v1/chat', {
+    token: inUser,
+    headers: { 'x-companion-storefront': 'US' },
+    body: { message: 'IN 3 spoof attempt' },
+  });
+  assert.equal(spoofedUs.status, 429);
+  const spoofJson = await spoofedUs.json();
+  assert.equal(spoofJson.limitKind, 'monthly');
+  assert.equal(spoofJson.plan, 'plus');
+  assert.equal(spoofJson.offerEligible, false);
+
+  const voiceForm = () => {
+    const f = new FormData();
+    f.append('audio', new File(['OggSsynthetic'], 'v.ogg', { type: 'audio/ogg' }));
+    return f;
+  };
+  assert.equal((await req(env, 'POST', '/v1/voice', { token: inUser, body: voiceForm() })).status, 200);
+  // 422 empty transcript refunds BOTH daily & monthly media count!
+  failVoiceTranscription = true;
+  assert.equal((await req(env, 'POST', '/v1/voice', { token: inUser, body: voiceForm() })).status, 422);
+  failVoiceTranscription = false;
+  assert.equal((await req(env, 'POST', '/v1/voice', { token: inUser, body: voiceForm() })).status, 200);
+  assert.equal((await req(env, 'POST', '/v1/voice', { token: inUser, body: voiceForm() })).status, 429);
+
+  assert.equal((await req(env, 'POST', '/v1/prayers', { token: inUser, body: { title: 'A', body: 'B' } })).status, 201);
+  assert.equal((await req(env, 'POST', '/v1/prayers', { token: inUser, body: { title: 'C', body: 'D' } })).status, 201);
+  assert.equal((await req(env, 'POST', '/v1/prayers', { token: inUser, body: { title: 'E', body: 'F' } })).status, 403);
+
+  // US subscriber gets US limits (500 monthly, 10 prayers).
+  const usUser = tokenFor('plus-us');
+  rcSubscribers.set('plus-us', makeSub('US'));
+  await req(env, 'POST', '/v1/billing/refresh', { token: usUser, body: { storefront: 'US' } });
+  for (let i = 0; i < 3; i++) {
+    assert.equal((await req(env, 'POST', '/v1/chat', { token: usUser, body: { message: `US ${i}` } })).status, 200);
+    assert.equal((await req(env, 'POST', '/v1/prayers', { token: usUser, body: { title: `U${i}`, body: 'Body' } })).status, 201);
+  }
+
+  // 3. SANDBOX webhook event is ignored cleanly when ALLOW_SANDBOX_PURCHASES=false.
+  const sboxUser = tokenFor('sandbox-webhook-uid');
+  rcSubscribers.set('sandbox-webhook-uid', makeSub('US'));
+  const sbRes = await (await webhook({
+    event: { id: 'ev-sandbox-1', type: 'INITIAL_PURCHASE', event_timestamp_ms: 1500, app_user_id: 'sandbox-webhook-uid', environment: 'SANDBOX' },
+  })).json();
+  assert.equal(sbRes.ignored, 'sandbox');
+  assert.equal((await (await req(env, 'GET', '/v1/billing/status', { token: sboxUser })).json()).isPro, false);
+
+  // 4. Explicit REFUND and EXPIRATION webhook events revoke Plus immediately; passive past expiry revokes even before webhook.
+  rcSubscribers.set('plus-in', makeSub('IN', { refundedAt: new Date().toISOString() }));
+  await webhook({
+    event: {
+      id: 'ev-in-refund', type: 'REFUND', event_timestamp_ms: 2000, app_user_id: 'plus-in',
+      environment: 'PRODUCTION', country_code: 'IN', price: -3.19, price_in_purchased_currency: -299,
+    },
+  });
+  const refundedStatus = await (await req(env, 'GET', '/v1/billing/status', { token: inUser })).json();
+  assert.equal(refundedStatus.plan, 'free');
+  assert.equal(refundedStatus.status, 'refunded');
+  assert.equal(refundedStatus.isPro, false);
+
+  rcSubscribers.set('plus-us', makeSub('US', { purchaseDate: past(31), expiresDate: past(1) }));
+  await webhook({
+    event: { id: 'ev-us-exp', type: 'EXPIRATION', event_timestamp_ms: 2500, app_user_id: 'plus-us', environment: 'PRODUCTION' },
+  });
+  const expiredStatus = await (await req(env, 'GET', '/v1/billing/status', { token: usUser })).json();
+  assert.equal(expiredStatus.plan, 'free');
+  assert.equal(expiredStatus.status, 'expired');
+  assert.equal(expiredStatus.isPro, false);
+
+  // 5. Free calendar-month reset clears monthly counters across month boundaries.
+  const freeCal = tokenFor('free-cal-reset');
+  assert.equal((await req(env, 'POST', '/v1/chat', { token: freeCal, body: { message: 'M1' } })).status, 200);
+  assert.equal((await req(env, 'POST', '/v1/chat', { token: freeCal, body: { message: 'M2' } })).status, 200);
+  assert.equal((await req(env, 'POST', '/v1/chat', { token: freeCal, body: { message: 'M3' } })).status, 429);
+  // Simulate time crossing out of the previous month (1999-12) into the current calendar month:
+  sqlite.exec(`
+    UPDATE users SET active_day_reset_at=datetime('now','-1 minute'), active_month_reset_at=datetime('now','-1 minute'), active_month_key='free:1999-12', active_day_date='1999-12-31' WHERE id='free-cal-reset';
+    UPDATE daily_usage SET usage_date='1999-12-31' WHERE user_id='free-cal-reset';
+    UPDATE monthly_usage SET period_key='free:1999-12' WHERE user_id='free-cal-reset';
+  `);
+  const rolledOver = await (await req(env, 'GET', '/v1/billing/status', { token: freeCal })).json();
+  assert.equal(rolledOver.usage.dailyTextRemaining, 2);
+  assert.equal(rolledOver.usage.monthlyTextRemaining, 2);
+  assert.equal((await req(env, 'POST', '/v1/chat', { token: freeCal, body: { message: 'New month turn' } })).status, 200);
 });

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { Env } from '../index';
-import type { BillingStatus, BillingStore, PlanTier } from './quota';
-import { parseDbTimestampMs } from './quota';
+import type { BillingStatus, BillingStore, PlanTier, StorefrontCode } from './quota';
+import { normalizePlusStorefront, parseDbTimestampMs } from './quota';
 import { pricePhaseFromEnv, recordTelemetry } from './telemetry';
 
 export class BillingProviderOutageError extends Error {
@@ -24,6 +24,14 @@ const rcSubscriptionSchema = z.object({
   original_purchase_date: z.string().nullable().optional(),
   is_sandbox: z.boolean().optional(),
   store: z.string().optional(),
+  country_code: z.string().nullable().optional(),
+  price: z
+    .object({
+      amount: z.number().optional(),
+      currency: z.string().optional(),
+    })
+    .nullable()
+    .optional(),
   unsubscribe_detected_at: z.string().nullable().optional(),
   billing_issues_detected_at: z.string().nullable().optional(),
   grace_period_expires_date: z.string().nullable().optional(),
@@ -51,6 +59,7 @@ export interface EntitlementProjection {
   plan: PlanTier;
   status: BillingStatus;
   store: BillingStore | null;
+  storefront: StorefrontCode | null;
   periodStart: string | null;
   periodEnd: string | null;
   willRenew: boolean;
@@ -77,6 +86,7 @@ export function projectEntitlement(
       plan: 'free',
       status: 'none',
       store: null,
+      storefront: null,
       periodStart: null,
       periodEnd: null,
       willRenew: false,
@@ -91,6 +101,7 @@ export function projectEntitlement(
       plan: 'free',
       status: 'none',
       store: null,
+      storefront: null,
       periodStart: null,
       periodEnd: null,
       willRenew: false,
@@ -104,6 +115,7 @@ export function projectEntitlement(
       plan: 'free',
       status: 'none',
       store: null,
+      storefront: null,
       periodStart: null,
       periodEnd: null,
       willRenew: false,
@@ -112,6 +124,7 @@ export function projectEntitlement(
     };
   }
 
+  const storefront = normalizePlusStorefront(sub?.country_code ?? sub?.price?.currency);
   const periodStart = sub?.purchase_date ?? ent.purchase_date ?? null;
   const expiresDate = sub?.expires_date ?? ent.expires_date ?? null;
   const expiresMs = parseDbTimestampMs(expiresDate);
@@ -125,6 +138,7 @@ export function projectEntitlement(
       plan: 'free',
       status: 'refunded',
       store,
+      storefront,
       periodStart,
       periodEnd: expiresDate,
       willRenew: false,
@@ -138,6 +152,7 @@ export function projectEntitlement(
       plan: 'plus',
       status: 'grace',
       store,
+      storefront,
       periodStart,
       periodEnd: expiresDate ?? graceDate,
       willRenew: !sub?.unsubscribe_detected_at,
@@ -151,6 +166,7 @@ export function projectEntitlement(
       plan: 'free',
       status: 'billing_retry',
       store,
+      storefront,
       periodStart,
       periodEnd: expiresDate,
       willRenew: false,
@@ -165,6 +181,7 @@ export function projectEntitlement(
       plan: 'plus',
       status: canceled ? 'canceled' : 'active',
       store,
+      storefront,
       periodStart,
       periodEnd: expiresDate,
       willRenew: !canceled,
@@ -177,6 +194,7 @@ export function projectEntitlement(
     plan: 'free',
     status: expiresDate ? 'expired' : 'none',
     store,
+    storefront,
     periodStart,
     periodEnd: expiresDate,
     willRenew: false,
@@ -232,10 +250,13 @@ export async function persistBillingProjection(
   uid: string,
   projection: EntitlementProjection,
   eventTimestampMs?: number,
+  options?: { verifiedStorefront?: StorefrontCode | null; fallbackStorefront?: StorefrontCode | null },
 ): Promise<{ deleted: boolean }> {
   if (await isAccountDeleted(db, uid)) {
     return { deleted: true };
   }
+  const verifiedStorefront = projection.storefront ?? options?.verifiedStorefront ?? null;
+  const fallbackStorefront = options?.fallbackStorefront ?? null;
   await db.batch([
     db.prepare('INSERT INTO users(id) VALUES (?) ON CONFLICT(id) DO NOTHING').bind(uid),
     db
@@ -244,6 +265,7 @@ export async function persistBillingProjection(
          SET billing_plan = ?2,
              billing_status = ?3,
              billing_store = COALESCE(?4, billing_store),
+             billing_storefront = COALESCE(?10, billing_storefront, ?11),
              billing_period_start = ?5,
              billing_period_end = ?6,
              will_renew = ?7,
@@ -270,6 +292,8 @@ export async function persistBillingProjection(
         projection.willRenew ? 1 : 0,
         eventTimestampMs ?? null,
         projection.proExpiresAt,
+        verifiedStorefront,
+        fallbackStorefront,
       ),
   ]);
   return { deleted: false };
@@ -279,6 +303,7 @@ export async function reconcileUidWithRevenueCat(
   env: Env,
   uid: string,
   eventTimestampMs?: number,
+  storefrontOptions?: { verifiedStorefront?: StorefrontCode | null; fallbackStorefront?: StorefrontCode | null },
 ): Promise<{ projection: EntitlementProjection; deleted: boolean }> {
   if (await isAccountDeleted(env.DB, uid)) {
     return {
@@ -286,6 +311,7 @@ export async function reconcileUidWithRevenueCat(
         plan: 'free',
         status: 'none',
         store: null,
+        storefront: null,
         periodStart: null,
         periodEnd: null,
         willRenew: false,
@@ -299,7 +325,7 @@ export async function reconcileUidWithRevenueCat(
   const projection = projectEntitlement(subscriber, {
     allowSandbox: env.ALLOW_SANDBOX_PURCHASES === 'true',
   });
-  const persisted = await persistBillingProjection(env.DB, uid, projection, eventTimestampMs);
+  const persisted = await persistBillingProjection(env.DB, uid, projection, eventTimestampMs, storefrontOptions);
   return { projection, deleted: persisted.deleted };
 }
 
@@ -401,6 +427,9 @@ export async function processRevenueCatWebhook(
       ? nonAnonymousUids([...(event.transferred_from ?? []), ...(event.transferred_to ?? [])])
       : nonAnonymousUids([event.app_user_id, event.original_app_user_id, ...(event.aliases ?? [])]);
 
+  const webhookStorefront =
+    normalizePlusStorefront(event.country_code) ?? normalizePlusStorefront(event.currency);
+
   let reconciledCount = 0;
   let ignoredStale = 0;
   let ignoredDeleted = 0;
@@ -422,7 +451,9 @@ export async function processRevenueCatWebhook(
       ignoredStale++;
       continue;
     }
-    await reconcileUidWithRevenueCat(env, uid, event.event_timestamp_ms);
+    await reconcileUidWithRevenueCat(env, uid, event.event_timestamp_ms, {
+      verifiedStorefront: webhookStorefront,
+    });
     reconciledCount++;
   }
 
