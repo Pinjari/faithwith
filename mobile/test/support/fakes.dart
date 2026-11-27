@@ -282,12 +282,18 @@ class FakeWorkerApi extends WorkerApi {
     if (saveFailureAfterCommit != null) throw saveFailureAfterCommit!;
   }
 
+  Object? billingStatusFailure;
+  Object? refreshBillingFailure;
+
   @override
   Future<void> updatePrayer(String id, bool answered) async {
+    if (prayerUpdateFailure != null) throw prayerUpdateFailure!;
     for (final row in prayersStore) {
       if (row['id'] == id) row['status'] = answered ? 'answered' : 'active';
     }
   }
+
+  Object? prayerUpdateFailure;
 
   @override
   Future<void> deletePrayer(String id) async =>
@@ -322,17 +328,20 @@ class FakeWorkerApi extends WorkerApi {
   bool deleteAccountCalled = false;
 
   @override
-  Future<BillingStatus> billingStatus() async {
+  Future<BillingStatus> billingStatus({String? storefront}) async {
     billingStatusCalls++;
+    if (billingStatusFailure != null) throw billingStatusFailure!;
     return billingStatusResponse;
   }
 
   @override
   Future<BillingStatus> refreshBilling({
     String? storefront,
+    String? currencyCode,
     String? platform,
   }) async {
     billingRefreshCalls++;
+    if (refreshBillingFailure != null) throw refreshBillingFailure!;
     if (refreshBillingHandler != null) {
       billingStatusResponse = refreshBillingHandler!();
     }

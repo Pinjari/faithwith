@@ -226,6 +226,34 @@ void main() {
       await tester.tap(find.byKey(const Key('chat-back-home')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('companion-plus-paywall')), findsNothing);
+
+      // 3. Offline session (`workerApiProvider == null`) never interrupts or shows paywall.
+      final offlineStore = FakeStoreBillingClient();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            workerApiProvider.overrideWith((ref) => null),
+            storeBillingClientProvider.overrideWith((ref) => offlineStore),
+            onboardingStoreProvider.overrideWith(
+              (ref) => InMemoryOnboardingStore(completed: true),
+            ),
+            onboardingPreferencesStoreProvider.overrideWith(
+              (ref) => InMemoryOnboardingPreferencesStore(),
+            ),
+            firstUseNoticeStoreProvider.overrideWith(
+              (ref) => InMemoryFirstUseNoticeStore(seen: true),
+            ),
+          ],
+          child: const CompanionApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'Offline prompt');
+      await tester.tap(find.byKey(const Key('composer-action')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('chat-back-home')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('companion-plus-paywall')), findsNothing);
     },
   );
 
@@ -570,6 +598,132 @@ void main() {
       expect(find.byKey(const Key('profile-help')), findsOneWidget);
       expect(find.byKey(const Key('profile-manage-subscription')), findsOneWidget);
       expect(find.byKey(const Key('profile-delete-account')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Open Companion -> first Chat -> Home opens paywall; reduced phase without lower store price hides badge',
+    (tester) async {
+      final launchStore = InMemoryLaunchPriceStore({'USD': 15.0});
+      final api = FakeWorkerApi()
+        ..billingStatusResponse = _status(
+          sellingEnabled: true,
+          pricePhase: 'reduced',
+          launchPrices: {'INR': 499, 'USD': 15},
+          firstChatOfferEligible: true,
+        );
+      final store = FakeStoreBillingClient()
+        ..product = const StoreOfferingProduct(
+          productId: 'companion_plus_monthly',
+          price: 15.0,
+          priceString: r'$15.00',
+          currencyCode: 'USD',
+        );
+
+      await pumpApp(
+        tester,
+        api: api,
+        store: store,
+        launchPrices: launchStore,
+        waitUntilSettled: false,
+      );
+
+      // Step through onboarding scenes to SceneReady ("Open Companion").
+      for (var i = 0; i < 3; i++) {
+        await tester.tap(find.byKey(const Key('onboarding-primary-cta')).last);
+        await tester.pump(const Duration(milliseconds: 700));
+      }
+      await tester.tap(find.byKey(const Key('onboarding-open-companion')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('home-greeting')), findsOneWidget);
+      expect(find.byKey(const Key('companion-plus-paywall')), findsNothing);
+
+      // First non-crisis Chat reply -> return to Home -> paywall opens.
+      await tester.enterText(find.byType(TextField).first, 'Peace please');
+      await tester.tap(find.byKey(const Key('composer-action')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('chat-back-home')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('companion-plus-paywall')), findsOneWidget);
+      // PRICE_PHASE=reduced MUST NOT show the badge until store price < launch price ($15.00).
+      expect(find.byKey(const Key('paywall-lower-price-badge')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'sign-out unbinds RevenueCat and Prayer reopen cap hides Upgrade for Plus',
+    (tester) async {
+      final api = FakeWorkerApi()
+        ..billingStatusResponse = _status(
+          sellingEnabled: true,
+          plan: 'plus',
+          isPro: true,
+          status: 'active',
+          store: 'play_store',
+        )
+        ..prayersStore.add({
+          'id': 'ans-1',
+          'title': 'Answered prayer',
+          'body': 'Thank you.',
+          'status': 'answered',
+        })
+        ..prayerUpdateFailure = const PrayerLimitException(
+          plan: 'plus',
+          activeLimit: 100,
+          offerEligible: false,
+        );
+      final store = FakeStoreBillingClient();
+      var signedOut = false;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            currentUidProvider.overrideWith((ref) => 'uid-plus'),
+            workerApiProvider.overrideWith((ref) => api),
+            storeBillingClientProvider.overrideWith((ref) => store),
+            launchPriceStoreProvider.overrideWith(
+              (ref) => InMemoryLaunchPriceStore(),
+            ),
+            deviceTimezoneProvider.overrideWith((ref) => () async => 'UTC'),
+            onboardingStoreProvider.overrideWith(
+              (ref) => InMemoryOnboardingStore(completed: true),
+            ),
+            onboardingPreferencesStoreProvider.overrideWith(
+              (ref) => InMemoryOnboardingPreferencesStore(),
+            ),
+            firstUseNoticeStoreProvider.overrideWith(
+              (ref) => InMemoryFirstUseNoticeStore(seen: true),
+            ),
+          ],
+          child: CompanionApp(
+            onSignOut: () async {
+              signedOut = true;
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Reopening answered prayer at Plus active cap shows limit message WITHOUT Upgrade CTA.
+      await openMenuItem(tester, 'Prayer Journal');
+      await tester.tap(find.text('Answered'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Prayer actions').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Move to active'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Plus journal is full'), findsOneWidget);
+      expect(find.text('Upgrade'), findsNothing);
+
+      // Sign out from Profile -> unbinds RevenueCat UID cleanly.
+      await openMenuItem(tester, 'Profile');
+      await tester.ensureVisible(find.byKey(const Key('profile-sign-out')));
+      await tester.tap(find.byKey(const Key('profile-sign-out')));
+      await tester.pumpAndSettle();
+      expect(signedOut, isTrue);
+      expect(store.unbindCalls, 1);
+      expect(store.currentUid, isNull);
     },
   );
 }

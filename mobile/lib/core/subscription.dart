@@ -445,6 +445,13 @@ class SubscriptionController extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  String? get _detectedStorefront {
+    final code = _product?.currencyCode.toUpperCase();
+    if (code == 'INR') return 'IN';
+    if (code == 'USD') return 'US';
+    return null;
+  }
+
   Future<void> initialize() async {
     final worker = api;
     final currentUid = uid;
@@ -453,6 +460,11 @@ class SubscriptionController extends ChangeNotifier {
       await storeClient.bindUser(currentUid);
     } catch (_) {}
     await Future.wait([refreshStatus(), refreshProduct()]);
+    if (_detectedStorefront != null &&
+        _status != null &&
+        _status!.storefront != _detectedStorefront) {
+      unawaited(refreshStatus());
+    }
     unawaited(_syncTimezoneIfNeeded());
   }
 
@@ -477,7 +489,7 @@ class SubscriptionController extends ChangeNotifier {
     _loadingStatus = true;
     _notify();
     try {
-      _status = await worker.billingStatus();
+      _status = await worker.billingStatus(storefront: _detectedStorefront);
       await _recordLaunchPriceIfPhaseLaunch();
     } catch (_) {
       // Keep prior status if offline or transient error.
@@ -517,7 +529,8 @@ class SubscriptionController extends ChangeNotifier {
   Future<void> refreshOnPaywallOpen() async {
     _message = null;
     if (_uiState == PurchaseUiState.error) _uiState = PurchaseUiState.idle;
-    await Future.wait([refreshProduct(), refreshStatus()]);
+    await refreshProduct();
+    await refreshStatus();
   }
 
   Future<void> refreshAfterCheckoutResume() async {
@@ -694,6 +707,20 @@ class SubscriptionController extends ChangeNotifier {
     return ok;
   }
 
+  Future<void> prepareForSignOut() async {
+    _status = null;
+    _product = null;
+    _managementUrl = null;
+    _armedFirstChatOffer = false;
+    _shownFirstChatOffer = false;
+    _uiState = PurchaseUiState.idle;
+    _message = null;
+    try {
+      await storeClient.unbindUser();
+    } catch (_) {}
+    _notify();
+  }
+
   Future<bool> verifyWithServer() async {
     final worker = api;
     if (worker == null) return false;
@@ -701,7 +728,10 @@ class SubscriptionController extends ChangeNotifier {
     _message = 'Confirming your subscription…';
     _notify();
     try {
-      final refreshed = await worker.refreshBilling();
+      final refreshed = await worker.refreshBilling(
+        storefront: _detectedStorefront ?? _status?.storefront,
+        currencyCode: _product?.currencyCode,
+      );
       _status = refreshed;
       if (refreshed.isPro) {
         _uiState = PurchaseUiState.idle;

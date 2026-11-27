@@ -171,6 +171,7 @@ class BillingStatus {
     required this.isPro,
     required this.status,
     this.store,
+    this.storefront,
     this.proExpiresAt,
     this.periodStart,
     this.periodEnd,
@@ -195,6 +196,7 @@ class BillingStatus {
   final bool isPro;
   final String status;
   final String? store;
+  final String? storefront;
   final DateTime? proExpiresAt;
   final DateTime? periodStart;
   final DateTime? periodEnd;
@@ -232,6 +234,7 @@ class BillingStatus {
       isPro: json['isPro'] == true,
       status: json['status'] as String? ?? 'none',
       store: json['store'] as String?,
+      storefront: json['storefront'] as String?,
       proExpiresAt: parseServerTimestamp(json['proExpiresAt']),
       periodStart: parseServerTimestamp(json['periodStart']),
       periodEnd: parseServerTimestamp(json['periodEnd']),
@@ -743,18 +746,26 @@ class WorkerApi {
     }
   }
 
-  Future<BillingStatus> billingStatus() async => BillingStatus.fromJson(
-    (await _dio.get<Json>('/v1/billing/status')).data!,
-  );
+  Future<BillingStatus> billingStatus({String? storefront}) async =>
+      BillingStatus.fromJson(
+        (await _dio.get<Json>(
+          '/v1/billing/status',
+          queryParameters: storefront == null
+              ? null
+              : {'storefront': storefront},
+        )).data!,
+      );
 
   Future<BillingStatus> refreshBilling({
     String? storefront,
+    String? currencyCode,
     String? platform,
   }) async => BillingStatus.fromJson(
     (await _dio.post<Json>(
       '/v1/billing/refresh',
       data: {
         if (storefront != null) 'storefront': storefront,
+        if (currencyCode != null) 'currencyCode': currencyCode,
         if (platform != null) 'platform': platform,
       },
       options: Options(contentType: Headers.jsonContentType),

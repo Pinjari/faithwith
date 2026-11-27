@@ -32,6 +32,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     if (signOut == null || _signingOut) return;
     setState(() => _signingOut = true);
     try {
+      await ref.read(subscriptionControllerProvider).prepareForSignOut();
       await signOut();
     } catch (_) {
       if (mounted) {
