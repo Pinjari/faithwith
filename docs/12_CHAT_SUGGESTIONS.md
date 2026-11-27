@@ -42,10 +42,11 @@ reviewed answer only when **all** hold:
 
 1. The id is in the Worker's reviewed catalog for that `catalogVersion` and
    language, and `message` equals the reviewed wording exactly (after trim).
-2. Crisis/safety classification runs first and found nothing, the
-   conversation has no active `safety_until`, and quota/ownership checks
-   passed (same order as today).
-3. Otherwise generate as usual. The response shape never changes.
+2. Immediate crisis checks clear, conversation ownership is verified, and the
+   conversation has no active `safety_until`. A reviewed starter (`s.*`) can
+   return its saved reply at the text quota cap without using either allowance.
+   Other requests, including reviewed follow-ups, use ordinary quota checks.
+3. Requests without an eligible match use the normal Chat path.
 
 ## Response
 

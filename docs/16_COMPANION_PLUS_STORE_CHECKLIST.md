@@ -42,8 +42,8 @@ Target customer-facing prices (**India & US only; auto-renewing monthly; no tria
 1. Create Entitlement `companion_plus` and attach the Apple product ID and Google Play `<productId>:<basePlanId>` to it.
 2. Create `default` Offering with `$rc_monthly` package pointing to that product/base plan.
 3. Configure RevenueCat Webhook pointing to `POST https://<worker-host>/webhooks/revenuecat` with `Authorization: Bearer <REVENUECAT_WEBHOOK_SECRET>`.
-4. Set Worker runtime vars/secrets (`PAYWALL_SELLING_ENABLED="false"` initially, `PRICE_PHASE="launch"`, `LAUNCH_PRICE_INR="499"`, `LAUNCH_PRICE_USD="15.00"`, `ALLOW_SANDBOX_PURCHASES="false"`).
-5. Run remote D1 migration `0007_companion_plus.sql` (explicit user authorization required!) so existing users are backfilled (`paywall_offer_seen_at` set) before deploying Worker.
+4. Set Worker runtime vars/secrets (`PAYWALL_SELLING_ENABLED="false"` initially, `PRICE_PHASE="launch"`, `LAUNCH_PRICE_INR="499"`, `LAUNCH_PRICE_USD="15.00"`, `ALLOW_SANDBOX_PURCHASES="false"`, and optional per-storefront Plus caps `PLUS_*_IN` / `PLUS_*_US`, defaulting to `25`/`500`/`5`/`100`/`100`).
+5. Run remote D1 migrations `0007_companion_plus.sql` and `0008_plus_storefront_limits.sql` (explicit user authorization required!) so existing users are backfilled (`paywall_offer_seen_at` set) and `billing_storefront` exists before deploying Worker.
 
 ---
 

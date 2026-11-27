@@ -1,5 +1,22 @@
 # Project handoff
 
+## 2026-11-27 — Per-storefront Plus limits, concurrency/crisis proofs, and regression gaps closed (`companion-plus`)
+
+- **Per-storefront Plus limits & migration [0008_plus_storefront_limits.sql](backend/migrations/0008_plus_storefront_limits.sql):** Added `users.billing_storefront` (`'IN' | 'US'`) and server-configured storefront overrides (`PLUS_DAILY_TEXT_LIMIT_IN` / `_US`, `PLUS_MONTHLY_TEXT_LIMIT_IN` / `_US`, `PLUS_DAILY_MEDIA_LIMIT_IN` / `_US`, `PLUS_MONTHLY_MEDIA_LIMIT_IN` / `_US`, `PLUS_ACTIVE_PRAYER_LIMIT_IN` / `_US`, defaulting to `25`/`500`/`5`/`100`/`100`) in [wrangler.jsonc](backend/wrangler.jsonc), [quota.ts](backend/src/services/quota.ts), [billing.ts](backend/src/services/billing.ts), and [index.ts](backend/src/index.ts). Verified RevenueCat/webhook `country_code`/`currency` sets `billing_storefront` authoritatively (blocking client header spoofing), while pre-purchase `/v1/billing/status` uses storefront hints (`INR`→`IN`, `USD`→`US`, `cf-ipcountry`) so Flutter ([worker_api.dart](mobile/lib/core/worker_api.dart), [subscription.dart](mobile/lib/core/subscription.dart)) displays India vs US caps without an app release. Updated [05_API_SPEC.md](docs/05_API_SPEC.md) and [16_COMPANION_PLUS_STORE_CHECKLIST.md](docs/16_COMPANION_PLUS_STORE_CHECKLIST.md).
+- **Concurrency, crisis, and Flutter regression additions:**
+  - Added dedicated Worker regressions in [billing.test.mjs](backend/test/billing.test.mjs): 6-way parallel burst at the last daily turn and 6-way parallel burst at the last monthly turn (`1` succeeds, `5` receive `429`, zero DB overshoot); explicit non-consumption & `offerEligible: false` proof across crisis text, crisis voice, and model-flagged crisis (JSON, SSE, and voice); per-storefront `IN` vs `US` Plus cap enforcement with anti-spoofing; Free calendar-month rollover; `SANDBOX` webhook rejection; `REFUND`/`EXPIRATION` webhooks; Plus media & prayer cap enforcement; and `422` daily+monthly refund.
+  - Added sign-out cleanup (`SubscriptionController.prepareForSignOut()` + [profile_screen.dart](mobile/lib/features/profile_screen.dart)) and new Flutter tests in [companion_plus_test.dart](mobile/test/companion_plus_test.dart) covering offline Home/Chat non-interruption, `Open Companion` onboarding completion -> first Chat -> Home placement, `PRICE_PHASE=reduced` hiding `"New lower monthly price"` when store price equals launch price, Prayer Journal answered->active cap for Plus hiding `Upgrade`, and Profile sign-out unbinding RevenueCat UID.
+- **Secrets check:** Verified `.dev.vars` (`backend/.dev.vars`) and `.env*` (`.env.firebase-beta.json`) are excluded by [.gitignore](.gitignore) and absent from `git ls-files`; `git log -p | grep -iE "key|secret|token"` matches code identifiers/test mocks/docs only with zero committed credentials.
+- **Verified Local Checks (Mocked / SQLite only; zero device or remote store runs):**
+  - `cd "Companion Christian Code/backend" && npm run typecheck && npm test`: `wrangler types` + `tsc --noEmit` clean; **`43/43` passed**, `0` failed, `0` skipped.
+  - `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter analyze --no-pub && ./.tooling/flutter/bin/flutter test --no-pub --reporter compact`: `No issues found!`, **`413/413` passed**, `0` failed, `0` skipped.
+
+## 2026-11-27 — Verified reviewed starters after Companion Plus quota changes
+
+- Rechecked the current `companion-plus` checkout. The four FAQ pilot additions are still absent. Continued with the existing reviewed cache and expanded `backend/test/routes.test.mjs` to test every item in a returned batch with both daily and monthly text allowance set to zero.
+- All four saved replies and expected citation payloads came back with zero Gemini calls. Backend tests passed 40/40. Corrected the quota behavior in `docs/12_CHAT_SUGGESTIONS.md` to describe the quota-free reviewed starter path and ordinary quota handling for follow-ups.
+- Changes are local and uncommitted. Nothing deployed, no Wrangler session started and no Pixel test was rerun.
+
 ## 2026-11-27 — Companion Plus implementation complete locally (`companion-plus` branch)
 
 - **Git snapshot (`Companion Christian Code`):** Initialized local git repo (`fd43352` `baseline` on `main`, `.gitignore` excludes secrets/build outputs) and implemented Companion Plus across committed increments on branch `companion-plus` (`5813126`, `76f1312`, `f9a5385`, `acd830a`, plus handoff/continuity sync). **No push, no PR, no `wrangler dev`, no remote D1 migration, no deploy.**
