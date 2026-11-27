@@ -110,13 +110,11 @@ class UsageSnapshot {
   final DateTime? dailyResetAt;
   final DateTime? monthlyResetAt;
 
-  int get effectiveTextRemaining =>
-      dailyTextRemaining < monthlyTextRemaining
+  int get effectiveTextRemaining => dailyTextRemaining < monthlyTextRemaining
       ? dailyTextRemaining
       : monthlyTextRemaining;
 
-  int get effectiveMediaRemaining =>
-      dailyMediaRemaining < monthlyMediaRemaining
+  int get effectiveMediaRemaining => dailyMediaRemaining < monthlyMediaRemaining
       ? dailyMediaRemaining
       : monthlyMediaRemaining;
 
@@ -242,7 +240,9 @@ class BillingStatus {
       timezone: json['timezone'] as String?,
       activeTimezone: json['activeTimezone'] as String? ?? 'UTC',
       safetySuppressed: json['safetySuppressed'] == true,
-      safetySuppressedUntil: parseServerTimestamp(json['safetySuppressedUntil']),
+      safetySuppressedUntil: parseServerTimestamp(
+        json['safetySuppressedUntil'],
+      ),
       paywallSeen: json['paywallSeen'] == true,
       offerEligible: json['offerEligible'] == true,
       firstChatOfferEligible: json['firstChatOfferEligible'] == true,
@@ -447,11 +447,13 @@ class WorkerApi {
     String? conversationId,
     String? mood,
     String? language,
+    String? clientTurnId,
   }) async {
     try {
       return (await _dio.post<Json>(
         '/v1/chat',
         data: _chatRequest(message, conversationId, mood, language),
+        options: Options(headers: _chatTurnHeaders(clientTurnId)),
       )).data!;
     } on DioException catch (error) {
       throw _rethrowTypedLimit(error, isMedia: false);
@@ -469,6 +471,7 @@ class WorkerApi {
     String? conversationId,
     String? mood,
     String? language,
+    String? clientTurnId,
   }) async {
     try {
       return (await _dio.post<Json>(
@@ -477,6 +480,7 @@ class WorkerApi {
           ..._chatRequest(message, conversationId, mood, language),
           'suggestion': {'id': suggestionId, 'catalogVersion': catalogVersion},
         },
+        options: Options(headers: _chatTurnHeaders(clientTurnId)),
       )).data!;
     } on DioException catch (error) {
       throw _rethrowTypedLimit(error, isMedia: false);
@@ -488,6 +492,7 @@ class WorkerApi {
     String? conversationId,
     String? mood,
     String? language,
+    String? clientTurnId,
     required CancelToken cancelToken,
     required void Function(ChatStage) onStage,
   }) async {
@@ -497,7 +502,10 @@ class WorkerApi {
         data: _chatRequest(message, conversationId, mood, language),
         options: Options(
           responseType: ResponseType.stream,
-          headers: {'Accept': 'text/event-stream'},
+          headers: {
+            'Accept': 'text/event-stream',
+            ..._chatTurnHeaders(clientTurnId),
+          },
         ),
         cancelToken: cancelToken,
       );
@@ -526,6 +534,10 @@ class WorkerApi {
       throw _rethrowTypedLimit(error, isMedia: false);
     }
   }
+
+  static Map<String, String> _chatTurnHeaders(String? clientTurnId) => {
+    if (clientTurnId != null) 'X-Client-Turn-Id': clientTurnId,
+  };
 
   static Json _chatRequest(
     String message,
@@ -793,6 +805,13 @@ class WorkerApi {
 
   Future<void> deletePrayer(String id) =>
       _dio.delete<void>('/v1/prayers/${Uri.encodeComponent(id)}');
+
+  Future<Json?> liveCallReviewedStarter(String message) async =>
+      (await _dio.post<Json>(
+        '/v1/live-call/reviewed-starter',
+        data: {'message': message},
+        options: Options(contentType: Headers.jsonContentType),
+      )).data;
 
   /// Creates a one-use server-owned Live Call session.
   ///

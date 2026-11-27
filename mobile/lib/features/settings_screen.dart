@@ -11,10 +11,15 @@ import '../core/live_call/live_call_haptics.dart';
 import '../core/live_call/live_call_voice.dart';
 import '../core/live_call/live_call_voice_preview.dart';
 import '../core/live_call/voice_continuity.dart';
+import '../core/motion.dart';
+import '../core/reply_language.dart';
 import '../core/theme.dart';
 import '../core/worker_api.dart';
 import 'companion_screen.dart' show chatHistoryClearedProvider;
 import 'noah_notes_screen.dart';
+
+export '../core/reply_language.dart'
+    show profileDataProvider, replyLanguageProvider;
 
 const _traditions = {
   'general': 'General Christian',
@@ -22,27 +27,7 @@ const _traditions = {
   'protestant': 'Protestant',
   'orthodox': 'Orthodox',
 };
-const _languages = {
-  'en': 'English',
-  'es': 'Español',
-  'pt': 'Português',
-  'fr': 'Français',
-  'tl': 'Tagalog',
-  'hi': 'हिन्दी',
-};
-
-final _selectedLanguage = StateProvider<String?>((ref) => null);
-final profileDataProvider = FutureProvider<Json?>((ref) async {
-  final api = ref.watch(workerApiProvider);
-  return api == null ? null : api.profile();
-}, dependencies: [workerApiProvider]);
-
-final replyLanguageProvider = Provider<String>((ref) {
-  return ref.watch(_selectedLanguage) ??
-      (ref.watch(profileDataProvider).valueOrNull?['preferredLanguage']
-          as String?) ??
-      'en';
-}, dependencies: [profileDataProvider, _selectedLanguage]);
+const _languages = supportedReplyLanguages;
 
 /// Settings destination: Preferences (Live Call voice & preview, haptics,
 /// voice continuity, companion reply style) and Privacy (Chat history, Noah's
@@ -74,7 +59,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             _translation ?? current?['preferredTranslation'] ?? 'BSB',
       });
       if (!mounted) return;
-      ref.read(_selectedLanguage.notifier).state = lang;
+      ref.read(selectedReplyLanguageProvider.notifier).state = lang;
       ref.invalidate(profileDataProvider);
       ScaffoldMessenger.of(
         context,
@@ -369,9 +354,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
           if (api != null) ...[
             const SizedBox(height: CompanionTheme.space4),
-            FilledButton(
-              onPressed: _saving ? null : () => _save(api, current),
-              child: const Text('Save preferences'),
+            PressScale(
+              enabled: !_saving,
+              child: FilledButton(
+                onPressed: _saving ? null : () => _save(api, current),
+                child: const Text('Save preferences'),
+              ),
             ),
           ],
           const SizedBox(height: CompanionTheme.space6),
@@ -745,21 +733,32 @@ class _PreviewButton extends StatelessWidget {
         button: true,
         enabled: available,
         excludeSemantics: true,
-        child: TextButton.icon(
-          key: Key('voice-preview-${voice.id}'),
-          onPressed: available ? onPressed : null,
-          style: TextButton.styleFrom(
-            minimumSize: const Size(88, 48),
-            foregroundColor: playing ? colors.primary : colors.onSurfaceVariant,
+        child: PressScale(
+          enabled: available,
+          child: TextButton.icon(
+            key: Key('voice-preview-${voice.id}'),
+            onPressed: available ? onPressed : null,
+            style: TextButton.styleFrom(
+              minimumSize: const Size(88, 48),
+              foregroundColor: playing ? colors.primary : colors.onSurfaceVariant,
+            ),
+            icon: AnimatedSwitcher(
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : const Duration(milliseconds: 160),
+              transitionBuilder: (child, anim) =>
+                  ScaleTransition(scale: anim, child: child),
+              child: Icon(
+                !available
+                    ? Icons.volume_off_outlined
+                    : playing
+                    ? Icons.stop_circle_outlined
+                    : Icons.play_circle_outline,
+                key: ValueKey((available, playing)),
+              ),
+            ),
+            label: Text(!available ? 'Unavailable' : (playing ? 'Stop' : 'Play')),
           ),
-          icon: Icon(
-            !available
-                ? Icons.volume_off_outlined
-                : playing
-                ? Icons.stop_circle_outlined
-                : Icons.play_circle_outline,
-          ),
-          label: Text(!available ? 'Unavailable' : (playing ? 'Stop' : 'Play')),
         ),
       ),
     );

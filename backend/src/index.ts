@@ -11,7 +11,8 @@ import {
 import { localScripturePassages, retrievePassages } from './services/rag';
 import { dailyDevotional } from './services/devotional';
 import { passageCandidates, resolvePassage } from './services/bsb';
-import { reviewedSuggestion, starterSuggestions } from './services/chatSuggestions';
+import { reviewedLiveCallStarter, reviewedStarterById, reviewedStarterIdForText, reviewedStarterVariants, reviewedSuggestion, starterSuggestions } from './services/chatSuggestions';
+import { completeReviewedSend, reviewedFeedback, reviewedRequestHash, writeReviewedVariant } from './services/reviewedChat';
 import { createLiveCallSession, liveCallVoice } from './services/liveCall';
 import {
   buildUsageSnapshot, isSafetySuppressed, isVerifiedPlus, normalizeIanaTimeZone,
@@ -185,10 +186,10 @@ app.get('/account-deletion', c => {
   return c.html(`<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Christian Companion — Account Deletion</title></head>
+<title>Faith With — Account Deletion</title></head>
 <body style="font-family:system-ui,-apple-system,sans-serif;max-width:640px;margin:40px auto;padding:0 20px;line-height:1.5">
-<h1>Delete Your Christian Companion Account</h1>
-<p>You can delete your account directly inside the Christian Companion app:</p>
+<h1>Delete Your Faith With Account</h1>
+<p>You can delete your account directly inside the Faith With app:</p>
 <ol>
   <li>Open the app and sign in to your account.</li>
   <li>Open the top-right <strong>Menu → Profile</strong>.</li>
@@ -754,6 +755,13 @@ app.put(voiceMemory + '/latest', async c => {
   return c.body(null, 204);
 });
 
+app.post('/v1/live-call/reviewed-starter', async c => {
+  requireLiveCallPilot(c);
+  const { message } = await body(c, z.object({ message: text(400) }).strict());
+  const starter = reviewedLiveCallStarter(message);
+  return starter ? c.json(starter) : c.body(null, 204);
+});
+
 app.post('/v1/live-call/session', async c => {
   const { GEMINI_API_KEY, LIVE_CALL_MANUAL_ACTIVITY, DB } = c.env;
   const LIVE_CALL_MODEL = requireLiveCallPilot(c);
@@ -766,11 +774,15 @@ app.post('/v1/live-call/session', async c => {
     throw new HTTPException(400, { message: 'Unsupported Live Call voice' });
   const options = (await c.req.text()).trim() ? (await body(c, continuityRequest)).continuity : undefined;
   const uid = c.get('uid');
-  const previous = options?.resumeId ? await DB.prepare(`UPDATE voice_continuity SET resume_id=NULL
-    WHERE user_id=? AND resume_id=? AND updated_at>? RETURNING exchange_json`)
-    .bind(uid, options.resumeId, Date.now() - voiceMemoryTtl).first<{ exchange_json: string }>() : null;
+  const [previous, userPref] = await Promise.all([
+    options?.resumeId ? DB.prepare(`UPDATE voice_continuity SET resume_id=NULL
+      WHERE user_id=? AND resume_id=? AND updated_at>? RETURNING exchange_json`)
+      .bind(uid, options.resumeId, Date.now() - voiceMemoryTtl).first<{ exchange_json: string }>() : null,
+    DB ? DB.prepare('SELECT preferred_language FROM users WHERE id=?').bind(uid).first<{ preferred_language: string }>() : null,
+  ]);
   const session = await createLiveCallSession(
-    GEMINI_API_KEY, LIVE_CALL_MODEL, c.req.raw.signal, manualActivity, voice.data, previous?.exchange_json,
+    GEMINI_API_KEY, LIVE_CALL_MODEL, c.req.raw.signal, manualActivity, voice.data,
+    previous?.exchange_json, userPref?.preferred_language,
   );
   const captureId = options?.capture ? await DB.prepare(
     'UPDATE voice_continuity SET capture_id=? WHERE user_id=? RETURNING capture_id',
@@ -894,7 +906,31 @@ app.post('/v1/vision', async c => {
   }));
 });
 
-async function respond(c: Ctx, p: Omit<z.infer<typeof chat>, 'message'>, input: string | Upload, progress?: ChatProgress) {
+type ChatParams = Omit<z.infer<typeof chat>, 'message'>;
+type ReviewedSend = { id: string; claimed: boolean };
+type ChatResult = Awaited<ReturnType<typeof generateReply>> & {
+  conversationId: string; audioUrl: null; usage: ReturnType<typeof buildUsageSnapshot>;
+  offerEligible?: boolean; transcript?: string; extractedText?: string; passageCandidates?: string[];
+};
+const clientTurnId = z.string().uuid();
+
+async function respond(c: Ctx, p: ChatParams, input: string | Upload, progress?: ChatProgress) {
+  const header = typeof input === 'string' ? c.req.header('X-Client-Turn-Id') : undefined;
+  const parsed = header === undefined ? undefined : clientTurnId.safeParse(header);
+  if (parsed && !parsed.success) throw new HTTPException(400, { message: 'Invalid chat turn ID' });
+  const send = parsed ? { id: parsed.data, claimed: false } : undefined;
+  try {
+    return await respondToTurn(c, p, input, progress, send);
+  } finally {
+    if (send?.claimed) {
+      await c.env.DB.prepare(`DELETE FROM reviewed_chat_sends
+        WHERE user_id=? AND send_id=? AND response_json IS NULL`).bind(c.get('uid'), send.id).run();
+    }
+  }
+}
+
+async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
+  progress?: ChatProgress, send?: ReviewedSend): Promise<ChatResult> {
   const signal = progress?.signal;
   signal?.throwIfAborted();
   const modality = typeof input === 'string' ? 'text' : input.modality;
@@ -973,14 +1009,91 @@ async function respond(c: Ctx, p: Omit<z.infer<typeof chat>, 'message'>, input: 
     };
   }
 
+  const ensureConversation = () => db.prepare(`INSERT INTO conversations(id,user_id)
+    SELECT ?1,id FROM users WHERE id=?2 AND chat_epoch=?3
+    ON CONFLICT(id) DO UPDATE SET safety_until=CASE WHEN safety_until > datetime('now') THEN safety_until END
+    WHERE conversations.user_id=excluded.user_id RETURNING id,safety_until`)
+    .bind(id, uid, user.chat_epoch).first<{ id: string; safety_until: string | null }>();
+
+  let reviewedRepeat: { questionId: string; previousReviewedReplies: string[]; askedForDifferentExplanation: boolean } | undefined;
+  if (send && typeof input === 'string') {
+    const requestHash = await reviewedRequestHash(input);
+    const replay = async () => {
+      const prior = await db.prepare(`SELECT s.conversation_id, s.request_hash, s.response_json,
+        c.safety_until > datetime('now') AS safety_active
+        FROM reviewed_chat_sends s JOIN conversations c ON c.id=s.conversation_id AND c.user_id=s.user_id
+        WHERE s.user_id=? AND s.send_id=? AND s.created_at >= ${chatRetentionCutoff}`).bind(uid, send.id).first<{
+          conversation_id: string; request_hash: string; response_json: string | null; safety_active: number | null;
+        }>();
+      if (!prior) return;
+      if (prior.request_hash !== requestHash || (p.conversationId && prior.conversation_id !== p.conversationId) || prior.safety_active)
+        throw new HTTPException(409, { message: 'Chat turn does not match this request' });
+      if (!prior.response_json) throw new HTTPException(409, { message: 'Chat turn is already in progress' });
+      const response = JSON.parse(prior.response_json) as ChatResult;
+      const counts = await readUsageCounters(db, uid, window);
+      return { ...response, usage: buildUsageSnapshot(window, counts) };
+    };
+    const previous = await replay();
+    if (previous) return previous;
+
+    const askedForDifferentExplanation = !p.suggestion && reviewedFeedback.test(input);
+    const priorQuestion = askedForDifferentExplanation && p.conversationId
+      ? await db.prepare(`SELECT reviewed_question_id FROM messages WHERE user_id=? AND conversation_id=?
+        AND role='assistant' AND created_at >= ${chatRetentionCutoff}
+        ORDER BY created_at DESC, rowid DESC LIMIT 1`).bind(uid, id).first<string>('reviewed_question_id')
+      : null;
+    const questionId = p.suggestion?.id ?? priorQuestion ?? reviewedStarterIdForText(input);
+    const variants = questionId ? reviewedStarterVariants(questionId) : undefined;
+    const hit = questionId && variants ? (p.suggestion
+      ? reviewedSuggestion(questionId, p.suggestion.catalogVersion, input, lang, user.translation)
+      : reviewedStarterById(questionId, lang, user.translation)) : undefined;
+    if (questionId && variants && hit?.isStarter) {
+      const owned = await ensureConversation();
+      if (!owned) throw new HTTPException(404, { message: 'Conversation not found' });
+      if (!owned.safety_until) {
+        const claimed = await db.prepare(`INSERT INTO reviewed_chat_sends(user_id,send_id,conversation_id,request_hash)
+          SELECT ?1,?2,?3,?4 WHERE EXISTS(SELECT 1 FROM users WHERE id=?1 AND chat_epoch=?5)
+          AND EXISTS(SELECT 1 FROM conversations WHERE id=?3 AND user_id=?1)
+          ON CONFLICT(user_id,send_id) DO NOTHING RETURNING send_id`)
+          .bind(uid, send.id, id, requestHash, user.chat_epoch).first();
+        if (!claimed) {
+          const result = await replay();
+          if (result) return result;
+          throw new HTTPException(409, { message: 'Chat history was deleted' });
+        }
+        send.claimed = true;
+        signal?.throwIfAborted();
+        if (!askedForDifferentExplanation) {
+          const { isStarter: _isStarter, ...saved } = hit;
+          const counts = await readUsageCounters(db, uid, window);
+          const response = { conversationId: id, ...saved, audioUrl: null, usage: buildUsageSnapshot(window, counts) };
+          const reply = await writeReviewedVariant(db, {
+            conversationId: id, userId: uid, epoch: user.chat_epoch, sendId: send.id,
+            questionId, message: input, variants, response,
+          });
+          if (reply !== undefined) {
+            await recordTelemetry(db, {
+              eventType: 'ai_turn', tier: window.plan, storefront: hints.storefront,
+              platform: hints.platform, pricePhase: config.pricePhase, model: 'reviewed_starter', stage: 'chat',
+            });
+            return { ...response, reply };
+          }
+        }
+        const previous = await db.prepare(`SELECT content FROM messages WHERE user_id=? AND conversation_id=?
+          AND reviewed_question_id=? AND reviewed_variant IS NOT NULL AND created_at >= ${chatRetentionCutoff}
+          ORDER BY created_at, rowid LIMIT 4`).bind(uid, id, questionId).all<{content: string}>();
+        // A failed guarded write is different from switching to Gemini after four distinct variants.
+        if (!askedForDifferentExplanation && previous.results.length !== variants.length)
+          throw new HTTPException(409, { message: 'Chat history or safety state changed' });
+        reviewedRepeat = { questionId, previousReviewedReplies: previous.results.map(row => row.content), askedForDifferentExplanation };
+      }
+    }
+  }
+
   // Reviewed starter replies (`s.*`) keep the `/v1/chat` route, ownership, and safety rules
   // without consuming daily or monthly quota.
-  if (typeof input === 'string' && p.suggestion?.id.startsWith('s.')) {
-    const ownedStarter = await db.prepare(`INSERT INTO conversations(id,user_id)
-      SELECT ?1,id FROM users WHERE id=?2 AND chat_epoch=?3
-      ON CONFLICT(id) DO UPDATE SET safety_until=CASE WHEN safety_until > datetime('now') THEN safety_until END
-      WHERE conversations.user_id=excluded.user_id RETURNING id,safety_until`)
-      .bind(id, uid, user.chat_epoch).first<{ id: string; safety_until: string | null }>();
+  if (!reviewedRepeat && typeof input === 'string' && p.suggestion?.id.startsWith('s.')) {
+    const ownedStarter = await ensureConversation();
     if (!ownedStarter) throw new HTTPException(404, { message: 'Conversation not found' });
     const starterHit = !ownedStarter.safety_until
       ? reviewedSuggestion(p.suggestion.id, p.suggestion.catalogVersion, input, lang, user.translation)
@@ -1112,12 +1225,10 @@ async function respond(c: Ctx, p: Omit<z.infer<typeof chat>, 'message'>, input: 
 
   try {
     signal?.throwIfAborted();
-    const owned = await db.prepare(`INSERT INTO conversations(id,user_id)
-      SELECT ?1,id FROM users WHERE id=?2 AND chat_epoch=?3
-      ON CONFLICT(id) DO UPDATE SET safety_until=CASE WHEN safety_until > datetime('now') THEN safety_until END
-      WHERE conversations.user_id=excluded.user_id RETURNING id,safety_until`)
-      .bind(id, uid, user.chat_epoch).first<{ id: string; safety_until: string | null }>();
+    const owned = await ensureConversation();
     if (!owned) throw new HTTPException(404, { message: 'Conversation not found' });
+    if (reviewedRepeat && owned.safety_until)
+      throw new HTTPException(409, { message: 'Chat safety state changed' });
     const voice = typeof input !== 'string' && input.modality === 'voice'
       ? await transcribeVoice(env, input.file, input.mimeType, { signal, onUsage }) : null;
     const study = typeof input !== 'string' && input.modality === 'vision'
@@ -1143,7 +1254,7 @@ async function respond(c: Ctx, p: Omit<z.infer<typeof chat>, 'message'>, input: 
       };
     }
     const mood = voice?.mood ?? p.mood;
-    const reviewedHit = typeof input === 'string' && p.suggestion && !owned.safety_until
+    const reviewedHit = !reviewedRepeat && typeof input === 'string' && p.suggestion && !owned.safety_until
       ? reviewedSuggestion(p.suggestion.id, p.suggestion.catalogVersion, message, lang, user.translation) : undefined;
     const reviewed = reviewedHit ? (({ isStarter: _s, ...rest }) => rest)(reviewedHit) : undefined;
     const result = reviewed ?? await (async () => {
@@ -1166,13 +1277,22 @@ async function respond(c: Ctx, p: Omit<z.infer<typeof chat>, 'message'>, input: 
         currentWords.has(word) && !['please', 'about', 'would', 'could', 'should', 'remember', 'with', 'that', 'this', 'what', 'have'].includes(word)))
         .slice(0, 3).map(note => note.content);
       // The deep-escalation retry reports `generating` again: it is a second, longer model call.
-      return generateReply(env, { message, language: lang, denomination: user.denomination,
+      const generated = await generateReply(env, { message, language: lang, denomination: user.denomination,
         preferredTranslation: user.translation, mood, photoText, includePrayer: p.includePrayer,
-        history: history.results.reverse(), memories, prayers: [], passages },
+        history: history.results.reverse(), memories, prayers: [], passages,
+        ...(reviewedRepeat ? {
+          previousReviewedReplies: reviewedRepeat.previousReviewedReplies,
+          askedForDifferentExplanation: reviewedRepeat.askedForDifferentExplanation,
+        } : {}) },
         { voice: modality === 'voice', signal, onUsage,
           // `generating` is emitted per model call, so a deep-escalation retry reports progress again.
           // `validating` is deliberately not forwarded: the whole-reply guards take no measurable time.
           onStage: stage => { if (stage !== 'validating') progress?.generating(); } });
+      if (!generated.crisis && reviewedRepeat?.previousReviewedReplies.includes(generated.reply.trim())) {
+        return { ...generated, reply: 'Which part would you like me to explain in a different way?',
+          suggestedPrayer: null, citations: [] };
+      }
+      return generated;
     })();
     signal?.throwIfAborted();
     if (result.crisis) {
@@ -1190,23 +1310,26 @@ async function respond(c: Ctx, p: Omit<z.infer<typeof chat>, 'message'>, input: 
       };
     }
     // A reply already generating when history is deleted must not restore either turn.
-    const [written] = await db.batch([
-      db.prepare(`WITH turns(id,role,content,suggested_prayer,detected_emotion,citations_json) AS (
-        VALUES (?1,'user',?4,NULL,NULL,NULL),(?5,'assistant',?6,?7,?8,?9))
-        INSERT INTO messages(id,conversation_id,user_id,role,content,suggested_prayer,detected_emotion,citations_json,modality)
-        SELECT turns.id,?2,?3,role,content,suggested_prayer,detected_emotion,citations_json,?10 FROM turns
-        WHERE EXISTS (SELECT 1 FROM users WHERE id=?3 AND chat_epoch=?11) RETURNING id`)
-        .bind(crypto.randomUUID(), id, uid, message, crypto.randomUUID(), result.reply, result.suggestedPrayer,
-          result.detectedEmotion, JSON.stringify(result.citations), modality, user.chat_epoch),
-      db.prepare(`UPDATE conversations SET updated_at=datetime('now') WHERE id=?1 AND user_id=?2
-        AND EXISTS (SELECT 1 FROM users WHERE id=?2 AND chat_epoch=?3)`).bind(id, uid, user.chat_epoch),
-    ]);
-    if (!written.results.length) throw new HTTPException(409, { message: 'Chat history was deleted' });
-    await flushUsageTelemetry();
-    return { conversationId: id, ...result, ...(voice ? { transcript: message } : {}),
+    const assistantId = crypto.randomUUID();
+    const response = { conversationId: id, ...result, ...(voice ? { transcript: message } : {}),
       ...(photoText === undefined ? {} : { extractedText: photoText,
         passageCandidates: passageCandidates(photoText, study?.suggestedReference) }),
       audioUrl: null, usage: buildUsageSnapshot(window, reservation.counts) };
+    const [written] = await db.batch([
+      db.prepare(`WITH turns(id,role,content,suggested_prayer,detected_emotion,citations_json,reviewed_question_id) AS (
+        VALUES (?1,'user',?4,NULL,NULL,NULL,NULL),(?5,'assistant',?6,?7,?8,?9,?12))
+        INSERT INTO messages(id,conversation_id,user_id,role,content,suggested_prayer,detected_emotion,citations_json,modality,reviewed_question_id)
+        SELECT turns.id,?2,?3,role,content,suggested_prayer,detected_emotion,citations_json,?10,reviewed_question_id FROM turns
+        WHERE EXISTS (SELECT 1 FROM users WHERE id=?3 AND chat_epoch=?11) RETURNING id`)
+        .bind(crypto.randomUUID(), id, uid, message, assistantId, result.reply, result.suggestedPrayer,
+          result.detectedEmotion, JSON.stringify(result.citations), modality, user.chat_epoch, reviewedRepeat?.questionId ?? null),
+      db.prepare(`UPDATE conversations SET updated_at=datetime('now') WHERE id=?1 AND user_id=?2
+        AND EXISTS (SELECT 1 FROM users WHERE id=?2 AND chat_epoch=?3)`).bind(id, uid, user.chat_epoch),
+      ...(reviewedRepeat && send ? [completeReviewedSend(db, uid, send.id, response, assistantId)] : []),
+    ]);
+    if (!written.results.length) throw new HTTPException(409, { message: 'Chat history was deleted' });
+    await flushUsageTelemetry();
+    return response;
   } catch (err) {
     await refundTurnAtomic(db, uid, window, isMedia);
     throw err;
@@ -1220,6 +1343,8 @@ export default {
     await DB.batch([
       DB.prepare(`DELETE FROM messages WHERE rowid IN (
         SELECT rowid FROM messages WHERE created_at < ${chatRetentionCutoff} ORDER BY created_at LIMIT 1000)`),
+      DB.prepare(`DELETE FROM reviewed_chat_sends WHERE rowid IN (
+        SELECT rowid FROM reviewed_chat_sends WHERE created_at < ${chatRetentionCutoff} ORDER BY created_at LIMIT 1000)`),
       DB.prepare(`DELETE FROM conversations WHERE rowid IN (
         SELECT rowid FROM conversations WHERE updated_at < ${chatRetentionCutoff} ORDER BY updated_at LIMIT 250)`),
       DB.prepare(`DELETE FROM memories WHERE rowid IN (

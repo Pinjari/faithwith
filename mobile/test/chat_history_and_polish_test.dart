@@ -36,6 +36,7 @@ class _HistoryWorker extends FakeWorkerApi {
     String? conversationId,
     String? mood,
     String? language,
+    String? clientTurnId,
   }) async {
     if (failNextChat) {
       failNextChat = false;
@@ -46,6 +47,7 @@ class _HistoryWorker extends FakeWorkerApi {
       conversationId: conversationId,
       mood: mood,
       language: language,
+      clientTurnId: clientTurnId,
     );
     return {
       ...res,

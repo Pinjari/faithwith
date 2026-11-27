@@ -1,5 +1,331 @@
 # Project handoff
 
+## 2026-11-28 — Consolidate all local work into `main` for GitHub publish (`Pinjari/faithwith`)
+
+- **Snapshot**: Consolidating `companion-plus` (`ac65987`, 12 commits ahead of `main` `fd43352`) plus all reviewed local working-tree changes into a single `main` branch with remote `origin` (`git@github.com:Pinjari/faithwith.git`, SSH key `/Users/aminpinjari/.ssh/faithwith` via local `core.sshCommand`).
+- **Changes included in consolidation commit**:
+  - `.gitignore`: Added `/.playwright-mcp/` so Playwright browser session snapshots are excluded from git.
+  - Pre-existing working tree across `backend/` (reviewed chat variants migration `0009_reviewed_reply_variants.sql` + `reviewedChat.ts`, chat suggestions, Gemini & Live Call language alignment, `GET /account-deletion` **Faith With** branding), `docs/12_CHAT_SUGGESTIONS.md`, `mobile/` (continuous floating motion & animations, playback word-sync, Live Call auto-hide & reviewed speech, reply language, **Faith With** rename, and unit/widget tests), and continuity docs.
+- **Verified (before commit & merge, after final code/ignore edit)**:
+  - `cd "Companion Christian Code/backend" && npm run typecheck && npm test`: `tsc --noEmit` clean; **47/47** passed (`0` failed, `0` skipped).
+  - `cd "Companion Christian Code/mobile" && plutil -lint ios/Runner/Info.plist && xmllint --noout android/app/src/main/AndroidManifest.xml`: `ios/Runner/Info.plist: OK`; `xmllint` exited `0`.
+  - `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter analyze --no-pub`: `No issues found! (ran in 2.3s)`.
+  - `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter test --no-pub --reporter compact`: **439/439** passed (`All tests passed!`, mocked fakes).
+  - `cd "Companion Christian Code/mobile/android" && ./gradlew :app:testDebugUnitTest :app:compileDebugKotlin` & `./gradlew :app:testDebugUnitTest --rerun`: `BUILD SUCCESSFUL`; `ReplyStartTrackerTest` **5/5** passed (`0` failed, `0` skipped).
+
+## 2026-11-28 — Rename visible app name to **Faith With**
+
+- **Snapshot**: branch `companion-plus`, HEAD `ac65987`, uncommitted working tree across `backend/`, `mobile/`, `docs/`, `HANDOFF.md`, and `MEMORY.md`; no git remote configured and no remote push performed.
+- **Changes**:
+  - `mobile/android/app/src/main/AndroidManifest.xml`: Updated `android:label` from `christian_companion_app` to `Faith With`.
+  - `mobile/ios/Runner/Info.plist`: Updated `CFBundleDisplayName` (`Christian Companion App` -> `Faith With`) and `CFBundleName` (`christian_companion_app` -> `Faith With`).
+  - `mobile/lib/app.dart` & `mobile/lib/main.dart`: Set `MaterialApp.title` to `'Faith With'` on `CompanionApp` and both outer `main.dart` `MaterialApp` wrappers (sign-in `AuthGate` and Firebase-setup fallback).
+  - `mobile/lib/core/auth_gate.dart`: Updated sign-in screen title from `'Christian Companion'` to `'Faith With'`.
+  - `backend/src/index.ts`: Updated public `GET /account-deletion` HTML `<title>`, `<h1>`, and intro copy from `Christian Companion` to `Faith With`.
+  - `mobile/test/chat_navigation_composer_test.dart` & `backend/test/billing.test.mjs`: Updated assertions to verify `MaterialApp.title == 'Faith With'`, no `'Faith With'` semantic badge on the quiet header, and `'Faith With'` on `GET /account-deletion`.
+  - Preserved technical identifiers (`com.example.christian_companion_app`, `com.example.christianCompanionApp`, `christian_companion_app`, `christiancompanion-erp`, MethodChannels, Worker host), AI persona name (`Noah`), and subscription product branding (`Companion Plus`).
+- **Verified (after final edit)**:
+  - `cd "Companion Christian Code/backend" && npm run typecheck && npm test`: `tsc --noEmit` clean; **47/47** passed (`0` failed, `0` skipped).
+  - `cd "Companion Christian Code/mobile" && plutil -lint ios/Runner/Info.plist && xmllint --noout android/app/src/main/AndroidManifest.xml`: `Info.plist: OK`, XML lint exited `0`.
+  - `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter analyze --no-pub`: `No issues found! (ran in 2.3s)`.
+  - `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter test --no-pub --reporter compact`: **439/439** passed (`All tests passed!`, mocked fakes).
+  - Note: Android APK / iOS native bundles were not rebuilt or reinstalled on the physical Pixel in this turn.
+
+## 2026-11-28 — Generated SSH deploy keypair for `Pinjari/faithwith`
+
+- **Snapshot**: branch `companion-plus`, HEAD `ac65987`, uncommitted working tree across `backend/`, `mobile/`, `docs/`, `HANDOFF.md`, and `MEMORY.md`; no git remote configured yet and no remote push performed.
+- **Changes**:
+  - Generated local Ed25519 SSH deploy keypair at `/Users/aminpinjari/.ssh/faithwith` (`0600`) and `/Users/aminpinjari/.ssh/faithwith.pub` (`0644`) with comment `faithwith-deploy-key` (fingerprint `SHA256:5yqlzQi8VoEM/MlyNjWic21pmiccH1i59iVHdNGetn4`) for `https://github.com/Pinjari/faithwith/settings/keys`.
+  - No repository source files, `.git/config`, or `~/.ssh/config` modified.
+- **Verified (after final action)**:
+  - `ls -la ~/.ssh/faithwith*`: verified permissions (`-rw-------` private, `-rw-r--r--` public).
+  - `ssh-keygen -lf ~/.ssh/faithwith.pub`: `256 SHA256:5yqlzQi8VoEM/MlyNjWic21pmiccH1i59iVHdNGetn4 faithwith-deploy-key (ED25519)`.
+  - No project build or test suites modified or re-run in this turn.
+
+## 2026-11-28 — Continuous floating icons & full UI action/transformation animations
+
+- **Snapshot**: branch `companion-plus`, HEAD `ac65987`, uncommitted working tree across `backend/` and `mobile/`.
+- **Changes**:
+  - `mobile/lib/core/motion.dart`: Created shared motion primitives: `ambientMotionProvider` (active in app builds, off by default under `FLUTTER_TEST` so `pumpAndSettle()` settles while allowing explicit test overrides), `FloatingDrift` (smooth continuous vertical/horizontal sinusoidal bob + subtle breathing scale), `PressScale` (passive `Listener`-based spring scale feedback on tap-down/up), `RevealTransition` (`TweenAnimationBuilder` fade+slide+scale preserving frame-0 full hit-testable layout), and `softSwitcherTransition`.
+  - `mobile/lib/features/companion_mark.dart`: Updated `TalkWaveIcon` with optional `animate` mode that continuously ripples the 5 waveform bars smoothly.
+  - `mobile/lib/core/theme.dart`: Added `_SoftPageTransitionsBuilder` (`pageTransitionsTheme`) for smooth fade + subtle slide/scale route transitions across Android/iOS/macOS.
+  - `mobile/lib/app.dart`: Styled top-right `_ShellMenu` (`top-menu`) in a floating circular pill with continuous `FloatingDrift` + `PressScale`, added staggered continuous `FloatingDrift` + `PressScale` to floating menu items (`_FloatingNavRoute`), animated `AppBar.leading`/`title` transitions (`AnimatedSwitcher`), and replaced bare `IndexedStack` with structurally invariant `_AnimatedTabStack` (cross-fading and gently sliding tab switches while keeping tab state alive).
+  - `mobile/lib/features/companion_screen.dart` & `reply_bubble.dart`: Animated empty landing ↔ active chat feed transformation, composer `leading` photo menu, Mic ↔ Stop morph, continuous float + wave on Talk button (`composer-action`) and "Jump to newest" (`chat-scroll-to-bottom`), action/notice/suggestion reveals (`RevealTransition`), `_ReplyActionBar` rating/stop badges, `PressScale` on chips/actions, and smooth reveal of suggested prayers, citations, and action rows on completed `ReplyBubble`s.
+  - `mobile/lib/features/live_call_screen.dart`, `reply_actions.dart`, `prayer_journal_screen.dart`, `settings_screen.dart`: Added `AnimatedSlide` + `AnimatedScale` + `AnimatedOpacity` in `_AutoHideChrome`, `AnimatedSwitcher` + `AnimatedContainer` + `PressScale` on Live Call controls (`_RoundButton`) and alerts/composer, animated Active ↔ Answered tab switch & card icon in Prayer Journal, and animated icon toggles + `PressScale` on Reply Actions and Settings voice preview / save actions. All animations respect `MediaQuery.disableAnimationsOf(context)`.
+  - `mobile/test/typing_sync_and_menu_test.dart`: Added widget tests verifying continuous floating motion on `top-menu`, `composer-action`, and `menu-settings` (with `ambientMotionProvider.overrideWithValue(true)`) and `PressScale` down/up behavior.
+- **Verified (after final edit)**:
+  - `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter analyze --no-pub`: `No issues found! (ran in 1.6s)`.
+  - `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter test --no-pub --reporter compact`: **439/439** passed (`All tests passed!`, mocked fakes).
+- **Pixel 9 Pro XL Build & Install (`adb-47031FDAS00C0D-ARgeS3._adb-tls-connect._tcp`)**:
+  - Built `mobile/build/app/outputs/flutter-apk/app-debug.apk` in `7.4s` (SHA-256 `41b82960deb5da9f64c4044597ef11a8314215f3d899128748f554066891a85b`) with `Run Pixel (Local Pilot)` flags, set `adb reverse tcp:8787 tcp:8787`, and installed via `adb install -r --no-streaming` (`Success`).
+
+## 2026-11-28 — Removed inline "Continue last chat" button from Chat page
+
+- **Snapshot**: branch `companion-plus`, HEAD `ac65987`, uncommitted working tree across `backend/` and `mobile/`.
+- **Changes**:
+  - `mobile/lib/features/companion_screen.dart`: Removed the inline `"Continue last chat"` `TextButton.icon` below `'What’s on your heart?'` on the empty Chat landing state; `'Continue last chat'` remains accessible from the top-bar floating Menu (`app.dart` `menu-continue` -> `_menu.bind`).
+  - `mobile/test/chat_draft_test.dart` & `mobile/test/typing_sync_and_menu_test.dart`: Verified `'Continue last chat'` is absent inline on the Chat page and updated restore flows to invoke it through `openMenuItem(tester, 'Continue last chat')`.
+- **Verified (after final edit)**:
+  - `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter analyze --no-pub`: `No issues found! (ran in 2.5s)`.
+  - `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter test --no-pub --reporter compact`: **437/437** passed (`All tests passed!`, mocked fakes).
+- **Pixel 9 Pro XL Build & Install (`adb-47031FDAS00C0D-ARgeS3._adb-tls-connect._tcp`)**:
+  - Built `mobile/build/app/outputs/flutter-apk/app-debug.apk` in `7.5s` (SHA-256 `870974bb61d56b02d9077b9bfecc090a717a831e19a883dd94946dfb19ac3d2f`) with `Run Pixel (Local Pilot)` flags, configured `adb reverse tcp:8787 tcp:8787`, and installed via `adb install -r` (`Success`).
+
+## 2026-11-28 — Ten screened .com alternatives to Faithally
+
+- Ranked **GraceBeside**, **MercyCompass**, **MercyAlly**, **FaithBeside**, **ScriptureFellow**, **GraceBearing**, **FaithEnvoy**, **FaithMarker**, **FaithConcord**, and **GraceRelay**. Recommended GraceBeside for its Christian companion positioning.
+- For all ten, Dynadot offered standard .com registration and Verisign RDAP showed no registration. USPTO exact and stem queries, TMview exact queries, and India's Trade Marks Journal text index returned no matches for the finalists. Compact and spaced Apple and Google Play title queries in each country showed no matching app for the finalists. Excluded candidates with close Christian app names.
+- Screening was preliminary. India's live register, newer unadvertised filings, and unregistered rights remain unverified. No domain purchased or name selected. Updated `HANDOFF.md` and `MEMORY.md` only. Work is uncommitted.
+
+## 2026-11-28 — Full diff audit, Riverpod scoping fix, and Pixel 9 Pro XL install/launch
+
+- **Snapshot**: branch `companion-plus`, HEAD `ac65987`, uncommitted working tree across `backend/` and `mobile/`.
+- **Full Audit & Bug Fix**:
+  - Audited diffs across `backend/`, `mobile/android/`, and `mobile/lib/` (`app.dart`, `companion_screen.dart`, `live_call_screen.dart`, `live_call_controller.dart`, `reply_bubble.dart`, `typing_reveal.dart`, `settings_screen.dart`, `read_aloud.dart`, `reply_actions.dart`, `LiveReviewedSpeech.kt`, `LiveAudioPlugin.kt`, `ReplyStartTracker.kt`).
+  - Caught and fixed a Riverpod debug-mode scoping issue for signed-in builds: `auth_gate.dart` creates a per-user nested `ProviderScope` overriding `workerApiProvider`, while `liveCallControllerProvider` (`live_call_controller.dart`) read `replyLanguageProvider` without declaring `replyLanguageProvider` in `dependencies` (and `selectedReplyLanguageProvider` lacked `dependencies: const []` and per-account reset in `auth_gate.dart`).
+  - Added regression test `'scoped liveCallControllerProvider reads replyLanguageProvider cleanly'` in `mobile/test/typing_sync_and_menu_test.dart`.
+- **Verified (after final edit)**:
+  - `cd "Companion Christian Code/backend" && npm run typecheck && npm test`: `tsc --noEmit` clean; **47/47** passed (`0` failed, `0` skipped).
+  - `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter analyze --no-pub`: `No issues found! (ran in 2.6s)`.
+  - `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter test --no-pub --reporter compact`: **437/437** passed (`All tests passed!`, mocked fakes).
+  - `cd "Companion Christian Code/mobile/android" && ./gradlew :app:testDebugUnitTest :app:compileDebugKotlin`: `BUILD SUCCESSFUL`; `ReplyStartTrackerTest` **5/5** passed (`0` failed, `0` skipped).
+- **Pixel 9 Pro XL Build & Launch (`adb-47031FDAS00C0D-ARgeS3._adb-tls-connect._tcp`)**:
+  - Built `mobile/build/app/outputs/flutter-apk/app-debug.apk` in `10.4s` (SHA-256 `91036ca2a7b6ba1a72b8be7d1e2cfec594dee4bdb548ebbc0709cb6c9e2468bb`) with `Run Pixel (Local Pilot)` flags (`--dart-define-from-file=.env.firebase-beta.json --dart-define=WORKER_BASE_URL=http://127.0.0.1:8787 --dart-define=STREAM_TEXT_CHAT=true --dart-define=CHAT_SUGGESTION_IDS=true --dart-define=LIVE_CALL=true --dart-define=LIVE_CALL_MANUAL_ACTIVITY=true`).
+  - Configured `adb reverse tcp:8787 tcp:8787`, ran `adb install -r` (`Success`), and launched `.MainActivity` (`Status: ok`, `LaunchState: COLD`, PID `12556`, zero `AndroidRuntime:E` / `flutter:E` errors).
+  - Note: Local Worker on `127.0.0.1:8787` (`wrangler dev`) is currently not listening and was not started without explicit user approval.
+
+## 2026-11-28 — Faithally domain, trademark, and US/India app store check
+
+- Verisign RDAP confirmed `faithally.com` registered through Squarespace, with registry expiry December 12, 2027. A live request redirected to Life Counseling and Wellness.
+- USPTO returned no result for `FAITHALLY` or `FAITH ALLY`. A broader search found live US registration **FAITHLY** (serial 97499324, classes 9, 42 and 45) for a Christian ministry networking product. WIPO and TMview returned no exact name, but covered Indian records only through March 27 and May 4, 2026, respectively. An independent text index of India's Trade Marks Journal through November 23 returned no match. Latest or unadvertised filings in the live Indian registry remain unverified.
+- Apple's software search and Google Play's country-specific searches found no current exact-title match in the US or India. An indexed Apple US title, *Twizzy - AI Bible & Faith Ally* (6745080494), showed prior use of the phrase in the same category. Live Apple US and India pages returned 404, and Apple's country-specific lookup returned zero for that ID.
+- Checked both spellings against the named sources. Updated `HANDOFF.md` and `MEMORY.md` only. Work is uncommitted. No name selected or trademark clearance completed.
+
+## 2026-11-28 — Live Call auto-hide investigation, focus/inset fix, and APK currency check
+
+- **Snapshot**: branch `companion-plus`, HEAD `ac65987`, uncommitted working tree across `backend/` and `mobile/`. No device attached (`adb devices -l` empty); physical Pixel APK not rebuilt/reinstalled in this session.
+- **Root causes found**:
+  1. **Stale APK / no device build**: `mobile/build/app/outputs/flutter-apk/app-debug.apk` on disk is dated `Nov 28 00:17:55 2026` (built before the `Nov 28 00:44:23 2026` `_AutoHideChrome` edits and subsequent updates), and `HEAD` (`ac65987`) has no auto-hide code (`_AutoHideChrome` / `_controlsTimer`).
+  2. **Residual Chat keyboard `viewInsets` / missing dependency hook**: Opening Live Call while Chat's `TextField` held focus left `MediaQuery.viewInsetsOf(context).bottom > 0` during route push, causing `_keepControlsVisible` to skip scheduling `_controlsTimer`, and `_LiveCallScreenState` lacked `didChangeDependencies()` to restart the hide timer once `MediaQuery` insets cleared.
+- **Changes**:
+  - `mobile/lib/features/companion_screen.dart`: `_openLiveCall` now calls `_composerFocus.unfocus()` before starting/pushing `LiveCallScreen`.
+  - `mobile/lib/features/live_call_screen.dart`: Added `didChangeDependencies()` and shared `_syncControlsForEnvironment({bool notify = true})` used by both `didChangeDependencies()` and `didChangeMetrics()` to ensure the 4-second auto-hide timer (or immediate hide on talking) always engages once `viewInsets` / accessibility state clears.
+  - `mobile/test/typing_sync_and_menu_test.dart`: Added widget test `'auto-hide still engages after initial viewInsets keyboard closes'`.
+- **Verified (after final edit)**:
+  - `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter analyze --no-pub`: `No issues found! (ran in 1.9s)`.
+  - `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter test --no-pub --reporter compact`: **436/436** passed (`All tests passed!`, mocked fakes).
+- **Next**: Connect the Android device / run a fresh build (`flutter run` or `flutter build apk` with the required `--dart-define`s) so the updated `LiveCallScreen` code runs on the Pixel.
+
+## 2026-11-28 — Five-turn Live Call test through the Pixel's physical microphone
+
+- Confirmed all five turns in one signed-in Pixel call. Played “What does the Bible say about worry and anxiety?” five times from the MacBook speakers. The Pixel's built-in microphone, local speech detection, and Android recognizer processed each question. Device UI matched four different cached answers and Philippians 4:6–7 BSB. Native playback confirmed audio for all five turns. The fifth routed to Gemini with the four prior answers and played its reply.
+- Earlier normal-speed runs reproduced intermittent recognition and speaker feedback. A call also disconnected after the fourth reply, and another disconnected while waiting for Gemini after the fifth handoff. The passing run used an isolated debug APK that kept the recorder open and ignored frames while awaiting or playing a reply. Android speech rate was temporarily 200 to finish within the voice session. No microphone audio was injected into the app. Continuous full-duplex behavior at default speech rate remains unverified for all five turns.
+- With approval, used Wrangler and fresh local D1 on loopback, with signed-in Firebase authentication. Wrangler stopped and its port was verified closed. Removed temporary localhost configuration and playback-isolation code from the test source. Mac volume restored. No app source edit in the working tree, production deployment, migration, or Companion Plus.
+- Restored and verified the previous Pixel APK, screen timeout, and Android speech rate. Removed test forwarding and shut down the isolated ADB daemon.
+
+## 2026-11-28 — Talk chat word/sound sync tightening and language consistency
+
+- **Snapshot**: branch `companion-plus`, HEAD `ac65987`, uncommitted working tree across `backend/` and `mobile/`. Physical Android APK rebuild/reinstall not run in this session.
+- **Request & Diagnosis**:
+  1. **Talk chat word typing & sound sync**: Gemini Live sends `24 kHz` 16-bit mono PCM (`modelTurn`) and `outputAudioTranscription` (`LiveCallModelSpeech`) separately without per-word audio timestamps. Hardware `AudioTrack.playbackHeadPosition` (`playbackProgress` `playedMs`) already tracks real playback position, and three remaining drift sources were fixed: uniform char cadence ignoring punctuation pauses, fixed pre-`turnComplete` `64 ms/char` pace, and `ServerLiveCallTransport._tryReviewed` synthesizing `'${reviewed.spokenCitation(starter)}. $answer'` while only emitting `answer` for text (displaying body words ~2.5–3s before spoken body began).
+  2. **Predefined replies voice & language**: Predefined/reviewed starter audio (`--dart-define=LIVE_CALL_REVIEWED_REPLIES=true`, turns 1–4) uses local Android `TextToSpeech` + `SpeechRecognizer` (`LiveReviewedSpeech.kt`), which hardcoded `Locale.US` / `"en-US"` and cannot replicate Gemini Live's proprietary `Sulafat` neural voice. Additionally, `POST /v1/live-call/session` did not pass `users.preferred_language` to `createLiveCallSession`, and `ReadAloudController` (`read_aloud.dart`) did not set TTS language.
+- **Changes**:
+  - `mobile/lib/core/typing_reveal.dart`: Added `spokenTextWeight` (weighting spaces `0.35`, comma/semicolon/colon `3.5`, sentence punctuation `6.0`, other chars `1.0`) and `revealSpokenWordLength(..., {leadText, leadDisplayLength})` to align unshown spoken citation lead-in against `playbackProgress`.
+  - `mobile/lib/core/live_call/live_call_transport.dart` & `live_call_server_transport.dart`: Added optional `LiveCallModelSpeech.spokenLeadText` and populated it in `ServerLiveCallTransport._tryReviewed` with `'${reviewed.spokenCitation(starter)}. '`.
+  - `mobile/lib/core/live_call/live_call_controller.dart`: Wired `spokenLeadText` lead-in delay, `_syncCheckpoints` dynamic pace calibration (`40.0–95.0 ms/weight`, default `58.0`), `revealSpokenWordLength` in `_updateSyncReveal()`, and passed `language: ref.read(replyLanguageProvider)` into `createLiveCallTransport` (disabling the English-only reviewed cache when `language != 'en'` so non-English calls route straight to Gemini Live in the selected voice + language).
+  - `mobile/lib/core/reply_language.dart` & `mobile/lib/features/settings_screen.dart`: Extracted `supportedReplyLanguages`, `ttsLocaleForLanguage`, `selectedReplyLanguageProvider`, `profileDataProvider`, and `replyLanguageProvider` into `core/reply_language.dart` and re-exported them from `settings_screen.dart`.
+  - `mobile/lib/core/live_call/live_call_reviewed_replies.dart` & `LiveReviewedSpeech.kt`: Added `language` BCP-47 locale parameter (`synthesize` & `transcribe` maps with legacy fallback) replacing hardcoded `Locale.US` / `"en-US"`.
+  - `mobile/lib/core/read_aloud.dart` & `mobile/lib/features/reply_actions.dart`: Wired `FlutterTts.setLanguage(ttsLocaleForLanguage(language))` via `SpeechEngine.speak` and `ReadAloudController.toggle`.
+  - `backend/src/services/liveCall.ts` & `backend/src/index.ts`: Read `users.preferred_language` in `POST /v1/live-call/session` (guarded when `DB` is absent) and pass it into `createLiveCallSession` system instructions (`Default to the user's selected language (${preferredName}) unless they speak to you in another language.`).
+  - Tests updated/added: `mobile/test/typing_sync_and_menu_test.dart`, `mobile/test/read_aloud_test.dart`, `backend/test/routes.test.mjs`.
+- **Verified**:
+  - `cd "Companion Christian Code/backend" && npm run typecheck && npm test`: `tsc --noEmit` clean; `47/47` tests passed (`0` failed, `0` skipped).
+  - `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter analyze --no-pub && ./.tooling/flutter/bin/flutter test --no-pub --reporter compact`: `No issues found!`; `435/435` mocked/widget tests passed.
+  - `cd "Companion Christian Code/mobile/android" && ./gradlew :app:testDebugUnitTest :app:compileDebugKotlin`: `BUILD SUCCESSFUL`; `ReplyStartTrackerTest` `5/5` passed (`0` skipped, `0` failures).
+- **Next**: Rebuild/reinstall the debug APK on Pixel (`flutter build apk` / `flutter install`) to verify word/audio sync and language changes on device hardware; decide whether to keep `LIVE_CALL_REVIEWED_REPLIES=false` (exact Gemini neural voice for all turns) or pre-render Gemini starter audio.
+
+## 2026-11-28 — Faithmate-style names screened for Christian app overlap
+
+- Ranked 10 professional one-word options and recommended **Faithally**. The shortlist also includes **Gracefellow**, **Faithcue**, **Faithshore**, **Gospelally**, **Gracemate**, **Gracebond**, **Gracecord**, **Faithbearing**, and **Faithsail**.
+- Searched each name and spaced variant across publicly indexed App Store, Google Play, and Christian app results. No matching Christian app surfaced for the 10. Excluded published Christian app names including **FaithWise**, **FaithStride**, **FaithHaven**, **Graceward**, and **GraceAnchor**.
+- Updated only `HANDOFF.md` and `MEMORY.md`. Work is uncommitted. The user has yet to select a name. Regional store coverage, domains, and trademarks remain unverified.
+
+## 2026-11-28 — Faithmate name check
+
+- Evaluated **Faithmate** for the Christian companion app. The name conveys companionship, but Apple's US App Store already lists **FaithMate** as a faith and prayer app with an AI companion, so the recommendation was to pass on the name.
+- Verified the exact name and product overlap in the [App Store listing](https://apps.apple.com/us/app/faithmate/id6776681344). Trademark and domain clearance were outside this check. Updated `HANDOFF.md` and `MEMORY.md` only. Work is uncommitted and a name has yet to be selected.
+
+## 2026-11-28 — Instant Talk activation on tap and hide-on-talking call controls
+
+- **Git snapshot (`Companion Christian Code`):** Branch `companion-plus`, HEAD `ac65987`, uncommitted local changes (no commit, push, deploy, APK rebuild, or `wrangler dev`).
+- **Changes & design decisions:**
+  - **Immediate Talk start without showing `Start call` ([companion_screen.dart](mobile/lib/features/companion_screen.dart), [live_call_screen.dart](mobile/lib/features/live_call_screen.dart), [live_call_controller.dart](mobile/lib/core/live_call/live_call_controller.dart)):**
+    - `_openLiveCall(autoStart: true)` in `companion_screen.dart` claims audio focus and triggers `liveCallControllerProvider.start()` synchronously on tap (when Voice Continuity is off) before `Navigator.push`, so `LiveCallScreen` enters `connecting` on frame 0 instead of flashing the `Start call` button (`live-call-retry`) during route push or `addPostFrameCallback`.
+    - `LiveCallScreen` also treats `autoStart && idle` (when no continuity prompt/failure applies) as starting/connecting and schedules direct `initState` start via microtask without awaiting audio focus first.
+    - `LiveCallController.start()` runs `prepare()` + `_microphone.hasPermission()` concurrently and `transport.connect()` + `_microphone.echoCancellationAvailable()` concurrently while keeping microphone/audio creation strictly gated on permission and session connection.
+  - **Hide controls on talking + 4s tap-to-reveal ([live_call_screen.dart](mobile/lib/features/live_call_screen.dart)):**
+    - Call controls hide immediately as soon as speech/talking begins (`LiveCallActivity.hearing` or `LiveCallActivity.speaking`) unless the user explicitly woke controls (`_userWokeControls`) or typing/route-picker/TalkBack requires them; tapping anywhere on screen brings controls back for 4 seconds (`_controlsHideDelay`) before auto-hiding again.
+  - **Test coverage ([typing_sync_and_menu_test.dart](mobile/test/typing_sync_and_menu_test.dart)):** Added widget test verifying immediate `connecting` state on Talk tap with `live-call-retry` absent, immediate button hide on speech, and tap-to-reveal for 4 seconds while talking.
+- **Verified Checks (Mocked / widget tests only; Pixel APK not rebuilt/reinstalled):**
+  - `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter analyze --no-pub`: `No issues found! (ran in 2.0s)`.
+  - `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter test --no-pub --reporter compact`: **`430/430` passed**, `0` failed, `0` skipped.
+  - Android unit tests (`./gradlew :app:testDebugUnitTest`): unchanged Kotlin since prior **`5/5`** `ReplyStartTrackerTest` pass (`BUILD SUCCESSFUL`).
+
+## 2026-11-28 — Fixed and verified Live Call cached playback on the Pixel
+
+- Fixed two causes of the failed pilot. A full cited reply produced 967,714 WAV bytes at 24 kHz and exceeded both the old 960,000-byte Android limit and Dart's 19-second limit. Both layers now accept a bounded 40-second mono PCM utterance and continue pacing chunks into the existing output queue. The verified Worker citation is separate caption metadata, so the output check still applies to reply text without stopping the call over its verified reference. Model-generated captions cannot set this metadata.
+- Changed Android `LiveReviewedSpeech.kt`, Flutter `live_call_reviewed_replies.dart`, `live_call_transport.dart`, `live_call_server_transport.dart`, `live_call_controller.dart`, and targeted controller and transport tests. Isolated Flutter analysis and 406/406 tests passed. Regressions cover the old size cap, keeping verified captions active while guarding reply text, and sending the four prior answers in order to Gemini.
+- With explicit approval, ran Wrangler against isolated local D1 on loopback. Used the signed-in Pixel's Firebase authentication and a loopback-only test configuration after automatic review rejected a production-account lookup. In one signed-in call, replayed the same recorded worry-and-anxiety question five times through the real Android recognizer and Live Call transport. Native output reported audio for four distinct cached replies with Philippians 4:6–7 BSB, then a distinct Gemini reply after sending all four earlier replies as context. Controlled audio replay enters at the transport boundary, after microphone capture and speech detection.
+- Wrangler stopped and port 8787 closed. Removed the temporary replay and authentication changes from the isolated source checkout. No deploy, production data change, Companion Plus build, or commit.
+- Restored and verified the previous Pixel APK and original screen timeout, and removed loopback forwarding and the replay sample. Built a clean, loopback-only APK with the fix and without the replay hook at `/tmp/companion-live-playback-fix.LC1m8r/mobile/build/app/outputs/flutter-apk/app-debug.apk`.
+
+## 2026-11-28 — Talk audio-word sync, flowing individual-width menu pills, and Chat typed reply animation
+
+- **Git snapshot (`Companion Christian Code`):** Branch `companion-plus`, HEAD `ac65987`, uncommitted local changes (includes existing local working-tree edits plus this increment; no commit, push, deploy, APK build, or `wrangler dev`).
+- **Changes & design decisions:**
+  - **Talk chat word/sound sync ([typing_reveal.dart](mobile/lib/core/typing_reveal.dart), [ReplyStartTracker.kt](mobile/android/app/src/main/kotlin/com/example/christian_companion_app/ReplyStartTracker.kt), [LiveAudioPlugin.kt](mobile/android/app/src/main/kotlin/com/example/christian_companion_app/LiveAudioPlugin.kt), [live_call_audio.dart](mobile/lib/core/live_call/live_call_audio.dart), [live_call_controller.dart](mobile/lib/core/live_call/live_call_controller.dart), [live_call_screen.dart](mobile/lib/features/live_call_screen.dart)):**
+    - `ReplyStartTracker.progress(consumedFrames)` and `LiveAudioPlugin` (`playbackProgress` method channel event in `pollPlayback()`) report hardware-consumed milliseconds for the active reply once `speechAudible` fires.
+    - `LiveCallController.visibleLines` keeps `controller.lines` intact for controller invariants/safety/continuity while holding queued words until `speechAudible` (when `reportsAudibleStart` is true and audio is present), typing words on word boundaries via `revealWordBoundaryLength()` proportionally to hardware playback progress (`24 kHz` mono PCM16 = `48` bytes/ms, interpolated smoothly between 50 ms native polls and paused on audio stalls), revealing remaining words on `playbackDrained`, and freezing unspoken tails if interrupted mid-reply. `LiveCallScreen` now binds `visibleLines`.
+  - **Floating menu individual widths & flowing animation ([app.dart](mobile/lib/app.dart)):**
+    - Replaced `CrossAxisAlignment.stretch` + `Expanded` in `_FloatingNavRoute` / `_FloatingNavPill` with `CrossAxisAlignment.end` and `Row(mainAxisSize: MainAxisSize.min)` + `Flexible(fit: FlexFit.loose)` so each pill sizes to its own label width within `maxWidth`.
+    - Replaced the single uniform wrapper animation with a staggered 280 ms cascading slide + scale + opacity entrance (`170 ms` reverse) across pills (`Duration.zero` and zero `Opacity` wrappers under `reduceMotion`).
+  - **Chat typed reply animation ([reply_bubble.dart](mobile/lib/features/reply_bubble.dart), [companion_screen.dart](mobile/lib/features/companion_screen.dart), [typing_reveal.dart](mobile/lib/core/typing_reveal.dart)):**
+    - Newly appended non-crisis assistant replies in `CompanionScreen` (`_typingReplyIds` via `_append`) animate word-by-word via an `AnimationController` in `ReplyBubble` (`16 ms/char` clamped to `320–2800 ms`, using `revealTextAtFraction`), keeping citations, suggested prayer, reply action bar, and follow-up chips hidden until typing completes, while keeping restored history (`_continueLastChat`), crisis cards, photo study, and `disableAnimations` immediate.
+  - **Onboarding location check:** Confirmed active onboarding lives in [onboarding_story_flow.dart](mobile/lib/features/onboarding/onboarding_story_flow.dart) (`OnboardingStoryFlow`, scenes `scene_pause.dart`, `scene_intent_voice.dart`, `scene_try_your_way.dart`, `scene_live_call.dart`, `scene_ready.dart`), gated by [onboarding.dart](mobile/lib/core/onboarding.dart) (`FileOnboardingStore`) and [app.dart](mobile/lib/app.dart#L64-L78); existing/upgraded installs skip it permanently when `onboarding_complete` or legacy `first_use_notice_seen` exists on disk, and there is no Settings/Profile replay entry.
+  - **Tests ([typing_sync_and_menu_test.dart](mobile/test/typing_sync_and_menu_test.dart), [live_call_fakes.dart](mobile/test/support/live_call_fakes.dart), [ReplyStartTrackerTest.kt](mobile/android/app/src/test/kotlin/com/example/christian_companion_app/ReplyStartTrackerTest.kt)):** Added 8 Flutter tests (word-boundary helper, Talk audio-sync controller & screen, individual-width + staggered menu + reduced motion, Chat typed reveal + reduced motion + restored history) and 1 Android JVM test (`progressTracksConsumedFramesAfterAudibleAndClearsOnReset`).
+- **Verified Checks (Mocked / unit & widget tests only; physical Pixel APK not rebuilt/reinstalled):**
+  - `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter analyze --no-pub`: `No issues found! (ran in 2.1s)`.
+  - `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter test --no-pub --reporter compact`: **`429/429` passed**, `0` failed, `0` skipped.
+  - `cd "Companion Christian Code/mobile/android" && ./gradlew :app:testDebugUnitTest`: **`5/5` passed** (`ReplyStartTrackerTest`), `0` failed, `0` skipped (`BUILD SUCCESSFUL`).
+- **Pending:** Rebuild/install debug APK on Pixel to verify real-device Talk word-to-audio sync and animations visually.
+
+## 2026-11-28 — Pixel Live Call cache test reached the Worker and failed playback
+
+- USB was unavailable. A fresh isolated wireless ADB daemon with auto-discovery disabled recovered a stable direct connection. With approval, ran the non-Plus pilot against Wrangler on loopback and isolated D1. The signed-in Pixel opened a manual Gemini Live session. A temporary debug APK fed the same recorded question through the Live Call transport. Android recognized the recording and the Worker returned HTTP 200 for the reviewed-starter lookup. The client fell back to an audible Gemini reply instead of playing a cited cached reply on turn one. The expected four-cached/fifth-Gemini sequence failed at its first check. Investigate Android synthesis and WAV-to-PCM handling before another device run.
+- Stopped Wrangler and checked port 8787 was closed. Restored and verified the original screen timeout and previous production APK, including its on-device SHA-256. Opened the restored app and removed the Pixel's test forwarding and replay sample. Removed the temporary Worker environment and debug logs. Reverted the replay hook in the isolated source checkout. No repository code change, deployment, production mutation, or Companion Plus release.
+
+## 2026-11-28 — Built and verified updated Live Call APK on signed-in Pixel 9 Pro XL
+
+- **Git snapshot (`Companion Christian Code`):** Branch `companion-plus`, HEAD `ac65987`, uncommitted local changes (same working tree as prior increment; no commit, push, deploy, or new `wrangler dev` started — connected to existing local Worker listener on `127.0.0.1:8787` via active `adb reverse tcp:8787 tcp:8787` on `ANDROID_ADB_SERVER_PORT=5054`).
+- **Build & Install ([app-debug.apk](mobile/build/app/outputs/flutter-apk/app-debug.apk)):**
+  - Built ARM64 debug APK (`flutter build apk --debug --target-platform android-arm64 --dart-define-from-file=.env.firebase-beta.json --dart-define=WORKER_BASE_URL=http://127.0.0.1:8787 --dart-define=STREAM_TEXT_CHAT=true --dart-define=CHAT_SUGGESTION_IDS=true --dart-define=LIVE_CALL=true --dart-define=LIVE_CALL_MANUAL_ACTIVITY=true --dart-define=LIVE_CALL_REVIEWED_REPLIES=true`) in 11.8s; SHA-256 `498f6cf470665e6b256236818e6860354d93386455a90a0c156fe4c0e94e6ed8`.
+  - Installed in place (`adb -s 192.168.0.107:36259 install -r`) preserving signed-in session and restarted `.MainActivity` cleanly to Home (`What’s on your heart?`).
+- **On-device Live Call verification (`uiautomator dump`):**
+  - Opened Live Call (`Start voice conversation`) and confirmed live `Listening` state with all active controls (`End call` top-left & bottom, audio route, `Mute`, `Type a message`, soft vibration) and no `live-call-info` / `"Microphone audio"` prompt.
+  - Confirmed all call buttons auto-hid after 4 seconds (`T+6.0s` UI hierarchy showed only the live status/orb region), tapping the hidden `End call` coordinates did not accidentally end the call, tapping the orb woke all controls back up, and tapping `End call` once visible returned cleanly to Home.
+  - Multi-turn (>4 messages) Live Call transcript viewport capping and scrollback were verified in mocked Flutter widget tests (`419/419`), not with a >4-turn spoken conversation on the Pixel during this launch check.
+
+## 2026-11-28 — Executive-grade Christian guide & companion naming shortlist
+
+- **Git snapshot (`Companion Christian Code`):** Branch `companion-plus`, HEAD `ac65987`, existing local uncommitted changes untouched; only `HANDOFF.md` and `MEMORY.md` updated for this task (no commit, push, build, deploy, or `wrangler dev`).
+- **Objective & findings:** Elevated the naming direction to more polished, globally credible, flagship-caliber brand names for a Christian companion & guide (`$9.99–$15/mo` / `<Name> Plus` positioning), screening out additional real Christian app collisions discovered via `search_web` (`Berean`, `Creed`, `Discern`, `Behold`, `Sound Mind`, `Rooted`, `Refuge`, `Corvia`, `Wayfarer`, `Cadence`, `Emmaus`, `Edify`, `Portico`, `Koinos`, `Tabor`, `Epistle`, `Solid Ground`, `Micah`, `Ansel`, `Composure`). Delivered 10 distinct options: **Proverb**, **Cyrene**, **Lodestar**, **Candor**, **Clement**, **Alongsider**, **Clarus**, **True Bearing**, **Common Grace**, and **Veran**.
+- **Verification & open items:** Verified zero prominent standalone Christian app matches via `search_web` for `Proverb`, `Cyrene`, `Lodestar`, `Candor`, `Clement`, `Alongsider`, `Clarus`, `Common Grace`, and `Bearing` (`Veran` is a clean coined name, not separately queried); no code edits, builds, or tests were run. Formal App Store Connect, Google Play Console, trademark, and domain clearance remain pending.
+
+## 2026-11-28 — Professional one-word brand shortlist
+
+- Refined the naming direction toward polished, established words. Ranked 10 one-word names and recommended **Accompany** with the subtitle *Christian Companion & Guide*. **Clement** is the strongest option with a direct biblical reference.
+- Reviewed earlier shortlists, screened selected candidates for obvious overlap, and checked the meanings of the classical names. Updated `HANDOFF.md` and `MEMORY.md` only. Work is uncommitted.
+- Name selection and full app store, domain, and trademark checks remain pending.
+
+## 2026-11-28 — One-word Christian companion names
+
+- Ranked 10 fresh one-word names for the Christian companion and guide. Recommended **Everbeside**, with **Gracekin** and **Milelight** as the faith-forward and guidance-focused picks.
+- Reviewed earlier shortlists and ran targeted web searches to filter obvious overlaps. Updated `HANDOFF.md` and `MEMORY.md` only. Work is uncommitted.
+- Name selection and full app store, domain, and trademark checks remain pending.
+
+## 2026-11-28 — Unique companion & guide naming shortlist (collision-checked)
+
+- **Git snapshot (`Companion Christian Code`):** Branch `companion-plus`, HEAD `ac65987`, existing local uncommitted changes untouched; only `HANDOFF.md` and `MEMORY.md` updated for this task (no commit, push, build, deploy, or `wrangler dev`).
+- **Objective & findings:** Generated 10 distinct, non-cliché names centered specifically on a warm Christian companion & guide role, eliminating earlier/overused suggestions and candidates found via `search_web` to already exist as Christian/prayer apps (`EverNear`, `Dear Noah` / `Noah Bible`, `Keep Me Near`, `Lamplight`, `Stillwater`/`Still Waters`, `Barnabas Aid`/`Banaba`, `versewalk`, `Prayerwell`): **Wayfriend**, **Heartside**, **Carrywell**, **Kindpace**, **Quietkin**, **Gracefold**, **Humblewalk**, **Ponder**, **Morrow**, and **Silas**.
+- **Verification & open items:** Checked candidate names against prominent Christian/Bible/prayer app results via `search_web` (zero prominent standalone Christian app collisions found for these 10); no code edits, builds, or tests were run. Formal App Store Connect / Google Play Console exact-ID checks, trademark clearance, and domain checks remain pending.
+
+## 2026-11-28 — Companion-first app names
+
+- The user clarified that the name should feel warmer and more distinctive and convey the app's role as a Christian companion and guide. Ranked 10 new names and recommended **Alongside Noah** with the subtitle *Your Christian companion for everyday life*. This is the current naming direction.
+- Reviewed the prior naming notes, used the existing Noah persona, and ran a preliminary web scan for selected ideas. Only `HANDOFF.md` and `MEMORY.md` were updated for this task. Work is uncommitted.
+- A name has yet to be selected. Store, domain, and trademark availability remain unverified.
+
+## 2026-11-28 — Resumed the signed-in Pixel Live Call pilot test
+
+- Ran the isolated non-Plus APK against an explicitly approved loopback Worker with local D1. The signed-in Pixel opened a manual Gemini Live session and produced audible replies, but the microphone trial fell back to the ordinary voice path. The controlled five-turn replay could not start after wireless ADB dropped. On resume the Pixel still advertised its service, but both advertised addresses timed out, and USB ADB had no device. Four cached spoken replies and the fifth Gemini reply remain unverified on the Pixel.
+- Reran isolated Worker tests (37/37) and Flutter server transport tests (7/7). The mocked transport test verified four distinct cited replies with no upstream turn, then one upstream turn carrying all four prior replies. No production deployment, data migration, Companion Plus change, or code commit in this test.
+- Stopped Wrangler and confirmed port 8787 closed. Removed temporary environment and debugger logs. Host ADB showed no forwarded debug ports. The disconnected Pixel still needs APK restoration and restoration of its original screen timeout saved in the local test directory. Resume on a reachable, unlocked Pixel with the isolated checkout and fresh loopback credentials.
+
+## 2026-11-28 — Brandable app naming shortlist (10 options)
+
+- **Git snapshot (`Companion Christian Code`):** Branch `companion-plus`, HEAD `ac65987`, existing local uncommitted changes untouched; only `HANDOFF.md` and `MEMORY.md` updated for this task (no commit, push, build, deploy, or `wrangler dev`).
+- **Objective & findings:** Suggested 10 public-facing app names grounded in the current product (`README.md`, `prompts/system_prompt_christian_companion.txt`, `onboarding_script.dart`, `docs/01_MARKET_AND_PRODUCT_STRATEGY.md`, `docs/16_COMPANION_PLUS_STORE_CHECKLIST.md`): **Stillwater**, **Lamplight**, **Ask Noah**, **Sparrow**, **Waymark**, **Steadfast**, **Open Word**, **Parable**, **New Mercies**, and **Daybreak**, pairing a distinctive name with a descriptive store subtitle (`<Name> — Christian Companion` / `<Name> Plus`) to preserve ASO keywords without sounding generic or violating anti-impersonation guardrails.
+- **Verification & open items:** Documentation/naming inspection only; no build or test suite was modified or run in this increment. Final selection plus App Store Connect, Google Play, trademark, and domain availability checks remain pending (along with replacing temporary `com.example.*` bundle/application IDs).
+
+## 2026-11-28 — App naming shortlist
+
+- Ranked 10 public-facing names for Christian Companion. Recommended **Verse & Voice** for its fit with Scripture study and live conversation, with **With Noah** as the assistant-led option.
+- Checked the README and current handoff and memory for product scope and the Noah persona. Only the continuity files were updated on `companion-plus`. Work is uncommitted.
+- A name has yet to be selected. App store, domain, and trademark availability remain unchecked.
+
+## 2026-11-27 — Distraction-free Live Call screen (4s button auto-hide, 4-message viewport, privacy popup removed)
+
+- **Git snapshot (`Companion Christian Code`):** Branch `companion-plus`, HEAD `ac65987`, local uncommitted changes (no commit, push, deploy, APK rebuild, or `wrangler dev`).
+- **Why `"Microphone audio and typed..."` still appeared on Call screen:** `LiveCallScreen` (`mobile/lib/features/live_call_screen.dart`) still rendered an `ⓘ` button (`live-call-info`) in its `AppBar` whenever `!live && !connecting` that opened `_showPrivacy()` with `_privacyCopy` (`"Microphone audio and typed call messages go to Google’s Gemini Live service..."`); inspecting the attached Pixel (`com.example.christian_companion_app`, `lastUpdateTime=2026-11-27 22:34:19`) via `uiautomator dump` confirmed that exact modal sheet was open on `LiveCallScreen`. (`Settings -> Privacy` in `settings_screen.dart` retains `"How your voice is handled"`.)
+- **Changes:**
+  - [live_call_screen.dart](mobile/lib/features/live_call_screen.dart):
+    - Removed `live-call-info`, `_showPrivacy()`, and `_privacyCopy` from `LiveCallScreen`.
+    - Added 4-second auto-hide (`_controlsHideDelay = Duration(seconds: 4)`) across active call buttons (`live-call-close` and `_Controls` wrapped in `_AutoHideChrome` with `IgnorePointer`, `ExcludeSemantics`, and `AnimatedOpacity`). Controls reappear on tap anywhere on the screen, reset their 4s timer on button interaction, stay visible while typing/keyboard/route-picker/TalkBack navigation is active or outside a call (`!inCall`), and also auto-hide tapped `ReplyActions` after 4 seconds.
+    - Bounded `_Transcript` height (`_recentVisibleCount = 4`) using `TextPainter` line measurement when `messageCount > 4` and no crisis card is shown, so only the 4 most recent messages appear by default and earlier turns reveal smoothly on scroll (`_lockedViewportHeight` keeps scroll position steady while reading history; `_jumpToNewest` restores the 4-message window).
+  - [live_call_screen_test.dart](mobile/test/live_call_screen_test.dart): Added 4 widget tests (`distraction-free call screen` group) verifying removal of `live-call-info` / `"Microphone audio"`, 4s auto-hide + tap-to-reveal + composer pause, 4-message cap + scroll reveal, and 4s `ReplyActions` auto-hide.
+- **Verified Checks (Mocked Flutter tests only; Pixel APK not rebuilt/reinstalled):**
+  - `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter analyze --no-pub`: `No issues found! (ran in 1.6s)`.
+  - `cd "Companion Christian Code/mobile" && ./.tooling/flutter/bin/flutter test --no-pub --reporter compact`: **`419/419` passed**, `0` failed, `0` skipped.
+- **Pending:** Rebuild/reinstall APK on the Pixel to verify the updated `LiveCallScreen` on device.
+
+## 2026-11-27 — Android Live Call repeat-answer pilot awaiting Pixel test
+
+- Implemented a pilot-only Worker lookup and Android Live Call routing for the reviewed worry-and-anxiety starter. The Worker returns four reviewed variants with Philippians 4:6–7 BSB. Android recognizes short English speech on-device, reads each unused variant and its citation aloud through the call playback sink, and sends the four delivered replies as context to the existing Gemini Live session on the fifth ask. Unsupported questions and unavailable local speech use the existing Live Call path. Variant tracking lives in the call. Other text starters do not yet have both variants and a verified citation in the existing catalog.
+- Changed the Live Call Worker route and reviewed catalog helper, Flutter Worker API and server transport, and Android speech channel. Built the debug APK at `/tmp/companion-live-reviewed.ReftH7/mobile/build/app/outputs/flutter-apk/app-debug.apk` in a separate release checkout derived from the repeat-answer Worker and non-Plus Flutter build. Companion Plus modules, dependencies and migrations were excluded. No new migration, production publish or commit.
+- Isolated Worker TypeScript and 37/37 tests, Flutter analysis and 404/404 tests, and Android ARM64 debug build passed. WebSocket test verified four cached spoken responses without upstream turns, followed by one upstream request containing all four prior replies. Actual Pixel speech, playback and fallback still need device verification. Wrangler dev was not started and approval is pending.
+
+## 2026-11-27 — Live repeat-answer check on the signed-in Pixel
+
+- Opened New Chat on the production-targeted Pixel and sent the same worry-and-anxiety starter five times. The live Worker `e482918f-bcd4-496a-a335-4c0c8c28f8db` was serving 100%. Read-only D1 verification scoped to the new synthetic chat found five user sends, five completed send records, and five distinct replies. The first four used all four saved variants, then the fifth used the Gemini path. All five stored replies had Philippians 4:6–7 BSB. Verified that the fifth reply displayed on the Pixel matched the stored reply.
+- Wireless ADB briefly disconnected after the first send. Reconnected and resumed the same chat with four sends remaining. Wrangler dev stayed stopped. No Companion Plus, deployment, migration, commit, or app change. The synthetic conversation remains in Chat history.
+- Follow-up source check confirmed that repeat-answer rotation applies to text Chat. Live Call uses a separate Gemini Live session, and recorded voice messages use the voice upload and transcription route. No new voice or device tests were run for this check.
+
+## 2026-11-27 — Signed-in Pixel repeat-answer test and production-based release
+
+- After explicit approval, ran the production-based Worker on loopback with fresh local D1 and the signed-in Pixel 9 Pro XL. Four distinct saved replies carried Philippians 4:6–7 BSB, the fifth was a distinct Gemini reply, and clarification in New Chat used Gemini early before the next repeat returned an unused saved reply. D1 confirmed six saved replies and two generated replies across the two chats. Reconnected wireless ADB to finish the final send. Wrangler stopped, the temporary dotenv file was removed, and no test port forwarding remains.
+- Published only the repeat-answer Worker from `/tmp/companion-repeat-release.c18zKR/publish` and applied production D1 migration `0009_reviewed_reply_variants.sql`. Uploaded bundle matched the dry run. Production version `e482918f-bcd4-496a-a335-4c0c8c28f8db` serves 100% of traffic. Verified equivalent bindings, handlers and runtime settings, no D1 migrations pending in the isolated release, production health 200, and unauthenticated suggestions 401. Previous Worker version was `c125e3a2-2cd2-43af-b09e-58872957eb63`. No Companion Plus changes, store distribution, repository commit or push. Existing app builds without the new request ID do not get the four-variant behavior.
+- Installed the production-targeted ARM64 debug APK from the isolated release on the Pixel. Cold launch showed the signed-in composer and verified the test port forwarding was absent. No production chat message was sent.
+- With permission, ran the isolated candidate from local `main` on the signed-in Pixel 9 Pro XL with fresh local D1. Four repeats produced four distinct saved worry replies with Philippians 4:6–7 BSB. The fifth produced a distinct live Gemini reply. In New Chat, explicit clarification reached Gemini early and the next plain repeat used another saved variant. Local D1 confirmed these outcomes. Gemini recovered one primary 503 using the configured fallback. Wrangler stopped, the temporary dotenv file was removed, and the Pixel's ADB reverse rule was removed.
+- Cloudflare OAuth profile `default` restored read access and confirmed Worker `c125e3a2-2cd2-43af-b09e-58872957eb63` was healthy and serving 100%. Its original sources from the deployed bundle differ from local `main`. Rebuilt the release at `/tmp/companion-repeat-release.c18zKR/publish` from the production sources and prompts, preserving existing bindings, Live Call and prose validation. Only Chat catalog and repeat handling, Gemini repeat context, and additive migration 0009 are new. No Companion Plus or voice continuity files or migrations are included. An isolated production-targeted Android debug APK was built from the tested Flutter candidate. No app store build or repository commit.
+- Before production publish, the rebuilt Worker passed 36/36 automated tests, TypeScript, upload dry run, and a fresh local D1 migration. Catalog check confirmed four distinct replies for all five eligible starters. Production's read-only D1 ledger confirmed only 0009 pending in this release.
+
+## 2026-11-27 — Isolated repeat-answer release candidate
+
+- Superseded by the production-based release above. These checks describe the first isolated candidate.
+- Prepared a separate checkout from local `main` (`fd43352`) and ported only the repeat-answer changes. Preserved the baseline billing and quota contract and excluded Companion Plus modules, store SDK dependencies, and migrations 0007–0008. The candidate patch at `/tmp/companion-repeat-release.c18zKR/repeat-answer-release.patch` reapplies cleanly and reproduces all 17 feature files. The signed-in loopback ARM64 candidate APK is under that checkout’s `mobile/build/app/outputs/flutter-apk/`. No repository commit or push.
+- Verified the isolated candidate with Worker typecheck and 37/37 tests, local D1 migration through 0009, Wrangler upload dry run, Flutter analysis and 403/403 tests, and Android debug build. The current candidate was not installed or run on the Pixel. Wrangler dev approval was requested and no session was started.
+- Read-only Cloudflare deployment inspection failed with authentication error 10000. The live Worker baseline could not be verified. No upload, production migration, traffic change, or app store release occurred. Confirm authenticated access to the intended production Worker and compare its active source/config before publishing.
+
+## 2026-11-27 — Repeat-question cache implemented and verified locally
+
+- Five existing English BSB starters now have four distinct saved answer variants. Text turns with a stable client send ID can use the cache for a starter tap or an exact typed match. D1 atomically selects and saves unused variants. Retries replay the saved result or reject an in-flight duplicate. After exhaustion, or earlier on a qualifying clarification, Gemini gets the previously used responses for that question. The four separately pending FAQ additions were outside this change.
+- Changed `backend/src/index.ts`, `backend/src/services/{chatSuggestions,gemini,reviewedChat}.ts`, local migration `0009_reviewed_reply_variants.sql`, backend route tests, Flutter Worker API and composer, their test fakes/fixtures, the chat demo override, and `docs/12_CHAT_SUGGESTIONS.md`. Worker TypeScript and 45/45 tests passed, Flutter analysis and 414/414 tests passed, and the ARM64 loopback APK built and installed in place on the signed-in Pixel.
+- With explicit permission, ran Wrangler on loopback against isolated migrated D1. Pixel gave four distinct saved variants with verified citations, then a distinct fifth response from live Gemini. In a fresh chat, explicit confusion took the early Gemini path with a kind acknowledgement and the following plain repeat used another saved variant. Local telemetry confirmed six reviewed turns and two successful Gemini turns. The primary Gemini route returned one upstream 503 and the configured fallback recovered. Stopped Wrangler and removed the test ADB forwarding rule.
+- Uncommitted local changes. No production migration, deployment, push, or app store release. Production release remains pending isolation from the unpublished Companion Plus work and confirmation of the release target. Pixel retains the loopback APK and cannot use its local backend while Wrangler is stopped.
+
+## 2026-11-27 — Planned four reviewed replies per repeat question
+
+- Added the repeat-question plan to [docs/12_CHAT_SUGGESTIONS.md](docs/12_CHAT_SUGGESTIONS.md). Keep four reviewed variants per eligible question in the Worker. Choose randomly among unused variants in the same conversation, record the served variant atomically with the turn, and reuse a stable client send ID on retry. New Chat starts with four available variants.
+- After the fourth distinct reviewed reply, the next eligible repeat skips the cache and uses the normal Gemini path. Pass all four actual earlier reviewed replies for the same owned conversation and question as a bounded prompt field since the normal recent-history window holds eight messages. Existing safety, quota, citation, history-retention and deletion rules apply.
+- Added an earlier Gemini path for explicit feedback that the previous reply was unclear or unhelpful, or a request for a different explanation. Pass only the relevant feedback and variants already served for that question. Acknowledge the concern briefly and kindly before explaining differently. Plain repeats do not imply frustration and keep using the cache.
+- Reviewed the plan against both cache lookups and the Gemini history window. Clarified question-specific feedback, early Gemini preserving unused variants, in-flight retry deduplication, deletion and quota cases, and an exact-duplicate fallback without a second model call. Independent review completed. Documentation only.
+- Source inspection and `git diff --check` only. No Worker or Flutter implementation, runtime tests, Wrangler session, migration, commit, or deploy. The separate four pending FAQ entries are outside this plan.
+
+## 2026-11-27 — Prepared acceptance check for the four FAQ cache entries
+
+- Prepared the read-only checker `/tmp/companion-faq-pilot-check.mjs`. Once the FAQ patch lands, run `node --import ./test/register.mjs /tmp/companion-faq-pilot-check.mjs` from `backend/`. It checks exact starter question and saved guide reply, full BSB span resolution, and exact returned citation reference, translation, and excerpt for each of the four entries.
+- Verified script syntax and six synthetic cases (a pass and five expected failures). The catalog check was deliberately deferred until the entries are present. No app source change, commit, Worker start, Pixel test, or deploy. Ask before starting Wrangler for the signed-in Pixel checks.
+
 ## 2026-11-27 — Tighten medicalPatterns against pastoral false positives + third-party emergency variant (`companion-plus`)
 
 - **Branch & Snapshot:** `companion-plus` (base commit `a66035f`; staged for local commit on `companion-plus`, no push/deploy/remote migration).
@@ -68,6 +394,7 @@
 - With explicit permission, started Wrangler on loopback using a fresh isolated D1 database and disabled Gemini. On the signed-in Pixel, each observed batch contained four unique starters. Two New Chat refreshes changed order then membership, and the selected batch was stable on Home. Tapping the existing Psalm 23 and grace starters displayed the exact saved replies. Psalm 23 displayed the Psalm 23:1–4 BSB card, and grace returned its expected empty citation list. Worker Chat requests returned 200 in 21 ms and 13 ms. Read-only local D1 verification confirmed each turn saved exactly once with its catalog citation payload.
 - Stopped the approved Wrangler session, removed the test ADB reverse rule and verified neither local Worker port was listening. The installed debug build points at the stopped loopback Worker. No app source changes, commit, deployment, remote migrations or hosted settings changes. New FAQ pilot entries and spans remain pending.
 - A subsequent read-only catalog and resolver check confirmed the pilot data is still pending. Both loopback ports remained inactive, and the four-entry Pixel check did not run.
+- Read-only rechecks after the later `companion-plus` commits found none of the four proposed citations attached to starter replies. No local Worker listener, new device check, or deployment.
 
 ## 2026-11-27 — Server starter taps retain reviewed-answer metadata
 

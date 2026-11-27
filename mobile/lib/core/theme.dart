@@ -190,6 +190,13 @@ abstract final class CompanionTheme {
         color: colors.primary,
         linearTrackColor: colors.surfaceContainerHighest,
       ),
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: _SoftPageTransitionsBuilder(),
+          TargetPlatform.iOS: _SoftPageTransitionsBuilder(),
+          TargetPlatform.macOS: _SoftPageTransitionsBuilder(),
+        },
+      ),
     );
   }
 
@@ -228,4 +235,37 @@ abstract final class CompanionTheme {
 
   /// The serif used for verses, headings and the call-state label.
   static const String serifFamily = 'serif';
+}
+
+class _SoftPageTransitionsBuilder extends PageTransitionsBuilder {
+  const _SoftPageTransitionsBuilder();
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    if (MediaQuery.disableAnimationsOf(context)) return child;
+    final curved = CurvedAnimation(
+      parent: animation,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
+    return FadeTransition(
+      opacity: curved,
+      child: SlideTransition(
+        position: Tween<Offset>(
+          begin: const Offset(0, 0.04),
+          end: Offset.zero,
+        ).animate(curved),
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.985, end: 1.0).animate(curved),
+          child: child,
+        ),
+      ),
+    );
+  }
 }

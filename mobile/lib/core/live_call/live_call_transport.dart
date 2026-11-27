@@ -78,10 +78,23 @@ class LiveCallUserSpeech extends LiveCallEvent {
 
 /// The model's transcription of what it is saying aloud.
 class LiveCallModelSpeech extends LiveCallEvent {
-  const LiveCallModelSpeech(this.text, {this.finished = false, this.turnId});
+  const LiveCallModelSpeech(
+    this.text, {
+    this.finished = false,
+    this.turnId,
+    this.verifiedCitation,
+    this.spokenLeadText,
+  });
 
   final String text;
   final bool finished;
+
+  /// Set only by the local playback path using the Worker's verified catalog.
+  final String? verifiedCitation;
+
+  /// Spoken audio prefix delivered ahead of [text] (for example a spoken
+  /// citation), used only to align word reveal timing with playback.
+  final String? spokenLeadText;
 
   /// Provider turn these words belong to, like [LiveCallAudio.turnId]. Output
   /// transcription lags its audio, so without it late words of a cancelled

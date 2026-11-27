@@ -596,7 +596,9 @@ test('upgrade/downgrade mid-month, Plus limit enforcement, prayers cap on reopen
   // 9. Public account-deletion page + in-app deletion tombstone prevents late webhook from recreating user!
   const delPage = await req(env, 'GET', '/account-deletion');
   assert.equal(delPage.status, 200);
-  assert.match(await delPage.text(), /does not automatically cancel/i);
+  const delHtml = await delPage.text();
+  assert.match(delHtml, /Faith With/);
+  assert.match(delHtml, /does not automatically cancel/i);
 
   const delRes = await req(env, 'DELETE', '/v1/account', { token: alice });
   assert.equal(delRes.status, 200);

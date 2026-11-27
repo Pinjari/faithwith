@@ -27,6 +27,7 @@ class _SlowDemoWorker extends FakeWorkerApi {
     String? conversationId,
     String? mood,
     String? language,
+    String? clientTurnId,
   }) async {
     await Future<void>.delayed(const Duration(milliseconds: 2500));
     return {

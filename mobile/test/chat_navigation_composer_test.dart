@@ -79,7 +79,11 @@ void main() {
         find.text('Companion'),
         findsNothing,
       ); // quiet header with no badge or Companion mark
-      expect(find.bySemanticsLabel('Christian Companion'), findsNothing);
+      expect(
+        tester.widget<MaterialApp>(find.byType(MaterialApp)).title,
+        'Faith With',
+      );
+      expect(find.bySemanticsLabel('Faith With'), findsNothing);
       expect(find.byKey(const Key('home-greeting')), findsOneWidget);
 
       await tester.tap(find.byTooltip('Menu'));
@@ -399,6 +403,7 @@ class _TopicWorker extends FakeWorkerApi {
     String? conversationId,
     String? mood,
     String? language,
+    String? clientTurnId,
   }) async {
     messages.add(message);
     conversationIds.add(conversationId);
@@ -407,6 +412,7 @@ class _TopicWorker extends FakeWorkerApi {
       conversationId: conversationId,
       mood: mood,
       language: language,
+      clientTurnId: clientTurnId,
     );
     if (base['crisis'] == true) return base;
     final prayer = message.toLowerCase().contains('pray');

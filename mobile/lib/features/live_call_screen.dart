@@ -11,6 +11,7 @@ import '../core/audio_focus.dart';
 import '../core/chat_time.dart';
 import '../core/live_call/live_call_controller.dart';
 import '../core/live_call/voice_continuity.dart';
+import '../core/motion.dart';
 import '../core/reply_feedback.dart';
 import '../core/theme.dart';
 import '../core/worker_api.dart';
@@ -41,30 +42,141 @@ class LiveCallScreen extends ConsumerStatefulWidget {
 
 class _LiveCallScreenState extends ConsumerState<LiveCallScreen>
     with WidgetsBindingObserver {
+  static const Duration _controlsHideDelay = Duration(seconds: 4);
+
   late final LiveCallController _controller = ref.read(
     liveCallControllerProvider,
   );
   bool _typing = false;
+  bool _controlsVisible = true;
+  bool _userWokeControls = false;
+  bool _sheetOpen = false;
+  bool _wasInCall = false;
+  bool _wasActive = false;
+  Timer? _controlsTimer;
   VoiceContinuityOffer? _resumeOffer;
+
+  bool get _inCall => _controller.isActive || _controller.isConnecting;
+
+  bool get _isTalking =>
+      _controller.activity == LiveCallActivity.hearing ||
+      _controller.activity == LiveCallActivity.speaking;
+
+  bool get _keepControlsVisible {
+    if (!_inCall || _typing || _sheetOpen) return true;
+    if (!mounted) return false;
+    return MediaQuery.viewInsetsOf(context).bottom > 0 ||
+        MediaQuery.accessibleNavigationOf(context);
+  }
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    // Starting from a post-frame callback keeps `start()` out of the build
-    // phase; the controller refuses a second start anyway.
+    _wasInCall = _inCall;
+    _wasActive = _controller.isActive;
+    _controller.addListener(_onControllerChanged);
+    final continuity = ref.read(voiceContinuitySettingsProvider);
+    if (widget.autoStart &&
+        !continuity.enabled &&
+        !_controller.isActive &&
+        !_controller.isConnecting) {
+      scheduleMicrotask(() {
+        if (mounted && !_controller.isActive && !_controller.isConnecting) {
+          unawaited(_startCall());
+        }
+      });
+    }
+    // Starting continuity lookup from a post-frame callback keeps provider
+    // refreshes out of build while non-continuity calls start right away.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final continuity = ref.read(voiceContinuitySettingsProvider);
+      if (_inCall) {
+        if (_isTalking && !_userWokeControls && !_keepControlsVisible) {
+          if (_controlsVisible) setState(() => _controlsVisible = false);
+        } else {
+          _scheduleControlsHide();
+        }
+      }
       if (continuity.enabled) {
         unawaited(_prepareContinuityOrAutoStart(continuity));
-        return;
-      }
-      if (!widget.autoStart) return;
-      if (!_controller.isActive && !_controller.isConnecting) {
-        unawaited(_startCall());
       }
     });
+  }
+
+  void _onControllerChanged() {
+    final inCall = _inCall;
+    final active = _controller.isActive;
+    final enteredCall = inCall && !_wasInCall;
+    final becameActive = active && !_wasActive;
+    final leftCall = !inCall && _wasInCall;
+    final talking = _isTalking;
+    _wasInCall = inCall;
+    _wasActive = active;
+    if (enteredCall) {
+      _userWokeControls = false;
+      if (talking && !_keepControlsVisible) {
+        _controlsTimer?.cancel();
+        _controlsVisible = false;
+      } else {
+        _controlsVisible = true;
+        _scheduleControlsHide();
+      }
+      if (mounted) setState(() {});
+    } else if (becameActive) {
+      if (talking && !_userWokeControls && !_keepControlsVisible) {
+        _controlsTimer?.cancel();
+        if (_controlsVisible) {
+          _controlsVisible = false;
+          if (mounted) setState(() {});
+        }
+      } else if (!(_controlsTimer?.isActive ?? false)) {
+        _scheduleControlsHide();
+      }
+    } else if (leftCall) {
+      _controlsTimer?.cancel();
+      _userWokeControls = false;
+      if (!_controlsVisible) {
+        _controlsVisible = true;
+        if (mounted) setState(() {});
+      }
+    } else if (inCall &&
+        talking &&
+        _controlsVisible &&
+        !_userWokeControls &&
+        !_keepControlsVisible) {
+      _controlsTimer?.cancel();
+      _controlsVisible = false;
+      if (mounted) setState(() {});
+    }
+  }
+
+  void _scheduleControlsHide() {
+    _controlsTimer?.cancel();
+    if (_keepControlsVisible) return;
+    _controlsTimer = Timer(_controlsHideDelay, () {
+      if (!mounted || _keepControlsVisible) return;
+      _userWokeControls = false;
+      setState(() => _controlsVisible = false);
+    });
+  }
+
+  void _revealOrResetControls() {
+    if (!_inCall) return;
+    _userWokeControls = true;
+    if (!_controlsVisible) {
+      setState(() => _controlsVisible = true);
+    }
+    _scheduleControlsHide();
+  }
+
+  void _toggleTyping() {
+    setState(() {
+      _typing = !_typing;
+      _controlsVisible = true;
+      _userWokeControls = true;
+    });
+    _scheduleControlsHide();
   }
 
   Future<void> _prepareContinuityOrAutoStart(
@@ -77,6 +189,50 @@ class _LiveCallScreenState extends ConsumerState<LiveCallScreen>
         !_controller.isActive &&
         !_controller.isConnecting) {
       await _startCall();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // MediaQuery updates (viewInsets closing, accessibleNavigation toggling)
+    // arrive via dependencies rather than guaranteed post-layout metrics hooks.
+    _syncControlsForEnvironment(notify: false);
+  }
+
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    if (!_inCall) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _syncControlsForEnvironment();
+    });
+  }
+
+  void _syncControlsForEnvironment({bool notify = true}) {
+    if (!mounted || !_inCall) return;
+    if (_keepControlsVisible) {
+      _controlsTimer?.cancel();
+      if (!_controlsVisible) {
+        if (notify) {
+          setState(() => _controlsVisible = true);
+        } else {
+          _controlsVisible = true;
+        }
+      }
+      return;
+    }
+    if (_isTalking && !_userWokeControls) {
+      _controlsTimer?.cancel();
+      if (_controlsVisible) {
+        if (notify) {
+          setState(() => _controlsVisible = false);
+        } else {
+          _controlsVisible = false;
+        }
+      }
+    } else if (_controlsVisible && !(_controlsTimer?.isActive ?? false)) {
+      _scheduleControlsHide();
     }
   }
 
@@ -101,6 +257,8 @@ class _LiveCallScreenState extends ConsumerState<LiveCallScreen>
 
   @override
   void dispose() {
+    _controlsTimer?.cancel();
+    _controller.removeListener(_onControllerChanged);
     WidgetsBinding.instance.removeObserver(this);
     // Every exit path funnels through here: stop capture, stop playback, close
     // the session.
@@ -108,9 +266,13 @@ class _LiveCallScreenState extends ConsumerState<LiveCallScreen>
     super.dispose();
   }
 
-  Future<void> _mute() => _controller.setMuted(!_controller.muted);
+  Future<void> _mute() {
+    _revealOrResetControls();
+    return _controller.setMuted(!_controller.muted);
+  }
 
   Future<void> _end() async {
+    _controlsTimer?.cancel();
     final api = ref.read(workerApiProvider);
     final settings = ref.read(voiceContinuitySettingsProvider);
     final save = api != null && settings.enabled
@@ -130,16 +292,24 @@ class _LiveCallScreenState extends ConsumerState<LiveCallScreen>
   }
 
   Future<void> _pickRoute() async {
-    final chosen = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => _RoutePicker(
-        current: _controller.outputRoute,
-        preference: _controller.routePreference,
-        available: _controller.availableRoutes,
-      ),
-    );
-    if (chosen != null) await _controller.selectRoute(chosen);
+    _sheetOpen = true;
+    _userWokeControls = true;
+    _controlsTimer?.cancel();
+    try {
+      final chosen = await showModalBottomSheet<String>(
+        context: context,
+        showDragHandle: true,
+        builder: (context) => _RoutePicker(
+          current: _controller.outputRoute,
+          preference: _controller.routePreference,
+          available: _controller.availableRoutes,
+        ),
+      );
+      if (chosen != null) await _controller.selectRoute(chosen);
+    } finally {
+      _sheetOpen = false;
+      if (mounted) _scheduleControlsHide();
+    }
   }
 
   /// The call takes the app's one audio focus first: a reply being read aloud
@@ -150,27 +320,9 @@ class _LiveCallScreenState extends ConsumerState<LiveCallScreen>
   Future<void> _startCall({VoiceContinuityOffer? resume}) async {
     _resumeOffer = resume;
     ref.read(liveCallResumeIdProvider.notifier).state = resume?.id;
-    await ref.read(audioFocusProvider).claim('live-call', () async {});
+    unawaited(ref.read(audioFocusProvider).claim('live-call', () async {}));
     if (!mounted) return;
     await _controller.start();
-  }
-
-  void _showPrivacy() {
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => const SafeArea(
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(24, 0, 24, 24),
-          child: Text(
-            // Honest about processing: speech and typed messages go to the
-            // voice service to be answered; this app keeps no recording.
-            _privacyCopy,
-            key: Key('live-call-privacy'),
-          ),
-        ),
-      ),
-    );
   }
 
   @override
@@ -178,7 +330,7 @@ class _LiveCallScreenState extends ConsumerState<LiveCallScreen>
     return ListenableBuilder(
       listenable: _controller,
       builder: (context, _) {
-        final lines = _controller.lines;
+        final lines = _controller.visibleLines;
         final crisis = _controller.crisisGuidance;
         final live = _controller.isActive;
         final connecting = _controller.isConnecting;
@@ -208,158 +360,227 @@ class _LiveCallScreenState extends ConsumerState<LiveCallScreen>
             if (mounted) _controller.noteModelTextShown();
           });
         }
-        final showComposer = live && (_typing || keyboardOpen);
-        final colors = Theme.of(context).colorScheme;
         final continuity = ref.watch(voiceContinuitySettingsProvider);
-        return Scaffold(
-          backgroundColor: colors.surface,
-          appBar: AppBar(
-            backgroundColor: Colors.transparent,
-            surfaceTintColor: Colors.transparent,
-            scrolledUnderElevation: 0,
-            // No visible title: the status live region names the screen.
-            title: Semantics(
-              header: true,
-              label: 'Live call',
-              child: SizedBox.shrink(),
+        final startingDirectly =
+            widget.autoStart &&
+            _controller.status == LiveCallStatus.idle &&
+            (!continuity.enabled ||
+                (continuity.offer == null && !continuity.loadFailed));
+        final inCall = live || connecting || startingDirectly;
+        final showComposer = live && (_typing || keyboardOpen);
+        final chromeVisible =
+            !inCall ||
+            _controlsVisible ||
+            _typing ||
+            keyboardOpen ||
+            _sheetOpen ||
+            MediaQuery.accessibleNavigationOf(context);
+        final colors = Theme.of(context).colorScheme;
+        final controls = _Controls(
+          idle: _controller.status == LiveCallStatus.idle,
+          live: live,
+          connecting: connecting || startingDirectly,
+          muted: _controller.muted,
+          route: live ? _controller.outputRoute : null,
+          inputRoute: _controller.inputRoute,
+          typing: showComposer,
+          echoLimited: _controller.echoLimited,
+          hapticsAvailable: _controller.hapticsAvailable,
+          hapticsEnabled: _controller.hapticsEnabled,
+          onRoute: _pickRoute,
+          onMute: () => unawaited(_mute()),
+          onEnd: _end,
+          onToggleTyping: _toggleTyping,
+          onToggleHaptics: () {
+            _revealOrResetControls();
+            unawaited(
+              _controller.setHapticsEnabled(!_controller.hapticsEnabled),
+            );
+          },
+          onRetry: () => unawaited(_startCall(resume: _resumeOffer)),
+        );
+        return GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onTap: _revealOrResetControls,
+          child: Scaffold(
+            backgroundColor: colors.surface,
+            appBar: AppBar(
+              backgroundColor: Colors.transparent,
+              surfaceTintColor: Colors.transparent,
+              scrolledUnderElevation: 0,
+              // No visible title: the status live region names the screen.
+              title: Semantics(
+                header: true,
+                label: 'Live call',
+                child: SizedBox.shrink(),
+              ),
+              // Standard back navigation outside a call (system back works
+              // too); during a call the same corner ends it and auto-hides
+              // with the rest of the buttons.
+              leading: inCall
+                  ? _AutoHideChrome(
+                      visible: chromeVisible,
+                      hiddenOffset: const Offset(0, -0.16),
+                      child: PressScale(
+                        child: IconButton(
+                          key: const Key('live-call-close'),
+                          icon: const Icon(Icons.close),
+                          tooltip: 'End call',
+                          onPressed: _end,
+                        ),
+                      ),
+                    )
+                  : BackButton(
+                      key: const Key('live-call-back'),
+                      onPressed: () => Navigator.of(context).maybePop(),
+                    ),
             ),
-            // Standard back navigation outside a call (system back works
-            // too); during a call the same corner ends it.
-            leading: live || connecting
-                ? IconButton(
-                    key: const Key('live-call-close'),
-                    icon: const Icon(Icons.close),
-                    tooltip: 'End call',
-                    onPressed: _end,
-                  )
-                : BackButton(
-                    key: const Key('live-call-back'),
-                    onPressed: () => Navigator.of(context).maybePop(),
-                  ),
-            actions: [
-              // Kept off the active call UI; detailed handling lives in
-              // Settings -> Privacy, with a pre-call link here when idle/ended.
-              if (!live && !connecting)
-                IconButton(
-                  key: const Key('live-call-info'),
-                  tooltip: 'How your voice is handled',
-                  icon: const Icon(Icons.info_outline),
-                  color: colors.onSurfaceVariant,
-                  onPressed: _showPrivacy,
-                ),
-              const SizedBox(width: 4),
-            ],
-          ),
-          body: SafeArea(
-            top: false,
-            child: Column(
-              children: [
-                Expanded(
-                  flex: keyboardOpen ? 2 : 3,
-                  child: _CallStatus(
-                    status: _controller.status,
-                    activity: _controller.activity,
-                    micLevel: _controller.micLevel,
-                    audible: _controller.audibleSpeaking,
-                    replyQueued:
-                        _controller.isWaitingForReply && _controller.speaking,
-                    muted: _controller.muted,
-                    notice: _controller.notice,
-                    pausedReply: _controller.pausedReply,
-                    route: live ? _controller.outputRoute : null,
-                  ),
-                ),
-                if (_showTranscript(
-                  live: live,
-                  connecting: connecting,
-                  lines: lines.length,
-                  hasCrisis: crisis != null,
-                ))
+            body: SafeArea(
+              top: false,
+              child: Column(
+                children: [
                   Expanded(
-                    flex: keyboardOpen ? 4 : 6,
-                    child: _Transcript(
-                      lines: lines,
-                      crisisGuidance: crisis,
-                      liveLine: _controller.liveCaptionLine,
-                      waitingForWords: waitingForWords,
+                    flex: keyboardOpen ? 2 : 3,
+                    child: _CallStatus(
+                      status: _controller.status,
+                      activity: _controller.activity,
+                      micLevel: _controller.micLevel,
+                      audible: _controller.audibleSpeaking,
+                      replyQueued:
+                          _controller.isWaitingForReply && _controller.speaking,
+                      muted: _controller.muted,
+                      notice: _controller.notice,
+                      pausedReply: _controller.pausedReply,
+                      route: live ? _controller.outputRoute : null,
                     ),
                   ),
-                if (_controller.message case final text?)
-                  _QuietLine(
-                    key: const Key('live-call-message-line'),
-                    icon: _controller.status == LiveCallStatus.failed
-                        ? Icons.error_outline
-                        : Icons.info_outline,
-                    error: _controller.status == LiveCallStatus.failed,
-                    child: Text(text, key: const Key('live-call-message')),
-                  ),
-                if (live && _controller.routeProblem)
-                  _RouteProblemLine(
-                    route: _controller.outputRoute,
-                    headsetAvailable:
-                        _controller.availableRoutes.contains('bluetooth') ||
-                        _controller.availableRoutes.contains('headset'),
-                    onUseSpeaker: () => unawaited(_controller.useSpeaker()),
-                    onRetry: () => unawaited(_controller.retryRoute()),
-                    onUseHeadset: () => unawaited(
-                      _controller.selectRoute(
-                        _controller.availableRoutes.contains('bluetooth')
-                            ? 'bluetooth'
-                            : 'headset',
+                  if (_showTranscript(
+                    live: live,
+                    connecting: connecting,
+                    lines: lines.length,
+                    hasCrisis: crisis != null,
+                  ))
+                    Expanded(
+                      flex: keyboardOpen ? 4 : 6,
+                      child: _Transcript(
+                        lines: lines,
+                        crisisGuidance: crisis,
+                        liveLine: _controller.liveCaptionLine,
+                        waitingForWords: waitingForWords,
                       ),
                     ),
+                  RevealTransition(
+                    visible: _controller.message != null,
+                    child: _controller.message != null
+                        ? _QuietLine(
+                            key: const Key('live-call-message-line'),
+                            icon: _controller.status == LiveCallStatus.failed
+                                ? Icons.error_outline
+                                : Icons.info_outline,
+                            error: _controller.status == LiveCallStatus.failed,
+                            child: Text(
+                              _controller.message!,
+                              key: const Key('live-call-message'),
+                            ),
+                          )
+                        : const SizedBox.shrink(),
                   ),
-                if (live && _controller.replyStalled)
-                  _StallLine(
-                    onAskAgain: _controller.dismissStall,
-                    onReconnect: () => unawaited(_controller.reconnect()),
+                  RevealTransition(
+                    visible: live && _controller.routeProblem,
+                    child: live && _controller.routeProblem
+                        ? _RouteProblemLine(
+                            key: const Key('route-problem-line'),
+                            route: _controller.outputRoute,
+                            headsetAvailable:
+                                _controller.availableRoutes.contains(
+                                  'bluetooth',
+                                ) ||
+                                _controller.availableRoutes.contains('headset'),
+                            onUseSpeaker: () =>
+                                unawaited(_controller.useSpeaker()),
+                            onRetry: () => unawaited(_controller.retryRoute()),
+                            onUseHeadset: () => unawaited(
+                              _controller.selectRoute(
+                                _controller.availableRoutes.contains(
+                                      'bluetooth',
+                                    )
+                                    ? 'bluetooth'
+                                    : 'headset',
+                              ),
+                            ),
+                          )
+                        : const SizedBox.shrink(),
                   ),
-                if (live && _controller.headsetAvailableWhileOnSpeaker)
-                  _HeadsetOffer(
-                    bluetooth: _controller.availableRoutes.contains(
-                      'bluetooth',
+                  RevealTransition(
+                    visible: live && _controller.replyStalled,
+                    child: live && _controller.replyStalled
+                        ? _StallLine(
+                            key: const Key('stall-line'),
+                            onAskAgain: _controller.dismissStall,
+                            onReconnect: () =>
+                                unawaited(_controller.reconnect()),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                  RevealTransition(
+                    visible: live && _controller.headsetAvailableWhileOnSpeaker,
+                    child: live && _controller.headsetAvailableWhileOnSpeaker
+                        ? _HeadsetOffer(
+                            key: const Key('headset-offer'),
+                            bluetooth: _controller.availableRoutes.contains(
+                              'bluetooth',
+                            ),
+                            onSwitch: () => unawaited(
+                              _controller.selectRoute(
+                                _controller.availableRoutes.contains(
+                                      'bluetooth',
+                                    )
+                                    ? 'bluetooth'
+                                    : 'headset',
+                              ),
+                            ),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                  if (!inCall)
+                    _ContinuityChoice(
+                      settings: continuity,
+                      onContinue: (offer) =>
+                          unawaited(_startCall(resume: offer)),
+                      onStartNew: () => unawaited(_startCall()),
+                      onRetryLoad: () => unawaited(continuity.refreshOffer()),
                     ),
-                    onSwitch: () => unawaited(
-                      _controller.selectRoute(
-                        _controller.availableRoutes.contains('bluetooth')
-                            ? 'bluetooth'
-                            : 'headset',
-                      ),
-                    ),
+                  AnimatedSwitcher(
+                    duration: MediaQuery.disableAnimationsOf(context)
+                        ? Duration.zero
+                        : CompanionTheme.transition,
+                    transitionBuilder: (child, anim) =>
+                        softSwitcherTransition(child, anim),
+                    child: inCall
+                        ? _AutoHideChrome(
+                            key: const ValueKey('in-call-chrome'),
+                            visible: chromeVisible,
+                            hiddenOffset: const Offset(0, 0.14),
+                            child: controls,
+                          )
+                        : KeyedSubtree(
+                            key: const ValueKey('idle-chrome'),
+                            child: controls,
+                          ),
                   ),
-                if (!live && !connecting)
-                  _ContinuityChoice(
-                    settings: continuity,
-                    onContinue: (offer) => unawaited(_startCall(resume: offer)),
-                    onStartNew: () => unawaited(_startCall()),
-                    onRetryLoad: () => unawaited(continuity.refreshOffer()),
+                  RevealTransition(
+                    visible: showComposer,
+                    beginOffset: const Offset(0, 0.12),
+                    child: showComposer
+                        ? _Composer(
+                            key: const ValueKey('call-composer'),
+                            muted: _controller.muted,
+                            onSend: _controller.sendTypedMessage,
+                          )
+                        : const SizedBox.shrink(),
                   ),
-                _Controls(
-                  idle: _controller.status == LiveCallStatus.idle,
-                  live: live,
-                  connecting: connecting,
-                  muted: _controller.muted,
-                  route: live ? _controller.outputRoute : null,
-                  inputRoute: _controller.inputRoute,
-                  typing: showComposer,
-                  echoLimited: _controller.echoLimited,
-                  hapticsAvailable: _controller.hapticsAvailable,
-                  hapticsEnabled: _controller.hapticsEnabled,
-                  onRoute: _pickRoute,
-                  onMute: () => unawaited(_mute()),
-                  onEnd: _end,
-                  onToggleTyping: () => setState(() => _typing = !_typing),
-                  onToggleHaptics: () => unawaited(
-                    _controller.setHapticsEnabled(!_controller.hapticsEnabled),
-                  ),
-                  onRetry: () => unawaited(_startCall(resume: _resumeOffer)),
-                ),
-                if (showComposer)
-                  _Composer(
-                    muted: _controller.muted,
-                    onSend: _controller.sendTypedMessage,
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
         );
@@ -368,13 +589,46 @@ class _LiveCallScreenState extends ConsumerState<LiveCallScreen>
   }
 }
 
-const _privacyCopy =
-    'Microphone audio and typed call messages go to Google’s Gemini Live '
-    'service via a short-lived session token so the companion can answer. '
-    'This app keeps no audio recording, and the in-call transcript is cleared '
-    'when you leave. Only if you opt in to voice continuity in Settings -> '
-    'Privacy does the server keep a short text excerpt of your latest exchange '
-    'for up to 30 days.';
+/// Fades call controls out smoothly and blocks accidental taps while hidden.
+class _AutoHideChrome extends StatelessWidget {
+  const _AutoHideChrome({
+    required this.visible,
+    required this.child,
+    this.hiddenOffset = Offset.zero,
+    super.key,
+  });
+
+  final bool visible;
+  final Widget child;
+  final Offset hiddenOffset;
+
+  @override
+  Widget build(BuildContext context) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final duration = reduceMotion ? Duration.zero : CompanionTheme.transition;
+    return IgnorePointer(
+      ignoring: !visible,
+      child: ExcludeSemantics(
+        excluding: !visible,
+        child: AnimatedSlide(
+          offset: visible || reduceMotion ? Offset.zero : hiddenOffset,
+          duration: duration,
+          curve: Curves.easeOutCubic,
+          child: AnimatedScale(
+            scale: visible || reduceMotion ? 1.0 : 0.94,
+            duration: duration,
+            curve: Curves.easeOutCubic,
+            child: AnimatedOpacity(
+              opacity: visible ? 1 : 0,
+              duration: duration,
+              child: child,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 const _backgroundCopy =
     'The call ended because the app went to the '
@@ -1362,7 +1616,13 @@ class _TranscriptState extends State<_Transcript> {
   bool _following = true;
   bool _hadCrisis = false;
   int _lastSignature = 0;
+  double? _lockedViewportHeight;
+  double? _lastViewportHeight;
+  Timer? _selectionTimer;
+  int? _selected;
 
+  static const int _recentVisibleCount = 4;
+  static const Duration _actionHideDelay = Duration(seconds: 4);
   static const double _bottomSlack = 48;
 
   @override
@@ -1374,6 +1634,7 @@ class _TranscriptState extends State<_Transcript> {
 
   @override
   void dispose() {
+    _selectionTimer?.cancel();
     _scroll.dispose();
     super.dispose();
   }
@@ -1381,18 +1642,24 @@ class _TranscriptState extends State<_Transcript> {
   void _onScroll() {
     if (!_scroll.hasClients) return;
     final position = _scroll.position;
-    final atBottom = position.maxScrollExtent - position.pixels <= _bottomSlack;
+    final slack = position.maxScrollExtent <= 0
+        ? 0.0
+        : math.min(_bottomSlack, position.maxScrollExtent * 0.4);
+    final atBottom = position.maxScrollExtent - position.pixels <= slack;
     // Only a person's drag can stop following; a content change that briefly
     // leaves the view above the end must not.
     if (atBottom != _following &&
         (atBottom || position.userScrollDirection != ScrollDirection.idle)) {
-      setState(() => _following = atBottom);
+      setState(() {
+        _following = atBottom;
+        _lockedViewportHeight = atBottom ? null : _lastViewportHeight;
+      });
     }
   }
 
   int _signature() {
     final lines = widget.lines;
-    var hash = Object.hash(lines.length, widget.waitingForWords);
+    var hash = Object.hash(lines.length, widget.waitingForWords, _selected);
     for (final line in lines) {
       hash = Object.hash(hash, line.text.length, line.interim);
     }
@@ -1409,6 +1676,10 @@ class _TranscriptState extends State<_Transcript> {
     final changed = signature != _lastSignature;
     _lastSignature = signature;
     if (!crisisAppeared && !(changed && _following)) return;
+    _scheduleJump(crisisAppeared: crisisAppeared);
+  }
+
+  void _scheduleJump({bool crisisAppeared = false}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scroll.hasClients) return;
       if (crisisAppeared) {
@@ -1416,6 +1687,7 @@ class _TranscriptState extends State<_Transcript> {
         _scroll.jumpTo(0);
         return;
       }
+      if (!_following) return;
       // Jumps rather than animates, so no long motion is left running and
       // rapid interim updates never queue scroll animations.
       _scroll.jumpTo(_scroll.position.maxScrollExtent);
@@ -1423,82 +1695,178 @@ class _TranscriptState extends State<_Transcript> {
   }
 
   void _jumpToNewest() {
-    setState(() => _following = true);
+    setState(() {
+      _following = true;
+      _lockedViewportHeight = null;
+    });
+    _scheduleJump();
     if (!_scroll.hasClients) return;
     _scroll.jumpTo(_scroll.position.maxScrollExtent);
   }
 
-  int? _selected;
+  void _toggleSelected(int lineId) {
+    _selectionTimer?.cancel();
+    if (_selected == lineId) {
+      setState(() => _selected = null);
+      return;
+    }
+    setState(() => _selected = lineId);
+    _selectionTimer = Timer(_actionHideDelay, () {
+      if (!mounted) return;
+      setState(() => _selected = null);
+    });
+    _scheduleJump();
+  }
+
+  List<LiveCallLine> _recentTail(
+    List<LiveCallLine> lines,
+    bool showHearingRow,
+  ) {
+    final combined = <LiveCallLine>[
+      ...lines,
+      if (showHearingRow)
+        const LiveCallLine(
+          fromUser: true,
+          text: 'Hearing you…',
+          interim: true,
+        ),
+    ];
+    final start = math.max(0, combined.length - _recentVisibleCount);
+    return combined.sublist(start);
+  }
+
+  double _measureLineHeight(
+    BuildContext context,
+    LiveCallLine line,
+    double viewportWidth, {
+    required bool selected,
+  }) {
+    final theme = Theme.of(context);
+    final style = DefaultTextStyle.of(context).style.merge(
+      line.fromUser
+          ? theme.textTheme.bodyLarge?.copyWith(height: 1.4)
+          : theme.textTheme.bodyLarge?.copyWith(
+              fontFamily: CompanionTheme.serifFamily,
+              height: 1.45,
+            ),
+    );
+    final maxRowWidth = math.min(
+      math.max(1.0, viewportWidth - 48),
+      MediaQuery.sizeOf(context).width * (line.fromUser ? 0.78 : 0.9),
+    );
+    final maxTextWidth = math.max(1.0, maxRowWidth - (line.typed ? 20.0 : 0.0));
+    final painter = TextPainter(
+      text: TextSpan(text: line.text, style: style),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout(maxWidth: maxTextWidth);
+    // 14 px bottom spacing on _TranscriptLine, plus 48 px compact action row.
+    return painter.height + 14.0 + (selected ? 48.0 : 0.0);
+  }
 
   @override
   Widget build(BuildContext context) {
     final lines = widget.lines;
     final showCaption = !_following && lines.isNotEmpty;
     final showHearingRow = widget.waitingForWords;
+    final messageCount = lines.length + (showHearingRow ? 1 : 0);
     final itemCount =
-        (widget.crisisGuidance == null ? 0 : 1) +
-        lines.length +
-        (showHearingRow ? 1 : 0);
+        (widget.crisisGuidance == null ? 0 : 1) + messageCount;
     // No panel, no border: words float on the page and fade out at the top.
     return Column(
       children: [
         Expanded(
-          child: ShaderMask(
-            blendMode: BlendMode.dstIn,
-            shaderCallback: (rect) => const LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [Colors.transparent, Colors.black],
-              stops: [0, 0.16],
-            ).createShader(rect),
-            child: ListView.builder(
-              key: const Key('live-call-transcript'),
-              controller: _scroll,
-              padding: const EdgeInsets.fromLTRB(24, 20, 24, 8),
-              itemCount: itemCount,
-              itemBuilder: (context, index) {
-                if (widget.crisisGuidance case final guidance?) {
-                  if (index == 0) {
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 16),
-                      child: CrisisReplyCard(guidance: guidance),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              double? cappedHeight;
+              if (widget.crisisGuidance == null &&
+                  messageCount > _recentVisibleCount) {
+                if (!_following && _lockedViewportHeight != null) {
+                  cappedHeight = math.min(
+                    constraints.maxHeight,
+                    _lockedViewportHeight!,
+                  );
+                } else {
+                  var height = 8.0;
+                  for (final item in _recentTail(lines, showHearingRow)) {
+                    final selected =
+                        !item.fromUser && !item.interim && _selected == item.id;
+                    height += _measureLineHeight(
+                      context,
+                      item,
+                      constraints.maxWidth,
+                      selected: selected,
                     );
                   }
-                  index -= 1;
+                  cappedHeight = math.min(constraints.maxHeight, height);
                 }
-                if (index == lines.length && showHearingRow) {
-                  // Same user caption row used by live words; replaced in place
-                  // as soon as the first valid words arrive.
-                  return const _TranscriptLine(
-                    key: Key('live-call-active-user-row'),
-                    line: LiveCallLine(
-                      fromUser: true,
-                      text: 'Hearing you…',
-                      interim: true,
-                    ),
-                    captionKey: Key('live-call-caption'),
-                  );
-                }
-                final line = lines[index];
-                final isLiveUserLine =
-                    widget.liveLine != null && line.id == widget.liveLine!.id;
-                return _TranscriptLine(
-                  key: isLiveUserLine
-                      ? const Key('live-call-active-user-row')
-                      : ValueKey('live-call-line-${line.id}'),
-                  line: line,
-                  captionKey:
-                      isLiveUserLine ? const Key('live-call-caption') : null,
-                  selected: _selected == line.id,
-                  onTap: line.fromUser || line.interim
-                      ? null
-                      : () => setState(
-                          () =>
-                              _selected = _selected == line.id ? null : line.id,
+              }
+              _lastViewportHeight = cappedHeight ?? constraints.maxHeight;
+              final fadeTop = cappedHeight == null || !_following;
+              final listView = ShaderMask(
+                blendMode: BlendMode.dstIn,
+                shaderCallback: (rect) => LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: fadeTop
+                      ? const [Colors.transparent, Colors.black]
+                      : const [Colors.black, Colors.black],
+                  stops: const [0, 0.16],
+                ).createShader(rect),
+                child: ListView.builder(
+                  key: const Key('live-call-transcript'),
+                  controller: _scroll,
+                  padding: const EdgeInsets.fromLTRB(24, 20, 24, 8),
+                  itemCount: itemCount,
+                  itemBuilder: (context, index) {
+                    if (widget.crisisGuidance case final guidance?) {
+                      if (index == 0) {
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 16),
+                          child: CrisisReplyCard(guidance: guidance),
+                        );
+                      }
+                      index -= 1;
+                    }
+                    if (index == lines.length && showHearingRow) {
+                      // Same user caption row used by live words; replaced in
+                      // place as soon as the first valid words arrive.
+                      return const _TranscriptLine(
+                        key: Key('live-call-active-user-row'),
+                        line: LiveCallLine(
+                          fromUser: true,
+                          text: 'Hearing you…',
+                          interim: true,
                         ),
-                );
-              },
-            ),
+                        captionKey: Key('live-call-caption'),
+                      );
+                    }
+                    final line = lines[index];
+                    final isLiveUserLine =
+                        widget.liveLine != null &&
+                        line.id == widget.liveLine!.id;
+                    return _TranscriptLine(
+                      key: isLiveUserLine
+                          ? const Key('live-call-active-user-row')
+                          : ValueKey('live-call-line-${line.id}'),
+                      line: line,
+                      captionKey: isLiveUserLine
+                          ? const Key('live-call-caption')
+                          : null,
+                      selected: _selected == line.id,
+                      onTap: line.fromUser || line.interim
+                          ? null
+                          : () => _toggleSelected(line.id),
+                    );
+                  },
+                ),
+              );
+              if (cappedHeight == null) return listView;
+              return Align(
+                alignment: Alignment.topCenter,
+                child: SizedBox(height: cappedHeight, child: listView),
+              );
+            },
           ),
         ),
         if (showCaption)
@@ -1841,20 +2209,35 @@ class _RoundButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    return IconButton(
-      tooltip: tooltip,
-      onPressed: onPressed,
-      style: IconButton.styleFrom(
-        backgroundColor: background,
-        foregroundColor: foreground,
-        disabledBackgroundColor: background.withValues(alpha: 0.4),
-        fixedSize: Size.square(size),
-        shape: const CircleBorder(),
-      ),
-      iconSize: size * 0.42,
-      icon: AnimatedSwitcher(
+    return PressScale(
+      enabled: onPressed != null,
+      child: AnimatedContainer(
         duration: reduceMotion ? Duration.zero : CompanionTheme.transition,
-        child: Icon(icon, key: ValueKey(icon)),
+        curve: Curves.easeOutCubic,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: onPressed == null
+              ? background.withValues(alpha: 0.4)
+              : background,
+        ),
+        child: IconButton(
+          tooltip: tooltip,
+          onPressed: onPressed,
+          style: IconButton.styleFrom(
+            backgroundColor: Colors.transparent,
+            foregroundColor: foreground,
+            disabledBackgroundColor: Colors.transparent,
+            fixedSize: Size.square(size),
+            shape: const CircleBorder(),
+          ),
+          iconSize: size * 0.42,
+          icon: AnimatedSwitcher(
+            duration: reduceMotion ? Duration.zero : CompanionTheme.transition,
+            transitionBuilder: (child, anim) =>
+                ScaleTransition(scale: anim, child: child),
+            child: Icon(icon, key: ValueKey(icon)),
+          ),
+        ),
       ),
     );
   }
@@ -1915,6 +2298,7 @@ class _RouteProblemLine extends StatelessWidget {
     this.headsetAvailable = false,
     this.onRetry,
     this.onUseHeadset,
+    super.key,
   });
 
   final String route;
@@ -1964,7 +2348,11 @@ class _RouteProblemLine extends StatelessWidget {
 
 /// A request got no reply for a while.
 class _StallLine extends StatelessWidget {
-  const _StallLine({required this.onAskAgain, required this.onReconnect});
+  const _StallLine({
+    required this.onAskAgain,
+    required this.onReconnect,
+    super.key,
+  });
 
   final VoidCallback onAskAgain;
   final VoidCallback onReconnect;
@@ -1994,7 +2382,11 @@ class _StallLine extends StatelessWidget {
 /// A headset is available while the person chose the phone speaker: the call
 /// stays where they put it, with a one-tap switch.
 class _HeadsetOffer extends StatelessWidget {
-  const _HeadsetOffer({required this.bluetooth, required this.onSwitch});
+  const _HeadsetOffer({
+    required this.bluetooth,
+    required this.onSwitch,
+    super.key,
+  });
 
   final bool bluetooth;
   final VoidCallback onSwitch;
@@ -2018,7 +2410,7 @@ class _HeadsetOffer extends StatelessWidget {
 /// Type on the same call. Opened from the keyboard control; usable while the
 /// microphone is muted.
 class _Composer extends StatefulWidget {
-  const _Composer({required this.muted, required this.onSend});
+  const _Composer({required this.muted, required this.onSend, super.key});
 
   final bool muted;
   final Future<bool> Function(String text) onSend;

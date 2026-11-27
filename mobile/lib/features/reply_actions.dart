@@ -4,8 +4,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/motion.dart';
 import '../core/read_aloud.dart';
 import '../core/reply_feedback.dart';
+import '../core/reply_language.dart';
 import '../core/worker_api.dart';
 
 /// Native share sheet for plain text (Android `ACTION_SEND` chooser).
@@ -58,6 +60,7 @@ class ReplyActions extends ConsumerWidget {
         ref.watch(replyRatingsProvider.select((m) => m[replyId])) ??
         ReplyRating.none;
     final size = compact ? 18.0 : 20.0;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     Widget button({
       required String key,
       required IconData icon,
@@ -66,21 +69,30 @@ class ReplyActions extends ConsumerWidget {
       bool? selected,
     }) {
       final active = selected ?? false;
-      final child = IconButton(
-        key: Key('reply-$key-$replyId'),
-        tooltip: tooltip,
-        onPressed: onPressed,
-        isSelected: selected,
-        iconSize: size,
-        visualDensity: VisualDensity.compact,
-        // 48 dp targets; a light green wash marks pressed and selected.
-        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-        color: active ? colors.primary : colors.onSurfaceVariant,
-        style: IconButton.styleFrom(
-          backgroundColor: active ? _actionGreen(colors) : null,
-          highlightColor: _actionGreen(colors),
+      final child = PressScale(
+        child: IconButton(
+          key: Key('reply-$key-$replyId'),
+          tooltip: tooltip,
+          onPressed: onPressed,
+          isSelected: selected,
+          iconSize: size,
+          visualDensity: VisualDensity.compact,
+          // 48 dp targets; a light green wash marks pressed and selected.
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+          color: active ? colors.primary : colors.onSurfaceVariant,
+          style: IconButton.styleFrom(
+            backgroundColor: active ? _actionGreen(colors) : null,
+            highlightColor: _actionGreen(colors),
+          ),
+          icon: AnimatedSwitcher(
+            duration: reduceMotion
+                ? Duration.zero
+                : const Duration(milliseconds: 160),
+            transitionBuilder: (node, anim) =>
+                ScaleTransition(scale: anim, child: node),
+            child: Icon(icon, key: ValueKey(icon)),
+          ),
         ),
-        icon: Icon(icon),
       );
       if (selected == null) return child;
       return Semantics(toggled: active, child: child);
@@ -142,7 +154,13 @@ class ReplyActions extends ConsumerWidget {
                     : 'Read aloud',
                 () {
                   Navigator.of(context).pop();
-                  unawaited(reader.toggle(replyId, text));
+                  unawaited(
+                    reader.toggle(
+                      replyId,
+                      text,
+                      language: ref.read(replyLanguageProvider),
+                    ),
+                  );
                 },
                 selected: playing,
               ),

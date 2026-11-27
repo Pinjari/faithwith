@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app.dart';
 import 'first_use_notice.dart';
 import 'live_call/voice_continuity.dart';
+import 'reply_language.dart';
 import 'subscription.dart';
 import 'worker_api.dart';
 
@@ -138,6 +139,7 @@ class _AuthGateState extends State<AuthGate> {
           key: ValueKey(user.uid),
           overrides: [
             currentUidProvider.overrideWith((ref) => user.uid),
+            selectedReplyLanguageProvider.overrideWith((ref) => null),
             firstUseNoticeStoreProvider.overrideWith(
               (ref) => FileFirstUseNoticeStore(
                 fileName: 'chat_privacy_v2_${Uri.encodeComponent(user.uid)}',
@@ -176,7 +178,7 @@ class _AuthGateState extends State<AuthGate> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  'Christian Companion',
+                  'Faith With',
                   style: Theme.of(context).textTheme.headlineMedium,
                 ),
                 const SizedBox(height: 20),

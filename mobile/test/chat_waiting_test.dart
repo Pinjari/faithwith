@@ -24,6 +24,7 @@ class _SlowWorker extends FakeWorkerApi {
     String? conversationId,
     String? mood,
     String? language,
+    String? clientTurnId,
   }) {
     chatCalls++;
     final completer = Completer<Json>();

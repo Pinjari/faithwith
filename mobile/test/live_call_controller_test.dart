@@ -1254,6 +1254,39 @@ void main() {
       controller.dispose();
     });
 
+    test(
+      'a verified caption citation keeps the call active and the reply guarded',
+      () async {
+        final controller = build();
+        await controller.start();
+        transport().emit(
+          const LiveCallModelSpeech(
+            'Paul encourages us to pray with thanksgiving.',
+            finished: true,
+            turnId: 1,
+            verifiedCitation: 'Philippians 4:6-7 (BSB)',
+          ),
+        );
+        await pumpEventQueue();
+        expect(controller.status, LiveCallStatus.active);
+        expect(
+          controller.lines.last.text,
+          startsWith('Philippians 4:6-7 (BSB).'),
+        );
+        transport().emit(
+          const LiveCallModelSpeech(
+            'I am the Lord your God.',
+            finished: true,
+            turnId: 2,
+            verifiedCitation: 'Philippians 4:6-7 (BSB)',
+          ),
+        );
+        await pumpEventQueue();
+        expect(controller.status, LiveCallStatus.ended);
+        controller.dispose();
+      },
+    );
+
     test('divine impersonation ends the call', () async {
       final controller = build();
       await controller.start();

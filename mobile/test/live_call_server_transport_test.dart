@@ -4,15 +4,132 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:christian_companion_app/core/live_call/live_call_controller.dart';
+import 'package:christian_companion_app/core/live_call/live_call_reviewed_replies.dart';
 import 'package:christian_companion_app/core/live_call/live_call_server_transport.dart';
 import 'package:christian_companion_app/core/live_call/live_call_transport.dart';
 import 'package:christian_companion_app/core/worker_api.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/fakes.dart';
 
 void main() {
+  testWidgets('a cited reply longer than the old WAV cap is accepted', (
+    tester,
+  ) async {
+    const channel = MethodChannel('christian_companion/live_reviewed_speech');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final wav = ByteData(44 + 24000 * 2 * 22);
+    for (final (offset, tag) in [
+      (0, 'RIFF'),
+      (8, 'WAVE'),
+      (12, 'fmt '),
+      (36, 'data'),
+    ]) {
+      for (var i = 0; i < tag.length; i++) {
+        wav.setUint8(offset + i, tag.codeUnitAt(i));
+      }
+    }
+    wav.setUint32(4, wav.lengthInBytes - 8, Endian.little);
+    wav.setUint32(16, 16, Endian.little);
+    wav.setUint16(20, 1, Endian.little);
+    wav.setUint16(22, 1, Endian.little);
+    wav.setUint32(24, 24000, Endian.little);
+    wav.setUint16(34, 16, Endian.little);
+    wav.setUint32(40, wav.lengthInBytes - 44, Endian.little);
+    messenger.setMockMethodCallHandler(
+      channel,
+      (call) async => wav.buffer.asUint8List(),
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final audio = await LiveCallReviewedReplies.android(FakeWorkerApi())
+        .synthesize('Philippians chapter 4.');
+    expect(audio, hasLength(24000 * 2 * 22));
+  });
+
+  test('manual voice turns use four local replies before sending context to Gemini', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final upstream = <Map<String, dynamic>>[];
+    final handoff = Completer<String>();
+    server.listen((request) async {
+      final socket = await WebSocketTransformer.upgrade(request);
+      socket.listen((raw) {
+        final message = jsonDecode(raw as String) as Map<String, dynamic>;
+        if (message.containsKey('setup')) {
+          socket.add(jsonEncode({'setupComplete': {}}));
+        } else {
+          upstream.add(message);
+          if (message case {
+            'clientContent': {
+              'turns': [{'parts': [{'text': final String text}]}],
+            },
+          }) {
+            handoff.complete(text);
+          }
+        }
+      });
+    });
+    const starter = LiveReviewedStarter(
+      'What does the Bible say about worry and anxiety?',
+      [
+        'Reviewed answer one',
+        'Reviewed answer two',
+        'Reviewed answer three',
+        'Reviewed answer four',
+      ],
+      'Philippians 4:6-7',
+    );
+    final spoken = <String>[];
+    final transport = ServerLiveCallTransport(
+      endpoint: 'ws://${server.address.address}:${server.port}',
+      sessionFactory: () async => ServerLiveCallSession(
+        token: 'test',
+        model: 'test-model',
+        manualActivity: true,
+        newSessionExpireTime: DateTime.utc(2026),
+        expireTime: DateTime.utc(2026),
+      ),
+      reviewedReplies: LiveCallReviewedReplies(
+        lookup: (text) async => text == starter.question ? starter : null,
+        transcribe: (_) async => starter.question,
+        synthesize: (text) async {
+          spoken.add(text);
+          return Uint8List(32);
+        },
+      ),
+    );
+    addTearDown(transport.close);
+    final received = <LiveCallEvent>[];
+    final subscription = transport.events.listen(received.add);
+    addTearDown(subscription.cancel);
+    await transport.connect();
+    for (var i = 0; i < 5; i++) {
+      await transport.sendActivityStart();
+      await transport.sendAudio(Uint8List(32));
+      await transport.sendActivityEnd();
+    }
+    final text = await handoff.future.timeout(const Duration(seconds: 1));
+    expect(upstream, hasLength(1));
+    expect(
+      spoken.toSet(),
+      starter.variants
+          .map((v) => 'Philippians chapter 4, verses 6 to 7. $v')
+          .toSet(),
+    );
+    expect(received.whereType<LiveCallAudio>(), hasLength(4));
+    expect(received.whereType<LiveCallTurnComplete>(), hasLength(4));
+    expect(text, contains(starter.question));
+    final captions = received.whereType<LiveCallModelSpeech>().toList();
+    expect(
+      captions.map((e) => e.verifiedCitation),
+      everyElement('Philippians 4:6-7 (BSB)'),
+    );
+    expect(text, contains(jsonEncode(captions.map((e) => e.text).toList())));
+  });
+
   test(
     'transport selector uses the private server mode by default contract',
     () {
@@ -269,7 +386,8 @@ class _SessionApi extends WorkerApi {
     bool requestManualActivity = false,
     String? voice,
     String? resumeId,
-    bool capture = false,n
+    bool capture = false,
+    n,
   }) async {
     calls++;
     manualRequests.add(requestManualActivity);

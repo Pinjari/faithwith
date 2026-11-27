@@ -199,6 +199,9 @@ class FakeLiveCallAudioSink implements LiveCallAudioSink {
   @override
   void Function(int? turnId)? onAudibleStart;
 
+  @override
+  void Function(int turnId, int playedMs)? onPlaybackProgress;
+
   /// Playback turns announced with [beginReply], in order.
   final List<int> replyStarts = [];
 
@@ -216,6 +219,12 @@ class FakeLiveCallAudioSink implements LiveCallAudioSink {
   void audible([int? turnId]) => onAudibleStart?.call(turnId);
   void audibleCurrent() =>
       onAudibleStart?.call(replyStarts.isEmpty ? null : replyStarts.last);
+
+  void progress(int turnId, int playedMs) =>
+      onPlaybackProgress?.call(turnId, playedMs);
+  void progressCurrent(int playedMs) {
+    if (replyStarts.isNotEmpty) onPlaybackProgress?.call(replyStarts.last, playedMs);
+  }
 
   void drain(int turnId) => onPlaybackDrained?.call(turnId);
 

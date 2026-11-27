@@ -15,3 +15,4 @@ ios/Pods/
 ios/Flutter/ephemeral/
 *.log
 /Claude outputs/
+/.playwright-mcp/

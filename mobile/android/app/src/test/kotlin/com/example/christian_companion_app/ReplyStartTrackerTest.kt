@@ -54,4 +54,17 @@ class ReplyStartTrackerTest {
         repeat(100) { assertNull(tracker.poll(2400)) }
         assertEquals(true, tracker.pending())
     }
+
+    @Test
+    fun progressTracksConsumedFramesAfterAudibleAndClearsOnReset() {
+        val tracker = ReplyStartTracker()
+        tracker.begin(11, 2400)
+        // Before audible start, no progress is reported.
+        assertNull(tracker.progress(2400))
+        assertEquals(11, tracker.poll(2401))
+        assertEquals(11 to 1L, tracker.progress(2401))
+        assertEquals(11 to 12000L, tracker.progress(14400))
+        tracker.reset()
+        assertNull(tracker.progress(20000))
+    }
 }

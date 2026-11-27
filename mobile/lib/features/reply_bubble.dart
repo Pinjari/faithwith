@@ -2,7 +2,9 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../core/motion.dart';
 import '../core/theme.dart';
+import '../core/typing_reveal.dart';
 import '../core/worker_api.dart';
 import 'translation_badge.dart';
 
@@ -24,6 +26,9 @@ class ReplyBubble extends StatefulWidget {
     this.onLongPress,
     this.timestampLabel,
     this.timestampRevealDuration = const Duration(seconds: 2),
+    this.animateTyping = false,
+    this.onTypingProgress,
+    this.onTypingComplete,
     super.key,
   });
 
@@ -44,6 +49,18 @@ class ReplyBubble extends StatefulWidget {
   /// How long a tapped timestamp remains visible before hiding automatically.
   final Duration timestampRevealDuration;
 
+  /// When true on a newly arrived assistant reply, reveals words progressively
+  /// like typed output instead of appearing all at once.
+  final bool animateTyping;
+
+  /// Called when another word becomes visible during typing so the feed can
+  /// keep the newest lines in view.
+  final VoidCallback? onTypingProgress;
+
+  /// Called once when the typing animation completes (or skips under reduced
+  /// motion).
+  final VoidCallback? onTypingComplete;
+
   /// Corner radius of user message containers.
   static const double radius = 20;
   static const double tail = 6;
@@ -52,9 +69,92 @@ class ReplyBubble extends StatefulWidget {
   State<ReplyBubble> createState() => _ReplyBubbleState();
 }
 
-class _ReplyBubbleState extends State<ReplyBubble> {
+class _ReplyBubbleState extends State<ReplyBubble>
+    with SingleTickerProviderStateMixin {
   bool _showTimestamp = false;
   Timer? _hideTimer;
+  AnimationController? _typeController;
+  bool _typingDone = true;
+  bool _typingStarted = false;
+  bool _notifiedComplete = false;
+  String _visibleText = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _initTyping();
+  }
+
+  void _initTyping() {
+    if (widget.animateTyping && !widget.fromUser && widget.text.isNotEmpty) {
+      _typingDone = false;
+      _typingStarted = false;
+      _notifiedComplete = false;
+      _visibleText = '';
+      final ms = (widget.text.length * 16).clamp(320, 2800);
+      _typeController ??= AnimationController(
+        vsync: this,
+        duration: Duration(milliseconds: ms),
+      )
+        ..addListener(_onTypeTick)
+        ..addStatusListener(_onTypeStatus);
+      _typeController!.duration = Duration(milliseconds: ms);
+    } else {
+      _typingDone = true;
+      _visibleText = widget.text;
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_typingDone || _typeController == null) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _completeTypingImmediately(notifyPostFrame: true);
+      return;
+    }
+    if (!_typingStarted) {
+      _typingStarted = true;
+      _typeController!.forward(from: 0);
+    }
+  }
+
+  void _completeTypingImmediately({required bool notifyPostFrame}) {
+    _typeController?.stop();
+    _typingDone = true;
+    _visibleText = widget.text;
+    if (!_notifiedComplete) {
+      _notifiedComplete = true;
+      if (notifyPostFrame) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) widget.onTypingComplete?.call();
+        });
+      } else {
+        widget.onTypingComplete?.call();
+      }
+    }
+  }
+
+  void _onTypeTick() {
+    if (!mounted || _typingDone || _typeController == null) return;
+    final next = revealTextAtFraction(widget.text, _typeController!.value);
+    if (next.length != _visibleText.length) {
+      setState(() => _visibleText = next);
+      widget.onTypingProgress?.call();
+    }
+  }
+
+  void _onTypeStatus(AnimationStatus status) {
+    if (!mounted || status != AnimationStatus.completed || _typingDone) return;
+    setState(() {
+      _typingDone = true;
+      _visibleText = widget.text;
+    });
+    if (!_notifiedComplete) {
+      _notifiedComplete = true;
+      widget.onTypingComplete?.call();
+    }
+  }
 
   void _revealTimestamp() {
     if (widget.timestampLabel == null) return;
@@ -76,11 +176,23 @@ class _ReplyBubbleState extends State<ReplyBubble> {
       _hideTimer?.cancel();
       _showTimestamp = false;
     }
+    if (!widget.animateTyping && !_typingDone) {
+      _typeController?.stop();
+      _typingDone = true;
+      _visibleText = widget.text;
+    } else if (widget.text != oldWidget.text) {
+      _typeController?.stop();
+      _typingDone = true;
+      _visibleText = widget.text;
+    }
   }
 
   @override
   void dispose() {
     _hideTimer?.cancel();
+    _typeController?.removeListener(_onTypeTick);
+    _typeController?.removeStatusListener(_onTypeStatus);
+    _typeController?.dispose();
     super.dispose();
   }
 
@@ -89,6 +201,7 @@ class _ReplyBubbleState extends State<ReplyBubble> {
     final screenWidth = MediaQuery.sizeOf(context).width;
     final visibleTimestamp = _showTimestamp ? widget.timestampLabel : null;
     final onTap = widget.timestampLabel == null ? null : _revealTimestamp;
+    final shownText = _typingDone ? widget.text : _visibleText;
     return widget.fromUser
         ? _UserBubble(
             text: widget.text,
@@ -97,12 +210,12 @@ class _ReplyBubbleState extends State<ReplyBubble> {
             maxWidth: (screenWidth * 0.78).clamp(220.0, 520.0),
           )
         : _CompanionMessage(
-            text: widget.text,
-            details: widget.details,
-            actions: widget.actions,
-            onLongPress: widget.onLongPress,
+            text: shownText,
+            details: _typingDone ? widget.details : null,
+            actions: _typingDone ? widget.actions : null,
+            onLongPress: _typingDone ? widget.onLongPress : null,
             visibleTimestamp: visibleTimestamp,
-            onTap: onTap,
+            onTap: _typingDone ? onTap : null,
             maxWidth: (screenWidth - 32).clamp(260.0, 680.0),
           );
   }
@@ -244,37 +357,65 @@ class _CompanionMessage extends StatelessWidget {
                     height: 1.55,
                   ),
                 ),
-                if (prayer is String && prayer.trim().isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: _PrayerCallout(prayer: prayer),
-                  ),
-                for (final citation in citations)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 10),
-                    child: CitationCard(
-                      reference: '${citation['reference']}',
-                      translation: '${citation['translation'] ?? 'BSB'}',
-                      excerpt: '${citation['excerpt']}',
-                    ),
-                  ),
-                if (actions != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Row(
-                      children: [
-                        ?actions,
-                        const Spacer(),
-                        AnimatedOpacity(
-                          duration: reducedMotion
-                              ? Duration.zero
-                              : const Duration(milliseconds: 150),
-                          opacity: visibleTimestamp == null ? 0 : 1,
-                          child: visibleTimestamp == null
-                              ? const SizedBox.shrink()
-                              : timestampText(visibleTimestamp!),
+                RevealTransition(
+                  visible: prayer is String && prayer.trim().isNotEmpty,
+                  alignment: AlignmentDirectional.centerStart,
+                  beginOffset: const Offset(0, 0.05),
+                  child: prayer is String && prayer.trim().isNotEmpty
+                      ? Padding(
+                          key: ValueKey('prayer-${prayer.hashCode}'),
+                          padding: const EdgeInsets.only(top: 12),
+                          child: _PrayerCallout(prayer: prayer),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+                RevealTransition(
+                  visible: citations.isNotEmpty,
+                  alignment: AlignmentDirectional.centerStart,
+                  beginOffset: const Offset(0, 0.05),
+                  child: citations.isEmpty
+                      ? const SizedBox.shrink()
+                      : Column(
+                          key: ValueKey('citations-${citations.length}'),
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (final citation in citations)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 10),
+                                child: CitationCard(
+                                  reference: '${citation['reference']}',
+                                  translation:
+                                      '${citation['translation'] ?? 'BSB'}',
+                                  excerpt: '${citation['excerpt']}',
+                                ),
+                              ),
+                          ],
                         ),
-                      ],
+                ),
+                if (actions != null)
+                  RevealTransition(
+                    visible: true,
+                    alignment: AlignmentDirectional.centerStart,
+                    beginOffset: const Offset(0, 0.06),
+                    child: Padding(
+                      key: const ValueKey('reply-actions-row'),
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Row(
+                        children: [
+                          ?actions,
+                          const Spacer(),
+                          AnimatedOpacity(
+                            duration: reducedMotion
+                                ? Duration.zero
+                                : const Duration(milliseconds: 150),
+                            opacity: visibleTimestamp == null ? 0 : 1,
+                            child: visibleTimestamp == null
+                                ? const SizedBox.shrink()
+                                : timestampText(visibleTimestamp!),
+                          ),
+                        ],
+                      ),
                     ),
                   )
                 else

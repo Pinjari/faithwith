@@ -4,7 +4,7 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="com.android.vending.BILLING" />
     <application
-        android:label="christian_companion_app"
+        android:label="Faith With"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
@@ -48,6 +48,9 @@
         <!-- Device text-to-speech for reading Chat replies aloud (flutter_tts). -->
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE"/>
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService"/>
         </intent>
         <!-- Open Terms, Privacy, and subscription management links in the system browser. -->
         <intent>

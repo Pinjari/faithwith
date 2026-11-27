@@ -135,6 +135,8 @@ class LiveAudioPlugin private constructor(
     private val rerouteTask = Runnable { submit { if (inCall && !released) applyRoute() } }
 
     private var lastHeadPosition = 0
+    private var lastProgressTurnId: Int? = null
+    private var lastProgressMs = -1
     // Playback start is tracked per reply (see ReplyStartTracker): Dart
     // announces each reply's boundary with `beginReply`, ordered with the
     // feeds on the worker, and gets one `speechAudible` with that reply's id.
@@ -204,6 +206,8 @@ class LiveAudioPlugin private constructor(
                         track = created
                         playedFrames.set(0)
                         lastHeadPosition = 0
+                        lastProgressTurnId = null
+                        lastProgressMs = -1
                         replyStart.reset()
                         playbackHeadBase.set(created.playbackHeadPosition)
                         playbackEpochGeneration.set(current)
@@ -261,6 +265,8 @@ class LiveAudioPlugin private constructor(
                 pendingDrainTurnId = null
                 playbackEpochGeneration.set(-1)
                 // The cancelled reply may never report a late start.
+                lastProgressTurnId = null
+                lastProgressMs = -1
                 replyStart.reset()
                 // Silence the device immediately on the calling thread. The flush
                 // itself runs on the worker, but pausing here means the interrupted
@@ -364,6 +370,8 @@ class LiveAudioPlugin private constructor(
             "release" -> {
                 generation++
                 queuedBytes.set(0)
+                lastProgressTurnId = null
+                lastProgressMs = -1
                 replyStart.reset()
                 submit {
                     releaseTrack()
@@ -910,6 +918,26 @@ class LiveAudioPlugin private constructor(
                     }
                 }
             }
+            val progress = replyStart.progress(consumed)
+            if (progress != null && !focusPaused && active.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                val (turnId, elapsedFrames) = progress
+                val playedMs = (elapsedFrames * 1000L / sampleRate).toInt()
+                if (turnId != lastProgressTurnId || playedMs > lastProgressMs) {
+                    lastProgressTurnId = turnId
+                    lastProgressMs = playedMs
+                    mainHandler.post {
+                        if (released) return@post
+                        try {
+                            channel.invokeMethod(
+                                PROGRESS_METHOD,
+                                mapOf("turnId" to turnId, "playedMs" to playedMs),
+                            )
+                        } catch (_: Throwable) {
+                            // The engine is gone; progress is best-effort.
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1122,6 +1150,7 @@ class LiveAudioPlugin private constructor(
         private const val CHANNEL_NAME = "christian_companion/live_audio"
         private const val FAILURE_METHOD = "playbackFailed"
         private const val AUDIBLE_METHOD = "speechAudible"
+        private const val PROGRESS_METHOD = "playbackProgress"
         private const val PLAYBACK_POLL_MS = 50L
         private const val STALL_MS = 1200L
         private const val IDLE_RETRY_MS = 5L

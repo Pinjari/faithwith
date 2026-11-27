@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, sign } from 'node:crypto';
+import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
@@ -138,6 +138,57 @@ test('Live Call only provisions signed-in pilot sessions with server-owned instr
   const error = await request('pilot');
   assert.equal(error.status, 503);
   assert.deepEqual(await error.json(), { error: 'Service unavailable' });
+});
+
+test('Live Call session defaults system instruction to user preferred_language when DB is present', async t => {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  migrate(sqlite);
+  const env = {
+    DB: localD1(sqlite), FIREBASE_PROJECT_ID: 'sample-project', GEMINI_API_KEY: 'test-key',
+    LIVE_CALL_MODEL: 'gemini-live-test', LIVE_CALL_TEST_UID: 'pilot',
+  };
+  let capturedInstruction = '';
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    if (new URL(input).hostname === 'www.googleapis.com') return Response.json({ keys: [localJwk] });
+    const setup = JSON.parse(init.body);
+    capturedInstruction = setup.bidiGenerateContentSetup.systemInstruction.parts[0].text;
+    return Response.json({ name: 'auth_tokens/pilot-lang-token' });
+  });
+  const headers = { Authorization: localCredentials('pilot', env.FIREBASE_PROJECT_ID), 'content-type': 'application/json' };
+  const putProfile = await app.fetch(new Request('https://api.test/v1/profile', {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify({ displayName: 'Example', preferredLanguage: 'es', denomination: 'orthodox', preferredTranslation: 'BSB' }),
+  }), env);
+  assert.equal(putProfile.status, 200);
+
+  const session = await app.fetch(new Request('https://api.test/v1/live-call/session', {
+    method: 'POST', headers: { Authorization: headers.Authorization },
+  }), env);
+  assert.equal(session.status, 200);
+  assert.match(capturedInstruction, /Default to the user's selected language \(Spanish\) unless they speak to you in another language\./);
+});
+
+test('the Live Call pilot resolves four saved replies with a verified citation', async t => {
+  const env = { FIREBASE_PROJECT_ID: 'sample-project', LIVE_CALL_MODEL: 'gemini-live-test', LIVE_CALL_TEST_UID: 'pilot' };
+  t.mock.method(globalThis, 'fetch', async input => {
+    assert.equal(new URL(input).hostname, 'www.googleapis.com');
+    return Response.json({ keys: [localJwk] });
+  });
+  const request = (uid, message) => app.fetch(new Request('https://api.test/v1/live-call/reviewed-starter', {
+    method: 'POST', headers: { Authorization: localCredentials(uid, env.FIREBASE_PROJECT_ID), 'content-type': 'application/json' },
+    body: JSON.stringify({ message }),
+  }), env);
+  assert.equal((await request('other', 'What does the Bible say about worry and anxiety?')).status, 404);
+  assert.equal((await request('pilot', 'What does the Bible say about worry and anxiety? This is an emergency.')).status, 204);
+  const response = await request('pilot', 'what does the Bible say about worry and anxiety');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  const { variants, citation } = await response.json();
+  assert.equal(variants.length, 4);
+  assert.equal(new Set(variants).size, 4);
+  assert.deepEqual(citation, { reference: 'Philippians 4:6-7', translation: 'BSB' });
 });
 
 test('signed-in reply reports are validated, owned, rate-limited and expire', async t => {
@@ -1165,4 +1216,107 @@ test('GET /v1/chat/suggestions rotates reviewed starters that still work at the 
   const esRes = await fetchStarters('es-user');
   assert.equal(esRes.status, 200);
   assert.deepEqual((await esRes.json()).items, []);
+});
+
+test('reviewed repeats use four saved answers before Gemini, with replay and early feedback', { timeout: 5000 }, async t => {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  migrate(sqlite);
+  const env = { DB: localD1(sqlite), FIREBASE_PROJECT_ID: 'sample-project',
+    USE_RAG: 'false', FREE_DAILY_TEXT_LIMIT: '2', SAFETY_SCREEN_DAILY_LIMIT: '0', GEMINI_API_KEY: 'test-key',
+    AI_GATEWAY_BASE_URL: 'https://gateway.ai.cloudflare.com/v1/0123456789abcdef0123456789abcdef/test/google-ai-studio' };
+  const providerContexts = [];
+  const providerStarted = Promise.withResolvers();
+  const finishProvider = Promise.withResolvers();
+  let holdProvider = false;
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    if (new URL(input).hostname === 'www.googleapis.com') return Response.json({ keys: [localJwk] });
+    providerContexts.push(JSON.parse(JSON.parse(init.body).contents[0].parts[0].text));
+    if (holdProvider) {
+      holdProvider = false;
+      providerStarted.resolve();
+      await finishProvider.promise;
+    }
+    const reply = {
+      reply: 'Let’s consider a different example.', suggestedPrayer: null, avatarExpression: 'calm',
+      detectedEmotion: 'calm', usedCitationIds: [], needsPastoralCare: false, crisis: false,
+    };
+    return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(reply) }] } }] });
+  });
+  const request = ({ clientTurnId = randomUUID(), ...data }) =>
+    app.fetch(new Request('https://api.test/v1/chat', {
+      method: 'POST',
+      headers: {
+        authorization: localCredentials('repeat-user', env.FIREBASE_PROJECT_ID), 'content-type': 'application/json',
+        'X-Client-Turn-Id': clientTurnId,
+      },
+      body: JSON.stringify(data),
+    }), env, { waitUntil() {} });
+  async function send(data) {
+    const response = await request(data);
+    const result = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(result));
+    return result;
+  }
+
+  const message = 'What is grace, in simple words?';
+  const firstSend = { message, clientTurnId: randomUUID(),
+    suggestion: { id: 's.grace.meaning.v1', catalogVersion: '2026-11-24.1' } };
+  const first = await send(firstSend);
+  const { conversationId } = first;
+  assert.deepEqual(await send(firstSend), first, 'lost first response replays without a known conversation ID');
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM messages WHERE conversation_id=?').get(conversationId).n, 2);
+  assert.deepEqual(first.citations, []);
+
+  const reviewed = [first.reply];
+  for (let index = 0; index < 3; index++) {
+    const followup = await send({ conversationId, message: message.toUpperCase() });
+    assert.deepEqual(followup.citations, []);
+    assert.equal(followup.usage.dailyTextRemaining, first.usage.dailyTextRemaining);
+    reviewed.push(followup.reply);
+  }
+  assert.equal(new Set(reviewed).size, 4);
+  assert.equal(providerContexts.length, 0);
+  const exhaustedSend = { conversationId, message, clientTurnId: randomUUID(), suggestion: firstSend.suggestion };
+  holdProvider = true;
+  const generating = send(exhaustedSend);
+  let concurrentRetry;
+  try {
+    await Promise.race([
+      providerStarted.promise,
+      generating.then(() => assert.fail('fifth turn completed without reaching Gemini')),
+    ]);
+    concurrentRetry = await request(exhaustedSend);
+  } finally {
+    finishProvider.resolve();
+  }
+  const generated = await generating;
+  assert.equal(concurrentRetry.status, 409, 'an in-flight retry does not start a second turn');
+  assert.equal(generated.reply, 'Let’s consider a different example.');
+  assert.equal(generated.usage.dailyTextRemaining, first.usage.dailyTextRemaining - 1);
+  assert.deepEqual(providerContexts.map(context => context.previousReviewedReplies), [reviewed]);
+  assert.deepEqual(await send(exhaustedSend), generated);
+  assert.equal(providerContexts.length, 1);
+
+  const fresh = await send({ message });
+  const early = await send({ conversationId: fresh.conversationId, message: "I still don't understand." });
+  assert.equal(early.reply, generated.reply);
+  assert.equal(early.usage.dailyTextRemaining, fresh.usage.dailyTextRemaining - 1);
+  assert.deepEqual(providerContexts[1].previousReviewedReplies, [fresh.reply]);
+  const remaining = await Promise.all(Array.from({ length: 3 }, () =>
+    send({ conversationId: fresh.conversationId, message })));
+  assert.equal(new Set([fresh.reply, ...remaining.map(reply => reply.reply)]).size, 4,
+    'parallel deliberate repeats use the three distinct variants left after early feedback');
+  assert.ok(remaining.every(reply => reply.usage.dailyTextRemaining === 0));
+  assert.equal(providerContexts.length, 2);
+  const atLimit = await request({ conversationId: fresh.conversationId, message });
+  assert.equal(atLimit.status, 429);
+  assert.equal((await atLimit.json()).code, 'quota_exceeded');
+  assert.equal(providerContexts.length, 2, 'the quota refusal does not recycle the cache or regenerate');
+
+  sqlite.prepare(`UPDATE messages SET created_at=datetime('now','-31 days')
+    WHERE conversation_id=?`).run(fresh.conversationId);
+  const afterRetention = await send({ conversationId: fresh.conversationId, message });
+  assert.equal(afterRetention.usage.dailyTextRemaining, 0);
+  assert.equal(providerContexts.length, 2, 'old rows waiting for cleanup do not exhaust the cache');
 });

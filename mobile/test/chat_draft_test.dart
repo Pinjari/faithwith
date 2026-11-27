@@ -50,17 +50,9 @@ void main() {
     (tester) async {
       final api = _RecentChatWorker();
       await pumpChat(tester, worker: api);
-      final resume = find.text('Continue last chat');
-      await tester.scrollUntilVisible(
-        resume,
-        160,
-        scrollable: chatFeedScrollable(),
-      );
-      // scrollUntilVisible jumps without a frame; lay out before tapping.
-      await tester.pump();
+      expect(find.text('Continue last chat'), findsNothing);
       expect(api.recentCalls, 0);
-      await tester.tap(resume);
-      await tester.pumpAndSettle();
+      await openMenuItem(tester, 'Continue last chat');
       expect(api.recentCalls, 1);
       expect(find.text('The earlier reply.'), findsOneWidget);
       await tester.enterText(
@@ -70,7 +62,7 @@ void main() {
       await tester.tap(find.byTooltip('Send message'));
       await tester.pumpAndSettle();
       expect(api.sentConversationId, 'saved-conversation');
-      expect(resume, findsNothing);
+      expect(find.text('Continue last chat'), findsNothing);
     },
   );
 
@@ -115,6 +107,9 @@ void main() {
       await tester.tap(find.byKey(const Key('chat-retry')));
       await tester.pump();
       expect(api.calls, 3);
+      final originalTurnId = api.chatTurnIds.first;
+      expect(originalTurnId, isNotNull);
+      expect(api.chatTurnIds, List.filled(3, originalTurnId));
       api.completion!.complete({
         'reply': FakeWorkerApi.normalReply,
         'conversationId': 'c1',
@@ -136,6 +131,7 @@ void main() {
       await tester.enterText(find.byType(TextField), 'Second question');
       await tester.tap(find.byTooltip('Send message'));
       await tester.pump();
+      expect(api.chatTurnIds.last, isNot(originalTurnId));
       await tester.enterText(find.byType(TextField), 'Unsent draft');
       // A reply is in flight (its progress animates), so settle by time.
       await tester.tap(find.byTooltip('Menu'));
@@ -252,10 +248,12 @@ class _StreamWorker extends FakeWorkerApi {
     String? conversationId,
     String? mood,
     String? language,
+    String? clientTurnId,
     required CancelToken cancelToken,
     required void Function(ChatStage) onStage,
   }) {
     calls++;
+    chatTurnIds.add(clientTurnId);
     token = cancelToken;
     this.onStage = onStage;
     completion = Completer<Json>();
@@ -289,6 +287,7 @@ class _RecentChatWorker extends FakeWorkerApi {
     String? conversationId,
     String? mood,
     String? language,
+    String? clientTurnId,
   }) {
     sentConversationId = conversationId;
     return super.chat(
@@ -296,6 +295,7 @@ class _RecentChatWorker extends FakeWorkerApi {
       conversationId: conversationId,
       mood: mood,
       language: language,
+      clientTurnId: clientTurnId,
     );
   }
 }

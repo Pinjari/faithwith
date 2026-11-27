@@ -109,6 +109,10 @@ abstract class LiveCallAudioSink {
   /// on. The sink reports [onAudibleStart] once for each reply.
   void beginReply(int turnId);
 
+  /// Called when the native playback head advances for the active reply,
+  /// reporting [turnId] and hardware-consumed milliseconds [playedMs].
+  set onPlaybackProgress(void Function(int turnId, int playedMs)? callback);
+
   /// Called when the native playback head has consumed a completed turn.
   /// [turnId] prevents an old drain notification from completing a newer turn.
   set onPlaybackDrained(void Function(int turnId)? callback);
@@ -173,6 +177,9 @@ class PlatformLiveCallAudioSink implements LiveCallAudioSink {
   void Function(int? turnId)? onAudibleStart;
 
   @override
+  void Function(int turnId, int playedMs)? onPlaybackProgress;
+
+  @override
   void Function(int turnId)? onPlaybackDrained;
 
   Future<void> _onNativeCall(MethodCall call) async {
@@ -186,6 +193,16 @@ class PlatformLiveCallAudioSink implements LiveCallAudioSink {
               ? arguments['turnId'] as int
               : null,
         );
+      case 'playbackProgress':
+        final arguments = call.arguments;
+        if (arguments is Map &&
+            arguments['turnId'] is int &&
+            arguments['playedMs'] is int) {
+          onPlaybackProgress?.call(
+            arguments['turnId'] as int,
+            arguments['playedMs'] as int,
+          );
+        }
       case 'routeChanged':
         final arguments = call.arguments;
         if (arguments is Map && arguments['route'] is String) {
@@ -264,6 +281,7 @@ class PlatformLiveCallAudioSink implements LiveCallAudioSink {
     _running = false;
     _released = true;
     onAudibleStart = null;
+    onPlaybackProgress = null;
     onPlaybackDrained = null;
     onRouteChanged = null;
     onRouteOptions = null;

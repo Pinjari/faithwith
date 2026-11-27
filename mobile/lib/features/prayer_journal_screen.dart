@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/motion.dart';
 import '../core/subscription.dart';
 import '../core/theme.dart';
 import '../core/worker_api.dart';
@@ -196,10 +197,13 @@ class _PrayerJournalScreenState extends ConsumerState<PrayerJournalScreen> {
               onSelectionChanged: (values) =>
                   setState(() => _answered = values.single),
             ),
-            FilledButton.icon(
-              onPressed: _busy ? null : _add,
-              icon: const Icon(Icons.add),
-              label: const Text('Add prayer'),
+            PressScale(
+              enabled: !_busy,
+              child: FilledButton.icon(
+                onPressed: _busy ? null : _add,
+                icon: const Icon(Icons.add),
+                label: const Text('Add prayer'),
+              ),
             ),
           ],
         ),
@@ -210,84 +214,101 @@ class _PrayerJournalScreenState extends ConsumerState<PrayerJournalScreen> {
             onPressed: () => ref.invalidate(_remote(_answered)),
             child: const Text('Could not load prayers · Retry'),
           ),
-        if (prayers.isEmpty &&
-            page?.isLoading != true &&
-            page?.hasError != true)
-          Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: CompanionTheme.space4,
-              vertical: 48,
-            ),
-            child: Column(
-              children: [
-                Icon(
-                  _answered
-                      ? Icons.emoji_objects_outlined
-                      : Icons.nightlight_round,
-                  size: 32,
-                  color: Theme.of(context).colorScheme.outline,
-                ),
-                const SizedBox(height: CompanionTheme.space3),
-                Text(
-                  _answered
-                      ? 'No answered prayers yet.'
-                      : 'Add a prayer you want to remember.',
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+        AnimatedSwitcher(
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 220),
+          switchInCurve: Curves.easeOutCubic,
+          switchOutCurve: Curves.easeInCubic,
+          transitionBuilder: (child, anim) =>
+              softSwitcherTransition(child, anim, beginOffset: const Offset(0, 0.04)),
+          child: Column(
+            key: ValueKey(_answered),
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (prayers.isEmpty &&
+                  page?.isLoading != true &&
+                  page?.hasError != true)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: CompanionTheme.space4,
+                    vertical: 48,
+                  ),
+                  child: Column(
+                    children: [
+                      Icon(
+                        _answered
+                            ? Icons.emoji_objects_outlined
+                            : Icons.nightlight_round,
+                        size: 32,
+                        color: Theme.of(context).colorScheme.outline,
+                      ),
+                      const SizedBox(height: CompanionTheme.space3),
+                      Text(
+                        _answered
+                            ? 'No answered prayers yet.'
+                            : 'Add a prayer you want to remember.',
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-              ],
-            ),
-          ),
-        for (final prayer in prayers)
-          Padding(
-            padding: const EdgeInsets.only(bottom: CompanionTheme.space2),
-            child: Card(
-              child: ListTile(
-                title: Text(prayer.title),
-                subtitle: prayer.note.isEmpty ? null : Text(prayer.note),
-                leading: Icon(
-                  prayer.answered
-                      ? Icons.check_circle_outline
-                      : Icons.nightlight_round,
-                  color: prayer.answered
-                      ? Theme.of(context).colorScheme.primary
-                      : Theme.of(context).colorScheme.outline,
-                ),
-                trailing: PopupMenuButton<String>(
-                  tooltip: 'Prayer actions',
-                  enabled: !_busy,
-                  onSelected: (action) {
-                    if (action == 'remove') {
-                      _update(prayer);
-                    } else {
-                      _update(
-                        prayer,
-                        replacement: _Prayer(
-                          prayer.title,
-                          prayer.note,
-                          answered: !prayer.answered,
-                        ),
-                      );
-                    }
-                  },
-                  itemBuilder: (context) => [
-                    PopupMenuItem(
-                      value: 'toggle',
-                      child: Text(
-                        prayer.answered ? 'Move to active' : 'Mark as answered',
+              for (final prayer in prayers)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: CompanionTheme.space2),
+                  child: Card(
+                    child: ListTile(
+                      title: Text(prayer.title),
+                      subtitle: prayer.note.isEmpty ? null : Text(prayer.note),
+                      leading: Icon(
+                        prayer.answered
+                            ? Icons.check_circle_outline
+                            : Icons.nightlight_round,
+                        color: prayer.answered
+                            ? Theme.of(context).colorScheme.primary
+                            : Theme.of(context).colorScheme.outline,
+                      ),
+                      trailing: PopupMenuButton<String>(
+                        tooltip: 'Prayer actions',
+                        enabled: !_busy,
+                        onSelected: (action) {
+                          if (action == 'remove') {
+                            _update(prayer);
+                          } else {
+                            _update(
+                              prayer,
+                              replacement: _Prayer(
+                                prayer.title,
+                                prayer.note,
+                                answered: !prayer.answered,
+                              ),
+                            );
+                          }
+                        },
+                        itemBuilder: (context) => [
+                          PopupMenuItem(
+                            value: 'toggle',
+                            child: Text(
+                              prayer.answered
+                                  ? 'Move to active'
+                                  : 'Mark as answered',
+                            ),
+                          ),
+                          const PopupMenuItem(
+                            value: 'remove',
+                            child: Text('Remove prayer'),
+                          ),
+                        ],
                       ),
                     ),
-                    const PopupMenuItem(
-                      value: 'remove',
-                      child: Text('Remove prayer'),
-                    ),
-                  ],
+                  ),
                 ),
-              ),
-            ),
+            ],
           ),
+        ),
       ],
     );
   }

@@ -722,4 +722,158 @@ void main() {
       expect(find.byKey(const Key('live-call-route-problem')), findsNothing);
     });
   });
+
+  group('distraction-free call screen', () {
+    double? chromeOpacity(WidgetTester tester, Key childKey) {
+      final child = find.byKey(childKey);
+      if (child.evaluate().isEmpty) return null;
+      final opacityFinder = find.ancestor(
+        of: child,
+        matching: find.byType(AnimatedOpacity),
+      );
+      return tester.widget<AnimatedOpacity>(opacityFinder.first).opacity;
+    }
+
+    testWidgets(
+      'call screen omits the pre-call/post-call Microphone audio privacy popup',
+      (tester) async {
+        controller = buildController();
+        transport.connectError = const LiveCallException(
+          LiveCallFailure.network,
+        );
+        await pumpApp(tester);
+        await openCall(tester);
+
+        expect(find.byKey(const Key('live-call-info')), findsNothing);
+        expect(find.byTooltip('How your voice is handled'), findsNothing);
+        expect(find.textContaining('Microphone audio'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'all active call buttons autohide after 4 seconds and reappear on tap',
+      (tester) async {
+        controller = buildController();
+        await pumpApp(tester);
+        await openCall(tester);
+
+        // Initially visible across top close and bottom call controls.
+        expect(chromeOpacity(tester, const Key('live-call-close')), 1.0);
+        expect(chromeOpacity(tester, const Key('live-call-mute')), 1.0);
+        expect(chromeOpacity(tester, const Key('live-call-end')), 1.0);
+        expect(chromeOpacity(tester, const Key('live-call-keyboard')), 1.0);
+
+        // Tapping a control at 2s resets the 4s countdown.
+        await tester.pump(const Duration(seconds: 2));
+        await tester.tap(find.byKey(const Key('live-call-mute')));
+        await tester.pump();
+        expect(controller.muted, isTrue);
+
+        await tester.pump(const Duration(seconds: 3));
+        expect(chromeOpacity(tester, const Key('live-call-end')), 1.0);
+
+        // 1s later (4s since last interaction), all buttons fade out and ignore taps.
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(chromeOpacity(tester, const Key('live-call-close')), 0.0);
+        expect(chromeOpacity(tester, const Key('live-call-mute')), 0.0);
+        expect(chromeOpacity(tester, const Key('live-call-end')), 0.0);
+        expect(chromeOpacity(tester, const Key('live-call-keyboard')), 0.0);
+
+        // Tapping where End call used to be wakes the buttons without ending the call.
+        final endCenter = tester.getCenter(find.byKey(const Key('live-call-end')));
+        await tester.tapAt(endCenter);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(controller.isActive, isTrue);
+        expect(chromeOpacity(tester, const Key('live-call-end')), 1.0);
+        expect(chromeOpacity(tester, const Key('live-call-close')), 1.0);
+
+        // Opening the typed composer pauses auto-hide until typing closes.
+        await tester.tap(find.byKey(const Key('live-call-keyboard')));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 5));
+        expect(chromeOpacity(tester, const Key('live-call-end')), 1.0);
+
+        await tester.tap(find.byKey(const Key('live-call-keyboard')));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 4));
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(chromeOpacity(tester, const Key('live-call-end')), 0.0);
+      },
+    );
+
+    testWidgets(
+      'shows only the recent 4 messages by default and reveals earlier ones on scroll',
+      (tester) async {
+        controller = buildController();
+        await pumpApp(tester);
+        await openCall(tester);
+
+        const turns = [
+          ('First user question.', 'First companion reply.'),
+          ('Second user question.', 'Second companion reply.'),
+          ('Third user question.', 'Third companion reply.'),
+          ('Fourth user question.', 'Fourth companion reply.'),
+        ];
+        for (var i = 0; i < turns.length; i++) {
+          transport.emit(LiveCallUserSpeech(turns[i].$1, finished: true));
+          transport.emit(LiveCallAudio(Uint8List.fromList([i, 1]), turnId: i));
+          transport.emit(LiveCallModelSpeech(turns[i].$2));
+          transport.emit(LiveCallTurnComplete(turnId: i));
+          await tester.pump();
+          audio.drain(audio.drainRequests.last);
+          await tester.pump();
+        }
+
+        final transcript = find.byKey(const Key('live-call-transcript'));
+        final rect = tester.getRect(transcript);
+
+        bool visibleInViewport(String label) {
+          final finder = find.text(label);
+          if (finder.evaluate().isEmpty) return false;
+          final box = tester.getRect(finder);
+          return box.bottom > rect.top + 1 && box.top < rect.bottom - 1;
+        }
+
+        // Only the recent 4 messages (Third & Fourth turns) sit inside the
+        // bounded viewport.
+        expect(visibleInViewport(turns[0].$1), isFalse);
+        expect(visibleInViewport(turns[0].$2), isFalse);
+        expect(visibleInViewport(turns[1].$1), isFalse);
+        expect(visibleInViewport(turns[1].$2), isFalse);
+        expect(visibleInViewport(turns[2].$1), isTrue);
+        expect(visibleInViewport(turns[2].$2), isTrue);
+        expect(visibleInViewport(turns[3].$1), isTrue);
+        expect(visibleInViewport(turns[3].$2), isTrue);
+
+        // Scrolling reveals earlier messages.
+        await tester.drag(transcript, const Offset(0, 300));
+        await tester.pump();
+        expect(visibleInViewport(turns[0].$1), isTrue);
+        expect(visibleInViewport(turns[0].$2), isTrue);
+      },
+    );
+
+    testWidgets('revealed reply actions auto-hide after 4 seconds', (
+      tester,
+    ) async {
+      controller = buildController();
+      await pumpApp(tester);
+      await openCall(tester);
+
+      transport.emit(const LiveCallModelSpeech('Peace be with you.'));
+      transport.emit(const LiveCallTurnComplete());
+      await tester.pump();
+      await tester.pump();
+
+      await tester.tap(find.text('Peace be with you.'));
+      await tester.pump();
+      expect(find.byIcon(Icons.flag_outlined), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pump();
+      expect(find.byIcon(Icons.flag_outlined), findsNothing);
+    });
+  });
 }

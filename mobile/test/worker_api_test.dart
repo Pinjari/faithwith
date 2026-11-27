@@ -11,6 +11,7 @@ void main() {
     final dio = WorkerApi.createClient();
     final api = WorkerApi(dio, () async => 'test-id-token');
     final stages = <ChatStage>[];
+    const turnId = '6b6c1289-e79a-4543-a459-674b7a06a119';
     const completion = {
       'reply': 'A quiet café.',
       'conversationId': 'session',
@@ -31,6 +32,7 @@ void main() {
           calls++;
           expect(request.headers['Authorization'], 'Bearer test-id-token');
           expect(request.headers['Accept'], 'text/event-stream');
+          expect(request.headers['X-Client-Turn-Id'], turnId);
           const headers = {
             'content-type': ['text/event-stream; charset=utf-8'],
           };
@@ -53,6 +55,7 @@ void main() {
     );
     final result = await api.streamChat(
       'Hello',
+      clientTurnId: turnId,
       cancelToken: CancelToken(),
       onStage: stages.add,
     );

@@ -27,6 +27,7 @@ class FakeWorkerApi extends WorkerApi {
   static const bsbPsalm = 'The LORD is my shepherd; I shall not want.';
 
   int chatCalls = 0;
+  final List<String?> chatTurnIds = [];
   int voiceCalls = 0;
   int visionCalls = 0;
   int prayerSaveCalls = 0;
@@ -76,8 +77,10 @@ class FakeWorkerApi extends WorkerApi {
     String? conversationId,
     String? mood,
     String? language,
+    String? clientTurnId,
   }) async {
     chatCalls++;
+    chatTurnIds.add(clientTurnId);
     if (chatFailure != null) throw chatFailure!;
     final crisis = message.toLowerCase().contains(crisisKeyword);
     return {
@@ -99,6 +102,7 @@ class FakeWorkerApi extends WorkerApi {
   /// Suggestion ids and catalog versions sent with [chatWithSuggestion], in order.
   final List<String> suggestionIds = [];
   final List<String> suggestionCatalogVersions = [];
+  final List<String?> suggestionTurnIds = [];
 
   /// Optional scripted starter response handler for `fetchStarterSuggestions`.
   Future<StarterBatch?> Function()? starterSuggestionsHandler;
@@ -123,15 +127,18 @@ class FakeWorkerApi extends WorkerApi {
     String? conversationId,
     String? mood,
     String? language,
+    String? clientTurnId,
   }) async {
     suggestionIds.add(suggestionId);
     suggestionCatalogVersions.add(catalogVersion);
+    suggestionTurnIds.add(clientTurnId);
     if (suggestionFailure != null) throw suggestionFailure!;
     return chat(
       message,
       conversationId: conversationId,
       mood: mood,
       language: language,
+      clientTurnId: clientTurnId,
     );
   }
 

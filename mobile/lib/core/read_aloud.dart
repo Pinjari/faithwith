@@ -5,12 +5,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 
 import 'audio_focus.dart';
+import 'reply_language.dart';
 
 /// Device text-to-speech, behind an interface so tests never touch a real
 /// engine. This is the phone's own voice, not the Live Call voice.
 abstract class SpeechEngine {
   /// Starts speaking; resolves false when the device cannot speak.
-  Future<bool> speak(String text);
+  Future<bool> speak(String text, {String? language});
   Future<void> stop();
 
   /// Called when speech finished on its own or failed. Not called for a
@@ -36,10 +37,11 @@ class FlutterTtsSpeechEngine implements SpeechEngine {
   set onFinished(void Function()? callback) => _onFinished = callback;
 
   @override
-  Future<bool> speak(String text) async {
+  Future<bool> speak(String text, {String? language}) async {
     try {
       final engine = _engine;
       await engine.awaitSpeakCompletion(false);
+      await engine.setLanguage(ttsLocaleForLanguage(language));
       final result = await engine.speak(text);
       return result == 1 || result == true;
     } catch (_) {
@@ -83,7 +85,7 @@ class ReadAloudController extends ChangeNotifier {
   bool isPlaying(String replyId) => _playingId == replyId;
 
   /// Play [text] for [replyId], or stop it when it is the one playing.
-  Future<void> toggle(String replyId, String text) async {
+  Future<void> toggle(String replyId, String text, {String? language}) async {
     if (_disposed) return;
     if (_playingId == replyId) return stop();
     final spoken = speakableText(text);
@@ -94,7 +96,7 @@ class ReadAloudController extends ChangeNotifier {
     if (_disposed) return;
     _playingId = replyId;
     _notify();
-    final ok = await _engine.speak(spoken);
+    final ok = await _engine.speak(spoken, language: language);
     if (_disposed) return;
     if (!ok) {
       _unavailable = true;

@@ -287,6 +287,8 @@ void main() {
 
         expect(api.suggestionIds, ['s.custom.topic.v1']);
         expect(api.suggestionCatalogVersions, ['2026-11-20.old']);
+        expect(api.suggestionTurnIds.single, isNotNull);
+        expect(api.chatTurnIds, api.suggestionTurnIds);
         expect(api.chatCalls, 1, reason: '400 fell back to ordinary Chat');
         expect(find.text('How do I find peace today?'), findsOneWidget);
         expect(find.text(FakeWorkerApi.normalReply), findsOneWidget);

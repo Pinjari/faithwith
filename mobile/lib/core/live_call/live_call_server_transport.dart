@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:flutter/foundation.dart';
 
+import 'live_call_reviewed_replies.dart';
 import 'live_call_transport.dart';
 
 /// Redacts token-bearing query params and raw endpoint details from errors.
@@ -36,6 +38,7 @@ class ServerLiveCallTransport implements LiveCallTransport {
     this.connectTimeout = const Duration(seconds: 15),
     this.setupTimeout = const Duration(seconds: 10),
     this.webSocketConnector = WebSocket.connect,
+    this.reviewedReplies,
   });
 
   /// Creates a fresh one-use server session for each connect attempt.
@@ -43,6 +46,7 @@ class ServerLiveCallTransport implements LiveCallTransport {
   final String endpoint;
   final Duration connectTimeout;
   final Duration setupTimeout;
+  final LiveCallReviewedReplies? reviewedReplies;
   final Future<WebSocket> Function(
     String url, {
     Iterable<String>? protocols,
@@ -60,6 +64,11 @@ class ServerLiveCallTransport implements LiveCallTransport {
   bool _closing = false;
   bool _setupDone = false;
   bool _manualActivity = false;
+  static const _maxReviewedPcmBytes = 192000;
+  BytesBuilder? _reviewedAudio;
+  int _reviewGeneration = 0;
+  int? _playingReviewedTurn;
+  bool _remotePending = false;
 
   /// How many `interimInputTranscription` messages this session received.
   int interimTranscriptions = 0;
@@ -82,6 +91,7 @@ class ServerLiveCallTransport implements LiveCallTransport {
     if (_closing) return;
     _setupDone = false;
     _manualActivity = false;
+    reviewedReplies?.reset();
     _turns.reset();
     _setupComplete = Completer<void>();
 
@@ -160,6 +170,20 @@ class ServerLiveCallTransport implements LiveCallTransport {
 
   @override
   Future<void> sendAudio(Uint8List pcm) async {
+    final pending = _reviewedAudio;
+    if (pending != null) {
+      if (pending.length + pcm.length <= _maxReviewedPcmBytes) {
+        pending.add(pcm);
+        return;
+      }
+      _reviewedAudio = null;
+      unawaited(_sendActivity({'activityStart': {}}, notify: false));
+      _sendPcm(pending.takeBytes());
+    }
+    _sendPcm(pcm);
+  }
+
+  void _sendPcm(Uint8List pcm) {
     final socket = _socket;
     if (_closing || socket == null || !_setupDone) return;
     try {
@@ -179,21 +203,61 @@ class ServerLiveCallTransport implements LiveCallTransport {
   }
 
   @override
-  Future<void> sendActivityStart() => _sendActivity(const <String, dynamic>{
-    'activityStart': <String, dynamic>{},
-  });
+  Future<void> sendActivityStart() async {
+    _interruptReviewedTurn();
+    if (reviewedReplies != null &&
+        _manualActivity &&
+        !_remotePending &&
+        _setupDone &&
+        !_closing) {
+      _reviewedAudio = BytesBuilder();
+      onActivityWrite?.call('activityStart');
+      return;
+    }
+    await _sendActivity({'activityStart': {}});
+  }
 
   @override
-  Future<void> sendActivityEnd() => _sendActivity(const <String, dynamic>{
-    'activityEnd': <String, dynamic>{},
-  });
+  Future<void> sendActivityEnd() async {
+    final pending = _reviewedAudio;
+    _reviewedAudio = null;
+    if (pending == null) {
+      _remotePending = true;
+      await _sendActivity({'activityEnd': {}});
+      return;
+    }
+    onActivityWrite?.call('activityEnd');
+    final generation = _reviewGeneration;
+    final pcm = pending.takeBytes();
+    if (pcm.isEmpty) return;
+    String? text;
+    try {
+      text = await reviewedReplies!.transcribe(pcm);
+    } catch (_) {
+      // The device may lack an installed English recognizer.
+    }
+    if (!_reviewIsCurrent(generation)) return;
+    if (text != null && await _tryReviewed(text, generation, spoken: true))
+      return;
+    if (!_reviewIsCurrent(generation)) return;
+    debugPrint(
+      'live_reviewed_reply speech_fallback=${text == null ? 'recognizer' : 'lookup_or_audio'}',
+    );
+    _remotePending = true;
+    await _sendActivity({'activityStart': {}}, notify: false);
+    _sendPcm(pcm);
+    await _sendActivity({'activityEnd': {}}, notify: false);
+  }
 
-  Future<void> _sendActivity(Map<String, dynamic> signal) async {
+  Future<void> _sendActivity(
+    Map<String, dynamic> signal, {
+    bool notify = true,
+  }) async {
     final socket = _socket;
     if (_closing || socket == null || !_setupDone || !_manualActivity) return;
     try {
       socket.add(jsonEncode(<String, dynamic>{'realtimeInput': signal}));
-      onActivityWrite?.call(signal.keys.first);
+      if (notify) onActivityWrite?.call(signal.keys.first);
     } catch (_) {
       // Send failures are surfaced through socket close/error.
     }
@@ -243,6 +307,19 @@ class ServerLiveCallTransport implements LiveCallTransport {
   /// is a server-side fact to confirm on the device (see the hand-off).
   @override
   Future<bool> sendText(String text) async {
+    _interruptReviewedTurn();
+    _reviewedAudio = null;
+    final generation = _reviewGeneration;
+    if (_manualActivity &&
+        !_remotePending &&
+        reviewedReplies != null &&
+        await _tryReviewed(text, generation, spoken: false))
+      return true;
+    if (!_reviewIsCurrent(generation)) return false;
+    return _sendProviderText(text);
+  }
+
+  bool _sendProviderText(String text) {
     final socket = _socket;
     final message = text.trim();
     if (_closing || socket == null || !_setupDone || message.isEmpty) {
@@ -264,15 +341,105 @@ class ServerLiveCallTransport implements LiveCallTransport {
           },
         }),
       );
+      _remotePending = true;
       return true;
     } catch (_) {
       return false;
     }
   }
 
+  void _interruptReviewedTurn() {
+    _reviewGeneration++;
+    if (_playingReviewedTurn == null) return;
+    _playingReviewedTurn = null;
+    _events.add(LiveCallInterrupted(turnId: _turns.interrupted()));
+  }
+
+  bool _reviewIsCurrent(int generation) =>
+      !_closing && generation == _reviewGeneration;
+
+  Future<bool> _tryReviewed(
+    String message,
+    int generation, {
+    required bool spoken,
+  }) async {
+    final reviewed = reviewedReplies!;
+    if (message.trim().isEmpty || message.length > 400) return false;
+    LiveReviewedStarter? starter;
+    try {
+      starter = await reviewed.lookup(message);
+    } catch (_) {
+      debugPrint('live_reviewed_reply lookup_failed');
+      return false;
+    }
+    if (starter == null || !_reviewIsCurrent(generation)) return false;
+    final answer = reviewed.next(starter);
+    if (answer == null) {
+      final sent = _sendProviderText(reviewed.handoff(starter));
+      if (sent && spoken)
+        _events.add(LiveCallUserSpeech(message, finished: true));
+      if (sent)
+        debugPrint(
+          'live_reviewed_reply source=${spoken ? 'speech' : 'typed'} route=gemini previous=4',
+        );
+      return sent;
+    }
+    final lead = '${reviewed.spokenCitation(starter)}. ';
+    Uint8List? audio;
+    try {
+      audio = await reviewed.synthesize('$lead$answer');
+    } catch (_) {
+      // A platform synthesis failure uses the normal voice path.
+    }
+    if (!_reviewIsCurrent(generation)) return false;
+    if (audio == null || audio.isEmpty) {
+      debugPrint('live_reviewed_reply synthesis_failed');
+      return false;
+    }
+    if (spoken) _events.add(LiveCallUserSpeech(message, finished: true));
+    reviewed.markPlayed(starter, answer);
+    debugPrint(
+      'live_reviewed_reply source=${spoken ? 'speech' : 'typed'} route=cache served=${reviewed.earlier(starter).length}',
+    );
+    final turn = _turns.content();
+    _playingReviewedTurn = turn;
+    _events.add(
+      LiveCallModelSpeech(
+        answer,
+        finished: true,
+        turnId: turn,
+        verifiedCitation: '${starter.reference} (BSB)',
+        spokenLeadText: lead,
+      ),
+    );
+    unawaited(_playReviewedAudio(audio, turn, generation));
+    return true;
+  }
+
+  Future<void> _playReviewedAudio(
+    Uint8List audio,
+    int turn,
+    int generation,
+  ) async {
+    const chunk = 12000;
+    for (var start = 0; start < audio.length; start += chunk) {
+      if (!_reviewIsCurrent(generation)) return;
+      final end = (start + chunk).clamp(0, audio.length);
+      _events.add(
+        LiveCallAudio(Uint8List.sublistView(audio, start, end), turnId: turn),
+      );
+      if (end < audio.length)
+        await Future<void>.delayed(const Duration(milliseconds: 165));
+    }
+    _playingReviewedTurn = null;
+    _events.add(LiveCallTurnComplete(turnId: _turns.turnComplete()));
+  }
+
   @override
   Future<void> close() async {
     _closing = true;
+    _reviewedAudio = null;
+    _playingReviewedTurn = null;
     _setupDone = false;
     final completer = _setupComplete;
     if (completer != null && !completer.isCompleted) {
@@ -430,7 +597,10 @@ class ServerLiveCallTransport implements LiveCallTransport {
     }
 
     if (content['turnComplete'] == true) {
-      _events.add(LiveCallTurnComplete(turnId: _turns.turnComplete()));
+      final active = _turns.current;
+      final completed = _turns.turnComplete();
+      if (completed == active) _remotePending = false;
+      _events.add(LiveCallTurnComplete(turnId: completed));
     }
   }
 

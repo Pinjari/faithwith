@@ -4,11 +4,13 @@ import 'dart:async';
 
 import 'package:christian_companion_app/core/audio_focus.dart';
 import 'package:christian_companion_app/core/read_aloud.dart';
+import 'package:christian_companion_app/core/reply_language.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class FakeSpeechEngine implements SpeechEngine {
   bool works = true;
   final List<String> spoken = [];
+  final List<String?> spokenLanguages = [];
   int stops = 0;
   void Function()? _finished;
 
@@ -18,9 +20,10 @@ class FakeSpeechEngine implements SpeechEngine {
   void finish() => _finished?.call();
 
   @override
-  Future<bool> speak(String text) async {
+  Future<bool> speak(String text, {String? language}) async {
     if (!works) return false;
     spoken.add(text);
+    spokenLanguages.add(language);
     return true;
   }
 
@@ -96,5 +99,18 @@ void main() {
     expect(focus.owner, 'read-aloud');
     unawaited(focus.stopAll());
     expect(focus.owner, isNull);
+  });
+
+  test('forwards selected reply language to SpeechEngine and maps TTS locales', () async {
+    await reader.toggle('es-1', 'La paz sea contigo.', language: 'es');
+    expect(engine.spokenLanguages, ['es']);
+    expect(ttsLocaleForLanguage(null), 'en-US');
+    expect(ttsLocaleForLanguage('en'), 'en-US');
+    expect(ttsLocaleForLanguage('es'), 'es-ES');
+    expect(ttsLocaleForLanguage('pt'), 'pt-BR');
+    expect(ttsLocaleForLanguage('fr'), 'fr-FR');
+    expect(ttsLocaleForLanguage('hi'), 'hi-IN');
+    expect(ttsLocaleForLanguage('tl'), 'fil-PH');
+    expect(ttsLocaleForLanguage('fil'), 'fil-PH');
   });
 }

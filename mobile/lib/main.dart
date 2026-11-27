@@ -24,6 +24,7 @@ Future<void> main() async {
     runApp(
       MaterialApp(
         debugShowCheckedModeBanner: false,
+        title: 'Faith With',
         theme: CompanionTheme.light(),
         darkTheme: CompanionTheme.dark(),
         themeMode: ThemeMode.system,
@@ -34,6 +35,7 @@ Future<void> main() async {
     runApp(
       const MaterialApp(
         debugShowCheckedModeBanner: false,
+        title: 'Faith With',
         home: Scaffold(
           body: Center(
             child: Text(

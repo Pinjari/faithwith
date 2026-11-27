@@ -20,6 +20,8 @@ class ReplyStartTracker {
     private var turnId: Int? = null
     private var startFrame = 0L
     private var reported = true
+    private var activeTurnId: Int? = null
+    private var activeStartFrame = 0L
 
     /** A new reply's audio follows [framesWrittenBefore] frames in this epoch. */
     @Synchronized
@@ -34,6 +36,8 @@ class ReplyStartTracker {
     fun reset() {
         turnId = null
         reported = true
+        activeTurnId = null
+        activeStartFrame = 0L
     }
 
     /** The reply id to report now, once; null otherwise. */
@@ -43,7 +47,17 @@ class ReplyStartTracker {
         if (reported) return null
         if (consumedFrames <= startFrame) return null
         reported = true
+        activeTurnId = id
+        activeStartFrame = startFrame
         return id
+    }
+
+    /** Frames consumed by the hardware since the active reply became audible. */
+    @Synchronized
+    fun progress(consumedFrames: Long): Pair<Int, Long>? {
+        val id = activeTurnId ?: return null
+        val elapsedFrames = (consumedFrames - activeStartFrame).coerceAtLeast(0L)
+        return id to elapsedFrames
     }
 
     /** Whether a reply is armed and has not started yet (diagnostics). */

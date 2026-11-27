@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:dio/dio.dart' show CancelToken, DioException;
 import 'package:flutter_image_compress/flutter_image_compress.dart';
@@ -12,6 +13,7 @@ import '../core/chat_time.dart';
 import '../core/first_use_notice.dart';
 import '../core/live_call/live_call_controller.dart';
 import '../core/live_call/voice_continuity.dart';
+import '../core/motion.dart';
 import '../core/navigation.dart';
 import '../core/onboarding_preferences.dart';
 import '../core/read_aloud.dart';
@@ -43,6 +45,16 @@ typedef _Message = ({
 int _messageIds = 1;
 int _nextMessageId() => _messageIds++;
 
+String _newClientTurnId() {
+  final random = Random.secure();
+  final bytes = List.generate(16, (_) => random.nextInt(256));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  final hex = bytes.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
+  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
+      '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
+}
+
 /// What happened to a message the person submitted, independently of the
 /// composer: a slow, failed or retried request never loses the text and never
 /// touches a newer draft.
@@ -53,6 +65,7 @@ class _PendingMessage {
     : createdAt = DateTime.now();
 
   final int id;
+  final String clientTurnId = _newClientTurnId();
   final String text;
   final DateTime createdAt;
 
@@ -118,6 +131,7 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
 
   /// Submitted text messages not yet reconciled with a completed turn.
   final List<_PendingMessage> _pending = [];
+  final Set<int> _typingReplyIds = {};
 
   /// The attempt whose request currently owns [_busy].
   ({int id, int attempt})? _activeSend;
@@ -364,6 +378,7 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
     // submit twice.
     _busy = true;
     _mediaQuotaNotice = null;
+    _typingReplyIds.clear();
     if (fromComposer) _composer.clear();
     _enterFocus();
     setState(() => _pending.add(pending));
@@ -439,17 +454,25 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
     try {
       final language = ref.read(replyLanguageProvider);
       final result = sendSuggestionId
-          ? await _chatWithSuggestion(api, text, suggestion, language)
+          ? await _chatWithSuggestion(
+              api,
+              text,
+              suggestion,
+              language,
+              pending.clientTurnId,
+            )
           : cancel == null
           ? await api.chat(
               text,
               conversationId: _conversationId,
               language: language,
+              clientTurnId: pending.clientTurnId,
             )
           : await api.streamChat(
               text,
               conversationId: _conversationId,
               language: language,
+              clientTurnId: pending.clientTurnId,
               cancelToken: cancel,
               onStage: (stage) {
                 if (mounted && !cancel.isCancelled) {
@@ -544,6 +567,7 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
     String text,
     ChatSuggestion suggestion,
     String language,
+    String clientTurnId,
   ) async {
     try {
       return await api.chatWithSuggestion(
@@ -553,6 +577,7 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
             suggestion.catalogVersion ?? chatSuggestionCatalogVersion,
         conversationId: _conversationId,
         language: language,
+        clientTurnId: clientTurnId,
       );
     } on DioException catch (error) {
       if (error.response?.statusCode != 400) rethrow;
@@ -560,6 +585,7 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
         text,
         conversationId: _conversationId,
         language: language,
+        clientTurnId: clientTurnId,
       );
     }
   }
@@ -573,6 +599,7 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
       _conversationId = null;
       _mediaQuotaNotice = null;
       _pending.clear();
+      _typingReplyIds.clear();
       _askedSuggestions.clear();
       ref.read(_messages.notifier).state = const [];
       _initStarters(rotateFallback: true);
@@ -585,6 +612,7 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
   List<ChatSuggestion> _followUps(List<_Message> messages) {
     if (_busy || _pending.isNotEmpty || messages.isEmpty) return const [];
     final last = messages.last;
+    if (_typingReplyIds.contains(last.id)) return const [];
     final details = last.details;
     if (last.fromUser || details == null) return const [];
     if (details['extractedText'] is String) return const [];
@@ -831,6 +859,10 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
   }) {
     final now = DateTime.now();
     final state = ref.read(_messages.notifier);
+    final replyId = _nextMessageId();
+    if (details?['crisis'] != true && reply.isNotEmpty) {
+      _typingReplyIds.add(replyId);
+    }
     state.state = [
       ...state.state,
       (
@@ -841,7 +873,7 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
         timestamp: userTimestamp ?? now,
       ),
       (
-        id: _nextMessageId(),
+        id: replyId,
         fromUser: false,
         text: reply,
         details: details,
@@ -851,11 +883,11 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
     _scrollToEnd(force: followNewest);
   }
 
-  void _scrollToEnd({bool force = false}) {
+  void _scrollToEnd({bool force = false, bool jump = false}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scroll.hasClients) {
         if (force || _isNearBottom) {
-          if (MediaQuery.disableAnimationsOf(context)) {
+          if (jump || MediaQuery.disableAnimationsOf(context)) {
             _scroll.jumpTo(_scroll.position.maxScrollExtent);
             return;
           }
@@ -872,7 +904,19 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
   /// The call owns the microphone and the provider session while its screen is
   /// up; leaving that screen ends the call (see `LiveCallScreen`).
   void _openLiveCall({bool autoStart = false}) {
-    if (autoStart) ref.read(liveCallResumeIdProvider.notifier).state = null;
+    // Dismiss any open Chat IME before pushing Live Call so residual bottom
+    // viewInsets do not hold call controls open on entry.
+    _composerFocus.unfocus();
+    if (autoStart) {
+      ref.read(liveCallResumeIdProvider.notifier).state = null;
+      if (!ref.read(voiceContinuitySettingsProvider).enabled) {
+        final controller = ref.read(liveCallControllerProvider);
+        if (!controller.isActive && !controller.isConnecting) {
+          unawaited(ref.read(audioFocusProvider).claim('live-call', () async {}));
+          unawaited(controller.start());
+        }
+      }
+    }
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => LiveCallScreen(autoStart: autoStart),
@@ -935,6 +979,14 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
           details: message.details,
           fromUser: message.fromUser,
           timestampLabel: timeLabel,
+          animateTyping: _typingReplyIds.contains(message.id),
+          onTypingProgress: () => _scrollToEnd(jump: true),
+          onTypingComplete: () {
+            if (mounted && _typingReplyIds.remove(message.id)) {
+              setState(() {});
+              _scrollToEnd(jump: true);
+            }
+          },
           onLongPress: completed ? openActions : null,
           actions: completed
               ? _ReplyActionBar(
@@ -1047,6 +1099,7 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
   Widget build(BuildContext context) {
     ref.listen<int>(chatHistoryClearedProvider, (previous, next) {
       _conversationId = null;
+      _typingReplyIds.clear();
       ref.read(_messages.notifier).state = const [];
     });
     ref.listen<bool>(chatFocusedProvider, (previous, next) {
@@ -1123,137 +1176,193 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
           messages,
           use24Hour: use24Hour,
         );
+        final reduceMotion = MediaQuery.disableAnimationsOf(context);
+        final ambientMotion = ref.watch(ambientMotionProvider);
 
         return Column(
           children: [
             Expanded(
-              child: isEmptyLanding
-                  ? LayoutBuilder(
-                      builder: (context, constraints) => SingleChildScrollView(
-                        key: const Key('chat-feed'),
-                        padding: EdgeInsets.fromLTRB(gutter, 16, gutter, 16),
-                        child: ConstrainedBox(
-                          constraints: BoxConstraints(
-                            minHeight: (constraints.maxHeight - 32).clamp(
-                              0.0,
-                              double.infinity,
-                            ),
-                          ),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              if (showNotice)
-                                Padding(
-                                  padding: const EdgeInsets.only(bottom: 20),
-                                  child: FirstUseNoticeCard(
-                                    signedIn: api != null,
-                                    onDismiss: _dismissNotice,
-                                  ),
-                                ),
-                              Text(
-                                'What’s on your heart?',
-                                key: const Key('home-greeting'),
-                                textAlign: TextAlign.center,
-                                style: theme.textTheme.headlineSmall?.copyWith(
-                                  color: colors.onSurface,
-                                ),
+              child: AnimatedSwitcher(
+                duration: reduceMotion
+                    ? Duration.zero
+                    : const Duration(milliseconds: 240),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                transitionBuilder: (child, animation) =>
+                    softSwitcherTransition(
+                      child,
+                      animation,
+                      beginOffset: const Offset(0, 0.03),
+                      beginScale: 0.985,
+                    ),
+                child: isEmptyLanding
+                    ? LayoutBuilder(
+                        key: const ValueKey('chat-empty-landing'),
+                        builder: (context, constraints) => SingleChildScrollView(
+                          key: const Key('chat-feed'),
+                          padding: EdgeInsets.fromLTRB(gutter, 16, gutter, 16),
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              minHeight: (constraints.maxHeight - 32).clamp(
+                                0.0,
+                                double.infinity,
                               ),
-                              if (api != null &&
-                                  _chatAllowed &&
-                                  _conversationId == null &&
-                                  _pending.isEmpty) ...[
-                                const SizedBox(height: 12),
-                                Center(
-                                  child: TextButton.icon(
-                                    onPressed: actionsEnabled
-                                        ? () => _continueLastChat(api)
-                                        : null,
-                                    icon: const Icon(Icons.history, size: 18),
-                                    label: const Text('Continue last chat'),
+                            ),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                RevealTransition(
+                                  visible: showNotice,
+                                  child: showNotice
+                                      ? Padding(
+                                          key: const ValueKey('notice-landing'),
+                                          padding: const EdgeInsets.only(
+                                            bottom: 20,
+                                          ),
+                                          child: FirstUseNoticeCard(
+                                            signedIn: api != null,
+                                            onDismiss: _dismissNotice,
+                                          ),
+                                        )
+                                      : const SizedBox.shrink(),
+                                ),
+                                Text(
+                                  'What’s on your heart?',
+                                  key: const Key('home-greeting'),
+                                  textAlign: TextAlign.center,
+                                  style: theme.textTheme.headlineSmall?.copyWith(
+                                    color: colors.onSurface,
                                   ),
                                 ),
                               ],
-                            ],
+                            ),
                           ),
                         ),
-                      ),
-                    )
-                  : Stack(
-                      children: [
-                        ListView(
-                          key: const Key('chat-feed'),
-                          controller: _scroll,
-                          padding: EdgeInsets.fromLTRB(gutter, 12, gutter, 20),
-                          children: [
-                            if (!focused && showNotice)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 12),
-                                child: FirstUseNoticeCard(
-                                  signedIn: api != null,
-                                  onDismiss: _dismissNotice,
-                                ),
+                      )
+                    : Stack(
+                        key: const ValueKey('chat-active-feed'),
+                        children: [
+                          ListView(
+                            key: const Key('chat-feed'),
+                            controller: _scroll,
+                            padding: EdgeInsets.fromLTRB(gutter, 12, gutter, 20),
+                            children: [
+                              RevealTransition(
+                                visible: !focused && showNotice,
+                                child: !focused && showNotice
+                                    ? Padding(
+                                        key: const ValueKey('notice-feed'),
+                                        padding: const EdgeInsets.only(
+                                          bottom: 12,
+                                        ),
+                                        child: FirstUseNoticeCard(
+                                          signedIn: api != null,
+                                          onDismiss: _dismissNotice,
+                                        ),
+                                      )
+                                    : const SizedBox.shrink(),
                               ),
-                            ...timelineItems,
-                            if (followUps.isNotEmpty)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 12),
-                                child: _SuggestionCarousel(
-                                  key: const Key('followup-carousel'),
-                                  label: 'Suggested follow-up questions',
-                                  suggestions: followUps,
-                                  enabled: actionsEnabled,
-                                  onSelected: _sendSuggestion,
-                                ),
+                              ...timelineItems,
+                              RevealTransition(
+                                visible: followUps.isNotEmpty,
+                                beginOffset: const Offset(0, 0.05),
+                                child: followUps.isNotEmpty
+                                    ? Padding(
+                                        key: ValueKey(
+                                          'followups-${followUps.length}',
+                                        ),
+                                        padding: const EdgeInsets.only(top: 12),
+                                        child: _SuggestionCarousel(
+                                          key: const Key('followup-carousel'),
+                                          label: 'Suggested follow-up questions',
+                                          suggestions: followUps,
+                                          enabled: actionsEnabled,
+                                          onSelected: _sendSuggestion,
+                                        ),
+                                      )
+                                    : const SizedBox.shrink(),
                               ),
-                            if (_busy && !_voice.isRecording)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 16),
-                                child: Align(
-                                  alignment: AlignmentDirectional.centerStart,
-                                  child: _WaitingGlow(
-                                    stage: _chatStage,
-                                    stalled: _waitingStalled,
-                                    onCancel: _streamCancel != null
-                                        ? _cancelTextReply
-                                        : null,
-                                    onStopWaiting: _waitingPending == null
-                                        ? null
-                                        : () => _stopWaiting(_waitingPending!),
-                                  ),
-                                ),
+                              RevealTransition(
+                                visible: _busy && !_voice.isRecording,
+                                alignment: AlignmentDirectional.centerStart,
+                                child: _busy && !_voice.isRecording
+                                    ? Padding(
+                                        key: const ValueKey('waiting-glow'),
+                                        padding: const EdgeInsets.only(top: 16),
+                                        child: Align(
+                                          alignment:
+                                              AlignmentDirectional.centerStart,
+                                          child: _WaitingGlow(
+                                            stage: _chatStage,
+                                            stalled: _waitingStalled,
+                                            onCancel: _streamCancel != null
+                                                ? _cancelTextReply
+                                                : null,
+                                            onStopWaiting: _waitingPending == null
+                                                ? null
+                                                : () => _stopWaiting(
+                                                    _waitingPending!,
+                                                  ),
+                                          ),
+                                        ),
+                                      )
+                                    : const SizedBox.shrink(),
                               ),
-                          ],
-                        ),
-                        if (_showScrollToBottom)
+                            ],
+                          ),
                           Positioned(
                             bottom: 12,
                             left: 0,
                             right: 0,
                             child: Center(
-                              child: FilledButton.tonalIcon(
-                                key: const Key('chat-scroll-to-bottom'),
-                                onPressed: () => _scrollToEnd(force: true),
-                                icon: const Icon(Icons.arrow_downward, size: 16),
-                                label: const Text('Jump to newest'),
-                                style: FilledButton.styleFrom(
-                                  backgroundColor:
-                                      colors.surfaceContainerHighest,
-                                  foregroundColor: colors.primary,
-                                  elevation: 3,
-                                  shadowColor: colors.shadow.withValues(
-                                    alpha: 0.3,
-                                  ),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 16,
-                                    vertical: 8,
-                                  ),
-                                ),
+                              child: RevealTransition(
+                                visible: _showScrollToBottom,
+                                beginOffset: const Offset(0, 0.25),
+                                child: _showScrollToBottom
+                                    ? PressScale(
+                                        key: const ValueKey('scroll-pill'),
+                                        child: FloatingDrift(
+                                          enabled: ambientMotion,
+                                          amplitude: 2.2,
+                                          horizontalAmplitude: 0.6,
+                                          period: const Duration(
+                                            milliseconds: 2600,
+                                          ),
+                                          child: FilledButton.tonalIcon(
+                                            key: const Key(
+                                              'chat-scroll-to-bottom',
+                                            ),
+                                            onPressed: () =>
+                                                _scrollToEnd(force: true),
+                                            icon: const Icon(
+                                              Icons.arrow_downward,
+                                              size: 16,
+                                            ),
+                                            label: const Text('Jump to newest'),
+                                            style: FilledButton.styleFrom(
+                                              backgroundColor:
+                                                  colors.surfaceContainerHighest,
+                                              foregroundColor: colors.primary,
+                                              elevation: 3,
+                                              shadowColor: colors.shadow
+                                                  .withValues(alpha: 0.3),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 16,
+                                                    vertical: 8,
+                                                  ),
+                                            ),
+                                          ),
+                                        ),
+                                      )
+                                    : const SizedBox.shrink(),
                               ),
                             ),
                           ),
-                      ],
-                    ),
+                        ],
+                      ),
+              ),
             ),
             // No strip or divider: the input floats on the page.
             Padding(
@@ -1262,99 +1371,132 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (api != null && _voice.isRecording)
-                    _RecordingStatus(
-                      label:
-                          'Recording ${_voice.elapsedLabel} · '
-                          '${_voice.remainingLabel} left',
-                    ),
-                  if (api != null && _voice.hasPending)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: _PendingVoiceNote(
-                        busy: _busy,
-                        playback: _voice.playback,
-                        playbackError: _voice.playbackError,
-                        onTogglePlayback: () =>
-                            unawaited(_previewVoice(_voice.togglePlayback)),
-                        onReplay: () =>
-                            unawaited(_previewVoice(_voice.replay)),
-                        onSend: () => _sendVoice(api),
-                        onDiscard: _discardVoice,
-                      ),
-                    ),
-                  if (showStarters && _activeStarters.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: _SuggestionCarousel(
-                        key: const Key('starter-carousel'),
-                        label: 'Starter questions',
-                        suggestions: _activeStarters,
-                        enabled: actionsEnabled,
-                        scrollController: _starterScroll,
-                        onInteract: _markStarterInteracted,
-                        onSelected: (s) {
-                          _markStarterInteracted();
-                          unawaited(_sendSuggestion(s));
-                        },
-                      ),
-                    ),
-                  if (api != null && _mediaQuotaNotice != null)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: _MediaQuotaCard(
-                        key: const Key('media-limit-card'),
-                        message: quotaLimitMessage(
-                          _mediaQuotaNotice!,
-                          use24Hour: use24Hour,
-                        ),
-                        onUpgrade:
-                            _mediaQuotaNotice!.plan == 'free' &&
-                                _mediaQuotaNotice!.offerEligible
-                            ? () => unawaited(
-                                showCompanionPlusPaywall(
-                                  context,
-                                  source: 'limit',
-                                ),
-                              )
-                            : null,
-                        onHelp: () =>
-                            unawaited(showHelpAndResourcesDialog(context)),
-                        onDismiss: () =>
-                            setState(() => _mediaQuotaNotice = null),
-                      ),
-                    ),
+                  RevealTransition(
+                    visible: api != null && _voice.isRecording,
+                    child: api != null && _voice.isRecording
+                        ? _RecordingStatus(
+                            key: const ValueKey('recording-status'),
+                            label:
+                                'Recording ${_voice.elapsedLabel} · '
+                                '${_voice.remainingLabel} left',
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                  RevealTransition(
+                    visible: api != null && _voice.hasPending,
+                    child: api != null && _voice.hasPending
+                        ? Padding(
+                            key: const ValueKey('pending-voice'),
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: _PendingVoiceNote(
+                              busy: _busy,
+                              playback: _voice.playback,
+                              playbackError: _voice.playbackError,
+                              onTogglePlayback: () =>
+                                  unawaited(_previewVoice(_voice.togglePlayback)),
+                              onReplay: () =>
+                                  unawaited(_previewVoice(_voice.replay)),
+                              onSend: () => _sendVoice(api),
+                              onDiscard: _discardVoice,
+                            ),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                  RevealTransition(
+                    visible: showStarters && _activeStarters.isNotEmpty,
+                    beginOffset: const Offset(0, 0.06),
+                    child: showStarters && _activeStarters.isNotEmpty
+                        ? Padding(
+                            key: const ValueKey('starters-wrap'),
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: _SuggestionCarousel(
+                              key: const Key('starter-carousel'),
+                              label: 'Starter questions',
+                              suggestions: _activeStarters,
+                              enabled: actionsEnabled,
+                              scrollController: _starterScroll,
+                              onInteract: _markStarterInteracted,
+                              onSelected: (s) {
+                                _markStarterInteracted();
+                                unawaited(_sendSuggestion(s));
+                              },
+                            ),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                  RevealTransition(
+                    visible: api != null && _mediaQuotaNotice != null,
+                    child: api != null && _mediaQuotaNotice != null
+                        ? Padding(
+                            key: const ValueKey('media-quota'),
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: _MediaQuotaCard(
+                              key: const Key('media-limit-card'),
+                              message: quotaLimitMessage(
+                                _mediaQuotaNotice!,
+                                use24Hour: use24Hour,
+                              ),
+                              onUpgrade:
+                                  _mediaQuotaNotice!.plan == 'free' &&
+                                      _mediaQuotaNotice!.offerEligible
+                                  ? () => unawaited(
+                                      showCompanionPlusPaywall(
+                                        context,
+                                        source: 'limit',
+                                      ),
+                                    )
+                                  : null,
+                              onHelp: () =>
+                                  unawaited(showHelpAndResourcesDialog(context)),
+                              onDismiss: () =>
+                                  setState(() => _mediaQuotaNotice = null),
+                            ),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
                   _ComposerBox(
                     controller: _composer,
                     focusNode: _composerFocus,
                     sendEnabled: actionsEnabled,
                     callAvailable: liveCallEnabled,
                     callEnabled: idle,
+                    ambientMotion: ambientMotion,
                     onSend: _send,
                     onCall: () => _openLiveCall(autoStart: true),
                     leading: showVoiceControls && focused
                         ? _PhotoSourceMenu(
+                            key: const ValueKey('photo-source-menu'),
                             enabled: actionsEnabled,
                             onSelected: (source) => _photo(api, source),
                           )
                         : null,
                     trailing: showVoiceControls
-                        ? IconButton(
-                            tooltip: _voice.isRecording
-                                ? 'Stop recording'
-                                : 'Record voice note',
-                            onPressed: _voice.isRecording
-                                ? _stopRecording
-                                : actionsEnabled
-                                ? _record
-                                : null,
-                            color: _voice.isRecording
-                                ? colors.error
-                                : colors.onSurfaceVariant,
-                            icon: Icon(
-                              _voice.isRecording
-                                  ? Icons.stop_circle_outlined
-                                  : Icons.mic_none_rounded,
+                        ? PressScale(
+                            child: IconButton(
+                              tooltip: _voice.isRecording
+                                  ? 'Stop recording'
+                                  : 'Record voice note',
+                              onPressed: _voice.isRecording
+                                  ? _stopRecording
+                                  : actionsEnabled
+                                  ? _record
+                                  : null,
+                              color: _voice.isRecording
+                                  ? colors.error
+                                  : colors.onSurfaceVariant,
+                              icon: AnimatedSwitcher(
+                                duration: reduceMotion
+                                    ? Duration.zero
+                                    : const Duration(milliseconds: 160),
+                                transitionBuilder: (child, anim) =>
+                                    ScaleTransition(scale: anim, child: child),
+                                child: Icon(
+                                  _voice.isRecording
+                                      ? Icons.stop_circle_outlined
+                                      : Icons.mic_none_rounded,
+                                  key: ValueKey(_voice.isRecording),
+                                ),
+                              ),
                             ),
                           )
                         : null,
@@ -1596,71 +1738,101 @@ class _ReplyActionBar extends ConsumerWidget {
       visualDensity: VisualDensity.compact,
     );
 
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final animDuration = reduceMotion
+        ? Duration.zero
+        : const Duration(milliseconds: 180);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        IconButton(
-          key: Key('reply-share-$replyId'),
-          tooltip: 'Share',
-          iconSize: 19,
-          style: buttonStyle,
-          onPressed: () => unawaited(
-            ReplyActions.shareReply(context, text: text, citations: citations),
-          ),
-          icon: const Icon(Icons.share_outlined),
-        ),
-        IconButton(
-          key: Key('reply-more-$replyId'),
-          tooltip: 'More actions',
-          iconSize: 20,
-          style: buttonStyle,
-          onPressed: onMore,
-          icon: const Icon(Icons.more_horiz),
-        ),
-        if (rating != ReplyRating.none)
-          Semantics(
-            toggled: true,
-            child: IconButton(
-              key: Key('reply-rating-$replyId'),
-              tooltip: rating == ReplyRating.like
-                  ? 'Remove like'
-                  : 'Remove dislike',
-              iconSize: 18,
-              style: IconButton.styleFrom(
-                foregroundColor: colors.primary,
-                backgroundColor: _softGreen(colors).withValues(alpha: 0.25),
-                minimumSize: const Size(44, 44),
-                visualDensity: VisualDensity.compact,
-              ),
-              onPressed: () {
-                final notifier = ref.read(replyRatingsProvider.notifier);
-                notifier.state = toggleReplyRating(
-                  notifier.state,
-                  replyId,
-                  rating,
-                );
-              },
-              icon: Icon(
-                rating == ReplyRating.like
-                    ? Icons.thumb_up
-                    : Icons.thumb_down,
-              ),
-            ),
-          ),
-        if (playing)
-          IconButton(
-            key: Key('reply-stop-speak-$replyId'),
-            tooltip: 'Stop reading aloud',
+        PressScale(
+          child: IconButton(
+            key: Key('reply-share-$replyId'),
+            tooltip: 'Share',
             iconSize: 19,
-            style: IconButton.styleFrom(
-              foregroundColor: colors.primary,
-              backgroundColor: _softGreen(colors).withValues(alpha: 0.25),
-              minimumSize: const Size(44, 44),
-              visualDensity: VisualDensity.compact,
+            style: buttonStyle,
+            onPressed: () => unawaited(
+              ReplyActions.shareReply(context, text: text, citations: citations),
             ),
-            onPressed: () => unawaited(reader.stop()),
-            icon: const Icon(Icons.stop_rounded),
+            icon: const Icon(Icons.share_outlined),
           ),
+        ),
+        PressScale(
+          child: IconButton(
+            key: Key('reply-more-$replyId'),
+            tooltip: 'More actions',
+            iconSize: 20,
+            style: buttonStyle,
+            onPressed: onMore,
+            icon: const Icon(Icons.more_horiz),
+          ),
+        ),
+        AnimatedSwitcher(
+          duration: animDuration,
+          transitionBuilder: (child, anim) =>
+              ScaleTransition(scale: anim, child: child),
+          child: rating == ReplyRating.none
+              ? const SizedBox.shrink()
+              : Semantics(
+                  key: ValueKey('rating-badge-$rating'),
+                  toggled: true,
+                  child: PressScale(
+                    child: IconButton(
+                      key: Key('reply-rating-$replyId'),
+                      tooltip: rating == ReplyRating.like
+                          ? 'Remove like'
+                          : 'Remove dislike',
+                      iconSize: 18,
+                      style: IconButton.styleFrom(
+                        foregroundColor: colors.primary,
+                        backgroundColor:
+                            _softGreen(colors).withValues(alpha: 0.25),
+                        minimumSize: const Size(44, 44),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      onPressed: () {
+                        final notifier = ref.read(
+                          replyRatingsProvider.notifier,
+                        );
+                        notifier.state = toggleReplyRating(
+                          notifier.state,
+                          replyId,
+                          rating,
+                        );
+                      },
+                      icon: Icon(
+                        rating == ReplyRating.like
+                            ? Icons.thumb_up
+                            : Icons.thumb_down,
+                      ),
+                    ),
+                  ),
+                ),
+        ),
+        AnimatedSwitcher(
+          duration: animDuration,
+          transitionBuilder: (child, anim) =>
+              ScaleTransition(scale: anim, child: child),
+          child: !playing
+              ? const SizedBox.shrink()
+              : PressScale(
+                  key: const ValueKey('stop-speak-badge'),
+                  child: IconButton(
+                    key: Key('reply-stop-speak-$replyId'),
+                    tooltip: 'Stop reading aloud',
+                    iconSize: 19,
+                    style: IconButton.styleFrom(
+                      foregroundColor: colors.primary,
+                      backgroundColor:
+                          _softGreen(colors).withValues(alpha: 0.25),
+                      minimumSize: const Size(44, 44),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    onPressed: () => unawaited(reader.stop()),
+                    icon: const Icon(Icons.stop_rounded),
+                  ),
+                ),
+        ),
       ],
     );
   }
@@ -1845,7 +2017,7 @@ class _MediaQuotaCard extends StatelessWidget {
 
 /// Live recording line above the composer: a red dot and elapsed/remaining.
 class _RecordingStatus extends StatelessWidget {
-  const _RecordingStatus({required this.label});
+  const _RecordingStatus({required this.label, super.key});
 
   final String label;
 
@@ -1887,6 +2059,7 @@ class _PhotoSourceMenu extends StatelessWidget {
   const _PhotoSourceMenu({
     required this.enabled,
     required this.onSelected,
+    super.key,
   });
 
   final bool enabled;
@@ -2019,6 +2192,7 @@ class _ComposerBox extends StatefulWidget {
     required this.callEnabled,
     required this.onSend,
     required this.onCall,
+    this.ambientMotion = false,
     this.leading,
     this.trailing,
   });
@@ -2030,6 +2204,7 @@ class _ComposerBox extends StatefulWidget {
   /// The build offers Live Call (pilot flag); otherwise the button is Send.
   final bool callAvailable;
   final bool callEnabled;
+  final bool ambientMotion;
   final VoidCallback onSend;
   final VoidCallback onCall;
 
@@ -2101,11 +2276,18 @@ class _ComposerBoxState extends State<_ComposerBox> {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              if (widget.leading != null)
-                Padding(
-                  padding: const EdgeInsets.only(left: 2, bottom: 2),
-                  child: widget.leading,
-                ),
+              AnimatedSwitcher(
+                duration: motion,
+                transitionBuilder: (child, anim) =>
+                    ScaleTransition(scale: anim, child: child),
+                child: widget.leading != null
+                    ? Padding(
+                        key: const ValueKey('leading-visible'),
+                        padding: const EdgeInsets.only(left: 2, bottom: 2),
+                        child: PressScale(child: widget.leading!),
+                      )
+                    : const SizedBox.shrink(),
+              ),
               Expanded(
                 child: TextField(
                   controller: widget.controller,
@@ -2147,33 +2329,46 @@ class _ComposerBoxState extends State<_ComposerBox> {
                 padding: const EdgeInsets.fromLTRB(2, 4, 4, 4),
                 child: Semantics(
                   label: isCall ? 'Start voice conversation' : 'Send message',
-                  child: IconButton.filled(
-                    key: const Key('composer-action'),
-                    tooltip: isCall
-                        ? 'Start voice conversation'
-                        : 'Send message',
-                    onPressed: !enabled
-                        ? null
-                        : isCall
-                        ? widget.onCall
-                        : widget.onSend,
-                    style: IconButton.styleFrom(
-                      minimumSize: const Size.square(44),
-                      fixedSize: const Size.square(44),
-                      disabledBackgroundColor: colors.onSurface.withValues(
-                        alpha: 0.10,
+                  child: PressScale(
+                    enabled: enabled,
+                    child: FloatingDrift(
+                      enabled: widget.ambientMotion && isCall && enabled,
+                      amplitude: 2.0,
+                      horizontalAmplitude: 0.8,
+                      period: const Duration(milliseconds: 2600),
+                      child: IconButton.filled(
+                        key: const Key('composer-action'),
+                        tooltip: isCall
+                            ? 'Start voice conversation'
+                            : 'Send message',
+                        onPressed: !enabled
+                            ? null
+                            : isCall
+                            ? widget.onCall
+                            : widget.onSend,
+                        style: IconButton.styleFrom(
+                          minimumSize: const Size.square(44),
+                          fixedSize: const Size.square(44),
+                          disabledBackgroundColor: colors.onSurface.withValues(
+                            alpha: 0.10,
+                          ),
+                        ),
+                        icon: AnimatedSwitcher(
+                          duration: motion,
+                          transitionBuilder: (child, animation) =>
+                              ScaleTransition(scale: animation, child: child),
+                          child: isCall
+                              ? TalkWaveIcon(
+                                  key: const ValueKey('talk'),
+                                  size: 22,
+                                  animate: widget.ambientMotion && enabled,
+                                )
+                              : const Icon(
+                                  Icons.arrow_upward_rounded,
+                                  key: ValueKey('send'),
+                                ),
+                        ),
                       ),
-                    ),
-                    icon: AnimatedSwitcher(
-                      duration: motion,
-                      transitionBuilder: (child, animation) =>
-                          ScaleTransition(scale: animation, child: child),
-                      child: isCall
-                          ? const TalkWaveIcon(key: ValueKey('talk'), size: 22)
-                          : const Icon(
-                              Icons.arrow_upward_rounded,
-                              key: ValueKey('send'),
-                            ),
                     ),
                   ),
                 ),
@@ -2228,18 +2423,21 @@ class _SuggestionCarousel extends StatelessWidget {
                 children: [
                   for (var index = 0; index < suggestions.length; index++) ...[
                     if (index > 0) const SizedBox(width: 8),
-                    ActionChip(
-                      key: Key('suggestion-${suggestions[index].id}'),
-                      label: Text(suggestions[index].text),
-                      onPressed: enabled
-                          ? () => onSelected(suggestions[index])
-                          : null,
-                      side: BorderSide(
-                        color: colors.outlineVariant.withValues(alpha: 0.7),
+                    PressScale(
+                      enabled: enabled,
+                      child: ActionChip(
+                        key: Key('suggestion-${suggestions[index].id}'),
+                        label: Text(suggestions[index].text),
+                        onPressed: enabled
+                            ? () => onSelected(suggestions[index])
+                            : null,
+                        side: BorderSide(
+                          color: colors.outlineVariant.withValues(alpha: 0.7),
+                        ),
+                        backgroundColor: Colors.transparent,
+                        labelStyle: TextStyle(color: colors.onSurface),
+                        shape: const StadiumBorder(),
                       ),
-                      backgroundColor: Colors.transparent,
-                      labelStyle: TextStyle(color: colors.onSurface),
-                      shape: const StadiumBorder(),
                     ),
                   ],
                 ],

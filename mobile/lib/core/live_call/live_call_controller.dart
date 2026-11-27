@@ -4,11 +4,14 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../reply_language.dart';
+import '../typing_reveal.dart';
 import '../worker_api.dart';
 import 'live_call_audio.dart';
 import 'live_call_caption.dart';
 import 'live_call_duplex.dart';
 import 'live_call_haptics.dart';
+import 'live_call_reviewed_replies.dart';
 import 'live_call_safety.dart';
 import 'live_call_setup.dart';
 import 'live_call_server_transport.dart';
@@ -90,6 +93,8 @@ LiveCallTransport createLiveCallTransport({
   required String voiceName,
   required WorkerApi? api,
   bool requestManualActivity = false,
+  bool useReviewedReplies = false,
+  String language = 'en',
   String? requestedVoice,
   String? resumeId,
   bool capture = false,
@@ -103,12 +108,19 @@ LiveCallTransport createLiveCallTransport({
     throw const LiveCallException(LiveCallFailure.configuration);
   }
   var nextResumeId = resumeId;
+  // Reviewed starter catalog is English-only; non-English sessions route
+  // straight to Gemini Live in the selected language and voice.
+  final reviewedEnabled =
+      useReviewedReplies && language.toLowerCase() == 'en';
   return ServerLiveCallTransport(
+    reviewedReplies: reviewedEnabled
+        ? LiveCallReviewedReplies.android(api, language: language)
+        : null,
     sessionFactory: () async {
       final requestedResume = nextResumeId;
       nextResumeId = null;
       final session = await api.createLiveCallSession(
-        requestManualActivity: requestManualActivity,
+        requestManualActivity: requestManualActivity || reviewedEnabled,
         voice: requestedVoice,
         resumeId: requestedResume,
         capture: capture,
@@ -257,6 +269,7 @@ class LiveCallController extends ChangeNotifier {
            ) {
     _audio.onFailure = _onAudioFailure;
     _audio.onAudibleStart = _onAudibleStart;
+    _audio.onPlaybackProgress = _onPlaybackProgress;
     _audio.onPlaybackDrained = _onPlaybackDrained;
     _audio.onRouteChanged = _onRouteChanged;
     _audio.onRouteOptions = _onRouteOptions;
@@ -717,6 +730,26 @@ class LiveCallController extends ChangeNotifier {
   // Audible-playback accounting for the current playback turn.
   int _turnReceivedBytes = 0;
   int? _audibleSinceMs;
+
+  // Word-to-audio synchronization for the active companion reply.
+  int? _syncLineId;
+  int? _syncPlaybackTurnId;
+  int? _syncProviderTurnId;
+  int _syncTurnBytes = 0;
+  bool _syncTurnComplete = false;
+  bool _syncDrained = false;
+  bool _syncAudible = false;
+  int? _syncAudibleAtMs;
+  int _syncNativePlayedMs = 0;
+  int? _syncNativeProgressAtMs;
+  bool _syncHasNativeProgress = false;
+  int _syncRevealedChars = 0;
+  String? _syncLeadText;
+  int _syncLeadDisplayLength = 0;
+  final List<({int chars, double audioMs})> _syncCheckpoints = [];
+  Timer? _syncTimer;
+  Timer? _syncFallbackTimer;
+  final Map<int, int> _frozenSyncLengths = <int, int>{};
 
   // ---- Route ---------------------------------------------------------------
   bool _routeProblem = false;
@@ -1458,9 +1491,62 @@ class LiveCallController extends ChangeNotifier {
     return _linesSnapshot = List<LiveCallLine>.unmodifiable(_lines);
   }
 
+  /// Transcript lines with active companion replies paced word-by-word in sync
+  /// with audible playback when the sink reports audible start.
+  List<LiveCallLine> get visibleLines {
+    if (!_audio.reportsAudibleStart && _frozenSyncLengths.isEmpty) {
+      return lines;
+    }
+    final cached = _visibleLinesSnapshot;
+    if (cached != null &&
+        _visibleLinesSnapshotVersion ==
+            _linesVersion + _visibleLinesVersion * 1000003) {
+      return cached;
+    }
+    _visibleLinesSnapshotVersion =
+        _linesVersion + _visibleLinesVersion * 1000003;
+    final out = <LiveCallLine>[];
+    for (final line in _lines) {
+      if (line.fromUser) {
+        out.add(line);
+        continue;
+      }
+      if (line.id == _syncLineId) {
+        final len = _syncRevealedChars.clamp(0, line.text.length);
+        if (len == 0 && (_syncTurnBytes > 0 || !_syncTurnComplete)) {
+          continue;
+        }
+        out.add(
+          len == line.text.length
+              ? line
+              : line.copyWith(text: line.text.substring(0, len)),
+        );
+        continue;
+      }
+      final frozenLen = _frozenSyncLengths[line.id];
+      if (frozenLen != null) {
+        final len = frozenLen.clamp(0, line.text.length);
+        if (len == 0) continue;
+        out.add(
+          len == line.text.length
+              ? line
+              : line.copyWith(text: line.text.substring(0, len)),
+        );
+        continue;
+      }
+      out.add(line);
+    }
+    return _visibleLinesSnapshot = List<LiveCallLine>.unmodifiable(out);
+  }
+
   List<LiveCallLine>? _linesSnapshot;
   int _linesVersion = 0;
   int _linesSnapshotVersion = -1;
+  List<LiveCallLine>? _visibleLinesSnapshot;
+  int _visibleLinesVersion = 0;
+  int _visibleLinesSnapshotVersion = -1;
+  int? _lastModelLineId;
+  int? _lastModelLineTurn;
 
   /// Number of barge-in signals handled, for tests and a UI hint.
   int get interruptions => _interruptions;
@@ -1519,7 +1605,9 @@ class LiveCallController extends ChangeNotifier {
     _providerTurnComplete = false;
     _playbackDrained = false;
     _playbackTurnId++;
+    _audio.onPlaybackProgress = null;
     _audio.onPlaybackDrained = null;
+    _stopSyncTimer();
     _blocked = false;
     _message = null;
     _notice = null;
@@ -1530,6 +1618,9 @@ class LiveCallController extends ChangeNotifier {
     }
     _openUserLine = null;
     _openModelLine = null;
+    _lastModelLineId = null;
+    _lastModelLineTurn = null;
+    _resetSyncState(clearFrozen: !keepTranscript);
     _caption.reset();
     _captionFreshUtterance = false;
     _lastUserLineIndex = null;
@@ -1552,21 +1643,21 @@ class LiveCallController extends ChangeNotifier {
     // second call can still cue and still report a device failure.
     _audio.onFailure = _onAudioFailure;
     _audio.onAudibleStart = _onAudibleStart;
+    _audio.onPlaybackProgress = _onPlaybackProgress;
     _audio.onPlaybackDrained = _onPlaybackDrained;
     _audio.onRouteChanged = _onRouteChanged;
     _audio.onRouteOptions = _onRouteOptions;
     _outputRoute = 'unknown';
     _notify();
 
-    final problem = await prepare?.call();
+    final prepareFuture = prepare?.call() ?? Future<String?>.value();
+    final permissionFuture = _microphone.hasPermission().catchError((_) => false);
+    final problem = await prepareFuture;
     if (generation != _generation) return;
     if (problem != null) return _fail(problem, generation);
 
-    try {
-      if (!await _microphone.hasPermission()) {
-        return await _fail(_permissionCopy, generation);
-      }
-    } catch (_) {
+    final hasPermission = await permissionFuture;
+    if (!hasPermission) {
       return await _fail(_permissionCopy, generation);
     }
     if (generation != _generation) return;
@@ -1594,6 +1685,9 @@ class LiveCallController extends ChangeNotifier {
       onDone: () {},
     );
 
+    final echoFuture = _microphone
+        .echoCancellationAvailable()
+        .catchError((_) => false);
     try {
       await transport.connect().timeout(connectTimeout);
     } on LiveCallException catch (error) {
@@ -1620,12 +1714,7 @@ class LiveCallController extends ChangeNotifier {
     _activityOpen = false;
     _clearPreroll();
     _logEventTiming('activity_mode', <String, int>{'manual': _manual ? 1 : 0});
-    try {
-      _echoCancellationAvailable = await _microphone
-          .echoCancellationAvailable();
-    } catch (_) {
-      _echoCancellationAvailable = false;
-    }
+    _echoCancellationAvailable = await echoFuture;
     if (generation != _generation) return;
     _duplex =
         _duplexFactory?.call(_echoCancellationAvailable) ??
@@ -1779,6 +1868,7 @@ class LiveCallController extends ChangeNotifier {
     _setMicLevel(0);
     _finalizeUserLine();
     _finalizeModelLine();
+    _stopSyncTimer();
     _muted = false;
     if (message != null) _message = message;
     _generation++;
@@ -1810,7 +1900,9 @@ class LiveCallController extends ChangeNotifier {
     _events = null;
     _mic = null;
     _transport = null;
+    _audio.onPlaybackProgress = null;
     _audio.onPlaybackDrained = null;
+    _stopSyncTimer();
     final duplex = _duplex;
     final health = await _readPlaybackHealth();
     if (kDebugMode && _turnSamples.isNotEmpty) {
@@ -2570,6 +2662,7 @@ class LiveCallController extends ChangeNotifier {
     _audible = false;
     _audibleSinceMs = null;
     _turnReceivedBytes = 0;
+    _freezeSyncOnInterrupt();
     _finalizeModelLine();
   }
 
@@ -2838,7 +2931,13 @@ class LiveCallController extends ChangeNotifier {
         _onTurnComplete(turnId);
       case LiveCallUserSpeech(:final text, :final finished, :final interim):
         _onUserTranscript(text, finished: finished, interim: interim);
-      case LiveCallModelSpeech(:final text, :final finished, :final turnId):
+      case LiveCallModelSpeech(
+        :final text,
+        :final finished,
+        :final turnId,
+        :final verifiedCitation,
+        :final spokenLeadText,
+      ):
         // A transcript of the replacement turn can lead its audio. Once it is
         // here, any earlier suspect turn is a different, superseded reply.
         if (turnId != null && _suspectTurn != null && turnId > _suspectTurn!) {
@@ -2871,7 +2970,13 @@ class LiveCallController extends ChangeNotifier {
           _staleWordsDropped++;
           return;
         }
-        _appendModelSpeech(text, finished: finished, turnId: turnId);
+        _appendModelSpeech(
+          text,
+          finished: finished,
+          turnId: turnId,
+          verifiedCitation: verifiedCitation,
+          spokenLeadText: spokenLeadText,
+        );
       case LiveCallEndingSoon():
         unawaited(
           end(status: LiveCallStatus.disconnected, message: _timeLimitCopy),
@@ -2993,6 +3098,43 @@ class LiveCallController extends ChangeNotifier {
       _providerTurnComplete = false;
       _playbackDrained = false;
     }
+    if (_playbackTurnId != _syncPlaybackTurnId) {
+      _finishPreviousSyncLine();
+      _syncPlaybackTurnId = _playbackTurnId;
+      _syncProviderTurnId = turnId;
+      _syncTurnBytes = 0;
+      _syncTurnComplete = false;
+      _syncDrained = false;
+      _syncAudible = false;
+      _syncAudibleAtMs = null;
+      _syncNativePlayedMs = 0;
+      _syncNativeProgressAtMs = null;
+      _syncHasNativeProgress = false;
+      _syncRevealedChars = 0;
+      _syncLeadText = null;
+      _syncLeadDisplayLength = 0;
+      _syncCheckpoints.clear();
+      _stopSyncTimer();
+      final openModel = _openModelLine;
+      if (openModel != null &&
+          openModel < _lines.length &&
+          (_openModelLineTurn == null ||
+              turnId == null ||
+              _openModelLineTurn == turnId)) {
+        _syncLineId = _lines[openModel].id;
+      } else if (_lastModelLineId != null &&
+          (_lastModelLineTurn == null ||
+              turnId == null ||
+              _lastModelLineTurn == turnId)) {
+        _syncLineId = _lastModelLineId;
+      } else {
+        _syncLineId = null;
+      }
+      _visibleLinesVersion++;
+    }
+    _syncFallbackTimer?.cancel();
+    _syncFallbackTimer = null;
+    _syncTurnBytes += pcm.lengthInBytes;
     // Every reply is announced to the sink before its first chunk, so the
     // platform reports playback start once per reply, with this id.
     if (_playbackTurnId != _announcedReplyTurn) {
@@ -3136,9 +3278,11 @@ class LiveCallController extends ChangeNotifier {
       _interruptedProviderTurnId = null;
       if (!_speaking) return;
       _providerTurnComplete = true;
+      _syncTurnComplete = true;
       final playbackTurnId = _playbackTurnId;
       unawaited(_audio.waitForPlaybackDrain(playbackTurnId));
       _finishTurnIfReady(playbackTurnId);
+      _updateSyncReveal();
       return;
     }
     if (turnId != null && _dropTurnFloor != null && turnId <= _dropTurnFloor!) {
@@ -3156,6 +3300,13 @@ class LiveCallController extends ChangeNotifier {
     _haptics.endTurn();
     _interruptPending = false;
     _finalizeModelLine();
+    _syncTurnComplete = true;
+    _syncFallbackTimer?.cancel();
+    _syncFallbackTimer = null;
+    if (_syncTurnBytes == 0) {
+      _syncDrained = true;
+    }
+    _updateSyncReveal();
     _finalizeUserLine();
     _replySinceUserLine = false;
     if (_interruptedProviderTurnId == null) _cancelledAudioBlocked = false;
@@ -3300,7 +3451,206 @@ class LiveCallController extends ChangeNotifier {
   void _onPlaybackDrained(int turnId) {
     if (_disposed || _releasing || turnId != _playbackTurnId) return;
     _playbackDrained = true;
+    _syncDrained = true;
+    _syncTurnComplete = true;
+    _updateSyncReveal();
     _finishTurnIfReady(turnId);
+  }
+
+  void _onPlaybackProgress(int turnId, int playedMs) {
+    if (_disposed || _releasing || !isActive || turnId != _playbackTurnId) {
+      return;
+    }
+    _syncAudible = true;
+    _syncAudibleAtMs ??= _nowMs();
+    _syncHasNativeProgress = true;
+    if (playedMs > _syncNativePlayedMs) {
+      _syncNativePlayedMs = playedMs;
+    }
+    _syncNativeProgressAtMs = _nowMs();
+    _ensureSyncTimer();
+    if (_updateSyncReveal()) _notify();
+  }
+
+  void _stopSyncTimer() {
+    _syncTimer?.cancel();
+    _syncTimer = null;
+    _syncFallbackTimer?.cancel();
+    _syncFallbackTimer = null;
+  }
+
+  void _resetSyncState({bool clearFrozen = false}) {
+    _stopSyncTimer();
+    _syncLineId = null;
+    _syncPlaybackTurnId = null;
+    _syncProviderTurnId = null;
+    _syncTurnBytes = 0;
+    _syncTurnComplete = false;
+    _syncDrained = false;
+    _syncAudible = false;
+    _syncAudibleAtMs = null;
+    _syncNativePlayedMs = 0;
+    _syncNativeProgressAtMs = null;
+    _syncHasNativeProgress = false;
+    _syncRevealedChars = 0;
+    _syncLeadText = null;
+    _syncLeadDisplayLength = 0;
+    _syncCheckpoints.clear();
+    if (clearFrozen) _frozenSyncLengths.clear();
+    _visibleLinesVersion++;
+  }
+
+  void _finishPreviousSyncLine() {
+    if (_syncLineId == null) return;
+    _stopSyncTimer();
+    _syncLineId = null;
+    _visibleLinesVersion++;
+  }
+
+  void _freezeSyncOnInterrupt() {
+    final lineId = _syncLineId;
+    if (lineId == null) return;
+    if (_audio.reportsAudibleStart && _syncTurnBytes > 0) {
+      _frozenSyncLengths[lineId] = _syncRevealedChars;
+    }
+    _syncLineId = null;
+    _stopSyncTimer();
+    _visibleLinesVersion++;
+  }
+
+  void _armSyncFallbackTimer(int lineId) {
+    if (_syncFallbackTimer != null) return;
+    _syncFallbackTimer = Timer(const Duration(milliseconds: 350), () {
+      _syncFallbackTimer = null;
+      if (_disposed || !isActive) return;
+      if (_syncLineId != lineId || _syncTurnBytes > 0 || _syncTurnComplete) {
+        return;
+      }
+      _syncTurnComplete = true;
+      _syncDrained = true;
+      if (_updateSyncReveal()) _notify();
+    });
+  }
+
+  void _ensureSyncTimer() {
+    if (_syncTimer != null ||
+        !_audio.reportsAudibleStart ||
+        _syncLineId == null ||
+        (_syncTurnComplete && _syncDrained)) {
+      return;
+    }
+    _syncTimer = Timer.periodic(const Duration(milliseconds: 33), (_) {
+      if (_disposed || !isActive || _syncLineId == null) {
+        _syncTimer?.cancel();
+        _syncTimer = null;
+        return;
+      }
+      if (_updateSyncReveal()) {
+        _notify();
+      }
+      if (_syncTurnComplete && _syncDrained) {
+        _syncTimer?.cancel();
+        _syncTimer = null;
+      }
+    });
+  }
+
+  int _currentSyncPlayedMs() {
+    if (!_syncAudible) return 0;
+    if (_syncHasNativeProgress) {
+      final at = _syncNativeProgressAtMs;
+      final extra = at == null ? 0 : math.min(120, math.max(0, _nowMs() - at));
+      return _syncNativePlayedMs + extra;
+    }
+    final since = _syncAudibleAtMs;
+    return since == null ? 0 : math.max(0, _nowMs() - since);
+  }
+
+  bool _updateSyncReveal() {
+    final lineId = _syncLineId;
+    if (lineId == null) return false;
+    LiveCallLine? targetLine;
+    for (var i = _lines.length - 1; i >= 0; i--) {
+      if (_lines[i].id == lineId) {
+        targetLine = _lines[i];
+        break;
+      }
+    }
+    if (targetLine == null) {
+      _stopSyncTimer();
+      return false;
+    }
+    final fullText = targetLine.text;
+    if (fullText.isEmpty) return false;
+    final previous = _syncRevealedChars;
+    int next = previous;
+    if (!_audio.reportsAudibleStart) {
+      next = fullText.length;
+      _syncTimer?.cancel();
+      _syncTimer = null;
+    } else if (_syncTurnBytes == 0) {
+      if (_syncTurnComplete || _syncDrained) {
+        next = fullText.length;
+        _syncTimer?.cancel();
+        _syncTimer = null;
+      }
+    } else if (!_syncAudible) {
+      if (_syncTurnComplete && _syncDrained) {
+        next = fullText.length;
+        _syncTimer?.cancel();
+        _syncTimer = null;
+      }
+    } else if (_syncTurnComplete && _syncDrained) {
+      next = fullText.length;
+      _syncTimer?.cancel();
+      _syncTimer = null;
+    } else {
+      final receivedAudioMs = _syncTurnBytes / 48.0;
+      var msPerWeight = 58.0;
+      if (receivedAudioMs >= 500 && _syncCheckpoints.isNotEmpty) {
+        for (var i = _syncCheckpoints.length - 1; i >= 0; i--) {
+          final cp = _syncCheckpoints[i];
+          if (cp.audioMs >= 500 && cp.chars >= 12 && cp.chars <= fullText.length) {
+            final weight = spokenTextWeight(fullText.substring(0, cp.chars));
+            if (weight > 0) {
+              msPerWeight = (cp.audioMs / weight).clamp(40.0, 95.0);
+              break;
+            }
+          }
+        }
+      }
+      final leadWeight = (_syncLeadText != null && _syncLeadText!.isNotEmpty)
+          ? spokenTextWeight(_syncLeadText!)
+          : 0.0;
+      final bodyText = _syncLeadDisplayLength > 0
+          ? fullText.substring(_syncLeadDisplayLength.clamp(0, fullText.length))
+          : fullText;
+      final totalWeight = leadWeight + spokenTextWeight(bodyText);
+      final totalDurationMs = _syncTurnComplete
+          ? receivedAudioMs
+          : math.max(receivedAudioMs, totalWeight * msPerWeight);
+      final fraction = totalDurationMs <= 0
+          ? 1.0
+          : (_currentSyncPlayedMs() / totalDurationMs).clamp(0.0, 1.0);
+      final targetChars = revealSpokenWordLength(
+        fullText,
+        fraction,
+        leadText: _syncLeadText,
+        leadDisplayLength: _syncLeadDisplayLength,
+      );
+      if (targetChars > previous) {
+        if (targetChars - previous <= 16) {
+          next = targetChars;
+        } else {
+          final step = math.max(1, ((targetChars - previous) * 0.4).ceil());
+          next = revealWordBoundaryLength(fullText, previous + step);
+        }
+      }
+    }
+    if (next == previous) return false;
+    _syncRevealedChars = next;
+    _visibleLinesVersion++;
+    return true;
   }
 
   void _finishTurnIfReady(int turnId) {
@@ -3570,7 +3920,13 @@ class LiveCallController extends ChangeNotifier {
     });
   }
 
-  void _appendModelSpeech(String text, {bool finished = false, int? turnId}) {
+  void _appendModelSpeech(
+    String text, {
+    bool finished = false,
+    int? turnId,
+    String? verifiedCitation,
+    String? spokenLeadText,
+  }) {
     if (text.trim().isNotEmpty) _firstModelTextAtMs ??= _nowMs();
     if (_openModelLine != null &&
         turnId != null &&
@@ -3583,18 +3939,64 @@ class LiveCallController extends ChangeNotifier {
       _openModelLineTurn = turnId;
       _spokenTurn = '';
       _linesVersion++;
+      final lineId = ++_lineIds;
       _lines.add(
-        LiveCallLine(fromUser: false, text: '', interim: true, id: ++_lineIds),
+        LiveCallLine(fromUser: false, text: '', interim: true, id: lineId),
       );
       _openModelLine = _lines.length - 1;
+      _lastModelLineId = lineId;
+      _lastModelLineTurn = turnId;
+      final matchesActiveAudio =
+          _syncPlaybackTurnId == _playbackTurnId &&
+          _syncTurnBytes > 0 &&
+          (_syncProviderTurnId == null ||
+              turnId == null ||
+              _syncProviderTurnId == turnId);
+      _syncLineId = lineId;
+      _syncRevealedChars = 0;
+      _syncLeadText = spokenLeadText;
+      _syncLeadDisplayLength = verifiedCitation == null
+          ? 0
+          : '$verifiedCitation. '.length;
+      _syncCheckpoints.clear();
+      if (!matchesActiveAudio) {
+        _syncPlaybackTurnId = null;
+        _syncProviderTurnId = turnId;
+        _syncTurnBytes = 0;
+        _syncTurnComplete = false;
+        _syncDrained = false;
+        _syncAudible = false;
+        _syncAudibleAtMs = null;
+        _syncNativePlayedMs = 0;
+        _syncNativeProgressAtMs = null;
+        _syncHasNativeProgress = false;
+        _stopSyncTimer();
+      }
+      _visibleLinesVersion++;
+    } else if (spokenLeadText != null && _syncLeadText == null) {
+      _syncLeadText = spokenLeadText;
+      if (verifiedCitation != null && _syncLeadDisplayLength == 0) {
+        _syncLeadDisplayLength = '$verifiedCitation. '.length;
+      }
     }
     _spokenTurn += text;
+    final shownText = verifiedCitation == null
+        ? _spokenTurn
+        : '$verifiedCitation. $_spokenTurn';
+    _syncCheckpoints.add((chars: shownText.length, audioMs: _syncTurnBytes / 48.0));
     _linesVersion++;
     _lines[_openModelLine!] = _lines[_openModelLine!].copyWith(
-      text: _spokenTurn,
+      text: shownText,
       interim: true,
     );
     if (finished) _finalizeModelLine();
+    if (_audio.reportsAudibleStart &&
+        _syncTurnBytes == 0 &&
+        !_syncTurnComplete &&
+        _syncLineId != null) {
+      _armSyncFallbackTimer(_syncLineId!);
+    }
+    _updateSyncReveal();
     _notify();
     if (_safety.isUnsafeSpokenText(_spokenTurn)) {
       unawaited(_endForUnverifiableSpeech());
@@ -3832,6 +4234,10 @@ class LiveCallController extends ChangeNotifier {
       _silentRouteTimer?.cancel();
       final now = _nowMs();
       _audibleSinceMs = now;
+      _syncAudible = true;
+      _syncAudibleAtMs ??= now;
+      _ensureSyncTimer();
+      _updateSyncReveal();
       _firstAudiblePlaybackAtMs ??= now;
       if (_eosAtMs != null && _firstAudibleReplyAtMs == null) {
         _firstAudibleReplyAtMs = now - _eosAtMs!;
@@ -3954,7 +4360,9 @@ class LiveCallController extends ChangeNotifier {
     _disposed = true;
     _audio.onFailure = null;
     _audio.onAudibleStart = null;
+    _audio.onPlaybackProgress = null;
     _audio.onPlaybackDrained = null;
+    _stopSyncTimer();
     _captionLingerTimer?.cancel();
     _lateLineTimer?.cancel();
     _haptics.dispose();
@@ -4059,6 +4467,12 @@ final liveCallControllerProvider = ChangeNotifierProvider<LiveCallController>(
           voiceName: transportMode == 'firebase' ? chosen : voice,
           api: api,
           requestManualActivity: manualActivity,
+          useReviewedReplies:
+              kDebugMode &&
+              !kIsWeb &&
+              defaultTargetPlatform == TargetPlatform.android &&
+              const bool.fromEnvironment('LIVE_CALL_REVIEWED_REPLIES'),
+          language: ref.read(replyLanguageProvider),
           requestedVoice: chosen,
           // Read once per session: a fresh call has no id, so it can never
           // inherit the previous call's recap.
@@ -4098,6 +4512,7 @@ final liveCallControllerProvider = ChangeNotifierProvider<LiveCallController>(
     liveCallVoiceSettingsProvider,
     liveCallHapticsPreferenceProvider,
     liveCallHapticsSettingsProvider,
+    replyLanguageProvider,
   ],
 );
 

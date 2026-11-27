@@ -11,6 +11,7 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         // Live Call prototype playback channel; inert unless LIVE_CALL is on.
         LiveAudioPlugin.attachTo(flutterEngine, applicationContext)
+        LiveReviewedSpeech.attachTo(flutterEngine, applicationContext)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, TIMEZONE_CHANNEL)
             .setMethodCallHandler { call, result ->
                 if (call.method == "getTimeZoneName") {
