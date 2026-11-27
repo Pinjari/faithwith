@@ -100,6 +100,7 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
   String? _conversationId;
   bool _busy = false;
   bool _noticeDismissed = false;
+  QuotaExceededException? _mediaQuotaNotice;
   CancelToken? _streamCancel;
   ChatStage? _chatStage;
   bool _isNearBottom = true;
@@ -277,21 +278,7 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
   void _showMediaOrApiError(Object error) {
     if (!mounted) return;
     if (error is QuotaExceededException) {
-      final use24Hour = MediaQuery.alwaysUse24HourFormatOf(context);
-      final canUpgrade = error.plan == 'free' && error.offerEligible;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(quotaLimitMessage(error, use24Hour: use24Hour)),
-          action: canUpgrade
-              ? SnackBarAction(
-                  label: 'Upgrade',
-                  onPressed: () => unawaited(
-                    showCompanionPlusPaywall(context, source: 'limit'),
-                  ),
-                )
-              : null,
-        ),
-      );
+      setState(() => _mediaQuotaNotice = error);
       return;
     }
     _showError(requestError(error));
@@ -376,6 +363,7 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
     // Accepted: claim the request synchronously so a second tap can never
     // submit twice.
     _busy = true;
+    _mediaQuotaNotice = null;
     if (fromComposer) _composer.clear();
     _enterFocus();
     setState(() => _pending.add(pending));
@@ -583,6 +571,7 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
     _composerFocus.unfocus();
     setState(() {
       _conversationId = null;
+      _mediaQuotaNotice = null;
       _pending.clear();
       _askedSuggestions.clear();
       ref.read(_messages.notifier).state = const [];
@@ -658,7 +647,10 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
 
   Future<void> _sendVoice(WorkerApi api) async {
     if (_busy || !_voice.canSend || !_chatAllowed) return;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _mediaQuotaNotice = null;
+    });
     try {
       final sentAt = DateTime.now();
       await _voice.send((path) async {
@@ -685,7 +677,10 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
 
   Future<void> _photo(WorkerApi api, ImageSource source) async {
     if (_busy || _voice.isRecording || !_chatAllowed) return;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _mediaQuotaNotice = null;
+    });
     try {
       final picked = await ImagePicker().pickImage(
         source: source,
@@ -986,8 +981,12 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
             _SendFailedRow(
               key: Key('pending-failed-${pending.id}'),
               message: pending.error ?? 'Not sent.',
+              isQuotaError: pending.quotaError != null,
               onRetry: _busy ? null : () => unawaited(_retry(pending)),
               onRemove: () => _removeFailed(pending),
+              onHelp: pending.quotaError != null
+                  ? () => unawaited(showHelpAndResourcesDialog(context))
+                  : null,
               onUpgrade:
                   pending.quotaError != null &&
                       pending.quotaError!.plan == 'free' &&
@@ -1298,6 +1297,31 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
                           _markStarterInteracted();
                           unawaited(_sendSuggestion(s));
                         },
+                      ),
+                    ),
+                  if (api != null && _mediaQuotaNotice != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: _MediaQuotaCard(
+                        key: const Key('media-limit-card'),
+                        message: quotaLimitMessage(
+                          _mediaQuotaNotice!,
+                          use24Hour: use24Hour,
+                        ),
+                        onUpgrade:
+                            _mediaQuotaNotice!.plan == 'free' &&
+                                _mediaQuotaNotice!.offerEligible
+                            ? () => unawaited(
+                                showCompanionPlusPaywall(
+                                  context,
+                                  source: 'limit',
+                                ),
+                              )
+                            : null,
+                        onHelp: () =>
+                            unawaited(showHelpAndResourcesDialog(context)),
+                        onDismiss: () =>
+                            setState(() => _mediaQuotaNotice = null),
                       ),
                     ),
                   _ComposerBox(
@@ -1649,56 +1673,171 @@ class _SendFailedRow extends StatelessWidget {
     required this.message,
     required this.onRetry,
     required this.onRemove,
+    this.isQuotaError = false,
+    this.onHelp,
     this.onUpgrade,
     super.key,
   });
 
   final String message;
+  final bool isQuotaError;
   final VoidCallback? onRetry;
   final VoidCallback onRemove;
+  final VoidCallback? onHelp;
   final VoidCallback? onUpgrade;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    return Padding(
-      padding: const EdgeInsets.only(top: 4),
-      child: Wrap(
-        alignment: WrapAlignment.end,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 4,
-        children: [
-          Icon(Icons.error_outline, size: 18, color: colors.error),
-          Semantics(
-            liveRegion: true,
-            child: Text(
-              'Not sent. $message',
-              style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
-            ),
+    final body = Wrap(
+      alignment: WrapAlignment.end,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 4,
+      children: [
+        Icon(Icons.error_outline, size: 18, color: colors.error),
+        Semantics(
+          liveRegion: true,
+          child: Text(
+            'Not sent. $message',
+            style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
           ),
-          if (onUpgrade != null)
-            TextButton(
-              key: const Key('chat-limit-upgrade'),
-              onPressed: onUpgrade,
-              style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
-              child: const Text('Upgrade'),
-            ),
-          TextButton.icon(
-            key: const Key('chat-retry'),
-            onPressed: onRetry,
+        ),
+        if (onUpgrade != null)
+          TextButton(
+            key: const Key('chat-limit-upgrade'),
+            onPressed: onUpgrade,
             style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
-            icon: const Icon(Icons.refresh, size: 18),
-            label: const Text('Retry'),
+            child: const Text('Upgrade'),
           ),
-          IconButton(
-            key: const Key('chat-remove-failed'),
-            tooltip: 'Remove unsent message',
-            onPressed: onRemove,
-            icon: const Icon(Icons.close, size: 18),
-            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+        if (onHelp != null)
+          TextButton(
+            key: const Key('chat-limit-help'),
+            onPressed: onHelp,
+            style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+            child: const Text('Help & resources'),
           ),
-        ],
+        TextButton.icon(
+          key: const Key('chat-retry'),
+          onPressed: onRetry,
+          style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+          icon: const Icon(Icons.refresh, size: 18),
+          label: const Text('Retry'),
+        ),
+        IconButton(
+          key: const Key('chat-remove-failed'),
+          tooltip: 'Remove unsent message',
+          onPressed: onRemove,
+          icon: const Icon(Icons.close, size: 18),
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+        ),
+      ],
+    );
+    if (!isQuotaError) {
+      return Padding(padding: const EdgeInsets.only(top: 4), child: body);
+    }
+    return Container(
+      key: const Key('chat-limit-card'),
+      margin: const EdgeInsets.only(top: 6),
+      padding: const EdgeInsets.fromLTRB(12, 8, 6, 4),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: colors.outlineVariant),
+      ),
+      child: body,
+    );
+  }
+}
+
+class _MediaQuotaCard extends StatelessWidget {
+  const _MediaQuotaCard({
+    required this.message,
+    required this.onHelp,
+    required this.onDismiss,
+    this.onUpgrade,
+    super.key,
+  });
+
+  final String message;
+  final VoidCallback? onUpgrade;
+  final VoidCallback onHelp;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Card(
+      margin: EdgeInsets.zero,
+      elevation: 0,
+      color: colors.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: colors.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 6, 6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Icon(
+                    Icons.error_outline,
+                    size: 18,
+                    color: colors.error,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      message,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colors.onSurface,
+                      ),
+                    ),
+                  ),
+                ),
+                IconButton(
+                  key: const Key('media-limit-dismiss'),
+                  tooltip: 'Dismiss limit message',
+                  onPressed: onDismiss,
+                  icon: const Icon(Icons.close, size: 18),
+                  constraints: const BoxConstraints(
+                    minWidth: 40,
+                    minHeight: 40,
+                  ),
+                ),
+              ],
+            ),
+            Wrap(
+              spacing: 4,
+              children: [
+                if (onUpgrade != null)
+                  TextButton(
+                    key: const Key('media-limit-upgrade'),
+                    onPressed: onUpgrade,
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                    ),
+                    child: const Text('Upgrade'),
+                  ),
+                TextButton(
+                  key: const Key('media-limit-help'),
+                  onPressed: onHelp,
+                  style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                  child: const Text('Help & resources'),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

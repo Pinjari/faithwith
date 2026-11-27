@@ -9,6 +9,30 @@ import '../core/subscription.dart';
 import '../core/theme.dart';
 import '../core/worker_api.dart';
 
+/// Opens the Help & resources dialog (shared across Profile and over-quota actions).
+Future<void> showHelpAndResourcesDialog(BuildContext context) async {
+  await showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Help & resources'),
+      content: const SingleChildScrollView(
+        child: Text(
+          '• Companion Plus billing & renewals are managed through your Apple '
+          'App Store or Google Play account settings.\n\n'
+          '• If you are in immediate danger or crisis, contact local emergency '
+          'services or a trusted person who can support you right now.',
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Close'),
+        ),
+      ],
+    ),
+  );
+}
+
 /// Opens the single Companion Plus paywall modal and refreshes store offerings
 /// on open and after returning from checkout.
 Future<bool> showCompanionPlusPaywall(

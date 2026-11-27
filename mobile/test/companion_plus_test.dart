@@ -1,15 +1,38 @@
+import 'dart:io' show Directory;
+
 import 'package:christian_companion_app/app.dart';
 import 'package:christian_companion_app/core/first_use_notice.dart';
 import 'package:christian_companion_app/core/onboarding.dart';
 import 'package:christian_companion_app/core/onboarding_preferences.dart';
 import 'package:christian_companion_app/core/subscription.dart';
 import 'package:christian_companion_app/core/worker_api.dart';
+import 'package:christian_companion_app/features/voice_note_controller.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'support/fakes.dart';
 import 'support/navigation_helpers.dart';
+
+class _NoopVoiceNotePlayer implements VoiceNotePlayer {
+  @override
+  set onComplete(void Function()? callback) {}
+
+  @override
+  Future<void> dispose() async {}
+
+  @override
+  Future<void> pause() async {}
+
+  @override
+  Future<void> play(String path) async {}
+
+  @override
+  Future<void> resume() async {}
+
+  @override
+  Future<void> stop() async {}
+}
 
 BillingStatus _status({
   bool sellingEnabled = true,
@@ -479,7 +502,7 @@ void main() {
         onboarding: InMemoryOnboardingStore(completed: true),
       );
 
-      // 1. Free eligible monthly limit shows monthly message + Upgrade button.
+      // 1. Free eligible monthly limit shows monthly message + Upgrade AND Help & resources buttons.
       api.chatFailure = QuotaExceededException(
         limitKind: 'monthly',
         plan: 'free',
@@ -492,8 +515,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('monthly text limit'), findsOneWidget);
       expect(find.byKey(const Key('chat-limit-upgrade')), findsOneWidget);
+      expect(find.byKey(const Key('chat-limit-help')), findsOneWidget);
 
-      // 2. Inconclusive safety screen (`offerEligible: false`) hides Upgrade button.
+      await tester.tap(find.byKey(const Key('chat-limit-help')));
+      await tester.pumpAndSettle();
+      expect(find.text('Help & resources'), findsAtLeastNWidgets(1));
+      expect(find.textContaining('immediate danger or crisis'), findsOneWidget);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+
+      // 2. Inconclusive safety screen (`offerEligible: false`) shows Help & resources ONLY (no Upgrade).
       await tester.tap(find.byKey(const Key('chat-remove-failed')));
       await tester.pumpAndSettle();
       api.chatFailure = QuotaExceededException(
@@ -508,8 +539,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('daily text limit'), findsOneWidget);
       expect(find.byKey(const Key('chat-limit-upgrade')), findsNothing);
+      expect(find.byKey(const Key('chat-limit-help')), findsOneWidget);
 
-      // 3. Plus user hitting limit NEVER sees Upgrade button.
+      // 3. Plus user hitting limit shows Help & resources ONLY and NEVER shows Upgrade.
       await tester.tap(find.byKey(const Key('chat-remove-failed')));
       await tester.pumpAndSettle();
       api.chatFailure = QuotaExceededException(
@@ -524,6 +556,128 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('daily text limit'), findsOneWidget);
       expect(find.byKey(const Key('chat-limit-upgrade')), findsNothing);
+      expect(find.byKey(const Key('chat-limit-help')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('chat-limit-help')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('immediate danger or crisis'), findsOneWidget);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'voice quota refusal shows Upgrade+Help when free+eligible, Help only for inconclusive or Plus',
+    (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('cc_voice_quota_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+      final api = FakeWorkerApi()
+        ..billingStatusResponse = _status(sellingEnabled: true);
+      final ticks = ManualTickScheduler();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            currentUidProvider.overrideWith((ref) => 'uid-voice-quota'),
+            workerApiProvider.overrideWith((ref) => api),
+            storeBillingClientProvider.overrideWith(
+              (ref) => FakeStoreBillingClient(),
+            ),
+            launchPriceStoreProvider.overrideWith(
+              (ref) => InMemoryLaunchPriceStore(),
+            ),
+            deviceTimezoneProvider.overrideWith((ref) => () async => 'UTC'),
+            onboardingStoreProvider.overrideWith(
+              (ref) => InMemoryOnboardingStore(completed: true),
+            ),
+            onboardingPreferencesStoreProvider.overrideWith(
+              (ref) => InMemoryOnboardingPreferencesStore(),
+            ),
+            firstUseNoticeStoreProvider.overrideWith(
+              (ref) => InMemoryFirstUseNoticeStore(seen: true),
+            ),
+            voiceNoteControllerFactoryProvider.overrideWith(
+              (ref) => () => VoiceNoteController(
+                recorder: FakeVoiceNoteRecorder(),
+                recordingDirectory: () async => tempDir,
+                fileSize: (_) async => 128,
+                scheduler: ticks.call,
+                player: _NoopVoiceNotePlayer(),
+              ),
+            ),
+          ],
+          child: const CompanionApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Future<void> sendVoiceExpectFailure(QuotaExceededException exc) async {
+        api.voiceFailure = exc;
+        await tester.tap(find.byTooltip('Record voice note'));
+        await tester.pump();
+        await tester.tap(find.byTooltip('Stop recording'));
+        await tester.pump();
+        await tester.tap(find.text('Send'));
+        await tester.pumpAndSettle();
+      }
+
+      // 1. Free + eligible -> both Upgrade and Help & resources appear.
+      await sendVoiceExpectFailure(
+        QuotaExceededException(
+          limitKind: 'daily',
+          plan: 'free',
+          offerEligible: true,
+          isMedia: true,
+          resetAt: DateTime.utc(2026, 11, 28),
+        ),
+      );
+      expect(find.byKey(const Key('media-limit-card')), findsOneWidget);
+      expect(find.textContaining('daily voice & photo limit'), findsOneWidget);
+      expect(find.byKey(const Key('media-limit-upgrade')), findsOneWidget);
+      expect(find.byKey(const Key('media-limit-help')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('media-limit-help')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('immediate danger or crisis'), findsOneWidget);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Discard'));
+      await tester.pumpAndSettle();
+
+      // 2. Inconclusive -> Help & resources ONLY (no Upgrade).
+      await sendVoiceExpectFailure(
+        QuotaExceededException(
+          limitKind: 'daily',
+          plan: 'free',
+          offerEligible: false,
+          isMedia: true,
+          resetAt: DateTime.utc(2026, 11, 28),
+        ),
+      );
+      expect(find.byKey(const Key('media-limit-upgrade')), findsNothing);
+      expect(find.byKey(const Key('media-limit-help')), findsOneWidget);
+      await tester.tap(find.text('Discard'));
+      await tester.pumpAndSettle();
+
+      // 3. Plus -> Help & resources ONLY (no Upgrade).
+      await sendVoiceExpectFailure(
+        QuotaExceededException(
+          limitKind: 'monthly',
+          plan: 'plus',
+          offerEligible: false,
+          isMedia: true,
+          resetAt: DateTime.utc(2026, 12, 1),
+        ),
+      );
+      expect(find.textContaining('monthly voice & photo limit'), findsOneWidget);
+      expect(find.byKey(const Key('media-limit-upgrade')), findsNothing);
+      expect(find.byKey(const Key('media-limit-help')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('media-limit-help')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('immediate danger or crisis'), findsOneWidget);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
     },
   );
 
