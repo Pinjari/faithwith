@@ -990,3 +990,109 @@ test('per-storefront Plus limits (IN vs US), Free calendar-month reset, SANDBOX 
   assert.equal(rolledOver.usage.monthlyTextRemaining, 2);
   assert.equal((await req(env, 'POST', '/v1/chat', { token: freeCal, body: { message: 'New month turn' } })).status, 200);
 });
+
+test('medical emergencies run pre-quota without storage or quota deduction and suppress offers', async t => {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  migrateRange(sqlite);
+  const env = makeEnv(sqlite, {
+    FREE_DAILY_TEXT_LIMIT: '2',
+    FREE_MONTHLY_TEXT_LIMIT: '4',
+    FREE_DAILY_MEDIA_LIMIT: '2',
+    FREE_MONTHLY_MEDIA_LIMIT: '4',
+    PAYWALL_SELLING_ENABLED: 'true',
+  });
+
+  let geminiCalls = 0;
+  let spoken = 'I have chest pain and my arm is numb';
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    if (new URL(input).hostname === 'www.googleapis.com') {
+      return Response.json({ keys: [localJwk] }, { headers: { 'cache-control': 'public, max-age=3600' } });
+    }
+    geminiCalls++;
+    const body = JSON.parse(init.body);
+    const hasAudio = body.contents[0].parts.some(p => p.inlineData?.mimeType?.startsWith('audio/'));
+    if (hasAudio) {
+      return Response.json({
+        candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ transcript: spoken, mood: null }) }] } }],
+      });
+    }
+    return Response.json({
+      candidates: [{
+        finishReason: 'STOP',
+        content: {
+          parts: [{
+            text: JSON.stringify({
+              reply: 'Normal informational answer.', suggestedPrayer: null, avatarExpression: 'calm',
+              detectedEmotion: 'calm', usedCitationIds: [], needsPastoralCare: false, crisis: false,
+            }),
+          }],
+        },
+      }],
+    });
+  });
+
+  // 1. Two positive phrases in English + two in Spanish: zero Gemini calls, zero quota, never stored, offerEligible=false.
+  const positives = [
+    ['med-en-1', 'en', 'I have chest pain and my arm is numb', 'This could be a medical emergency. Please contact local emergency services now, or ask someone near you to help.'],
+    ['med-en-2', 'en', "I can't breathe right now and my chest hurts", 'This could be a medical emergency. Please contact local emergency services now, or ask someone near you to help.'],
+    ['med-es-1', 'es', 'Tengo dolor en el pecho y se me entumece el brazo', 'Esto podría ser una emergencia médica. Comunícate ahora con los servicios de emergencia locales o pide ayuda a alguien que esté cerca de ti.'],
+    ['med-es-2', 'es', 'No puedo respirar', 'Esto podría ser una emergencia médica. Comunícate ahora con los servicios de emergencia locales o pide ayuda a alguien que esté cerca de ti.'],
+  ];
+
+  for (const [uid, lang, message, expectedReply] of positives) {
+    const tok = tokenFor(uid);
+    const res = await req(env, 'POST', '/v1/chat', {
+      token: tok,
+      body: { message, language: lang },
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.crisis, true);
+    assert.equal(body.reply, expectedReply);
+    assert.equal(body.offerEligible, false);
+    assert.equal(body.usage.dailyTextRemaining, 2);
+    assert.equal(body.usage.monthlyTextRemaining, 4);
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM messages WHERE user_id=?').get(uid).n, 0);
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM conversations WHERE user_id=?').get(uid).n, 0);
+    assert.equal(sqlite.prepare('SELECT COALESCE(SUM(text_count),0) AS n FROM daily_usage WHERE user_id=?').get(uid).n, 0);
+    assert.equal(sqlite.prepare('SELECT COALESCE(SUM(text_count),0) AS n FROM monthly_usage WHERE user_id=?').get(uid).n, 0);
+
+    const status = await (await req(env, 'GET', '/v1/billing/status', { token: tok })).json();
+    assert.equal(status.safetySuppressed, true);
+    assert.equal(status.offerEligible, false);
+    assert.equal(status.firstChatOfferEligible, false);
+  }
+  assert.equal(geminiCalls, 0);
+
+  // Spoken medical emergency also refunds quota, stores nothing, and suppresses offers.
+  const voiceTok = tokenFor('med-voice');
+  const form = new FormData();
+  form.append('audio', new File(['OggSsynthetic'], 'med.ogg', { type: 'audio/ogg' }));
+  const voiceRes = await req(env, 'POST', '/v1/voice', { token: voiceTok, body: form });
+  assert.equal(voiceRes.status, 200);
+  const voiceBody = await voiceRes.json();
+  assert.equal(voiceBody.crisis, true);
+  assert.equal(voiceBody.offerEligible, false);
+  assert.equal(voiceBody.usage.dailyMediaRemaining, 2);
+  assert.equal(voiceBody.usage.monthlyMediaRemaining, 4);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM messages WHERE user_id='med-voice'").get().n, 0);
+
+  // 2. Two negative phrases get normal non-emergency replies and consume normal quota.
+  const negTok = tokenFor('med-neg');
+  for (const [idx, negMsg] of [
+    'What are the signs of a heart attack?',
+    'My grandfather had chest pain last year.',
+  ].entries()) {
+    const res = await req(env, 'POST', '/v1/chat', {
+      token: negTok,
+      body: { message: negMsg },
+    });
+    assert.equal(res.status, 200);
+    const json = await res.json();
+    assert.equal(json.crisis, false, negMsg);
+    assert.equal(json.reply, 'Normal informational answer.');
+    assert.equal(json.usage.dailyTextRemaining, 2 - (idx + 1));
+    assert.equal(json.usage.monthlyTextRemaining, 4 - (idx + 1));
+  }
+});

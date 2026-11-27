@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { generateReply, crisisReply, extractMemories, readStudyImage, transcribeVoice } from '../src/services/gemini.ts';
+import { generateReply, crisisReply, medicalEmergencyReply, extractMemories, readStudyImage, transcribeVoice } from '../src/services/gemini.ts';
 
 const env = {
   AI_GATEWAY_BASE_URL: 'https://gateway.ai.cloudflare.com/v1/0123456789abcdef0123456789abcdef/test/google-ai-studio',
@@ -127,6 +127,27 @@ test('crisis signals and model triage select localized human-help text', async t
   assert.match(result.reply, /secours/);
   assert.deepEqual(result.citations, []);
   assert.equal(result.suggestedPrayer, null);
+
+  // Medical emergency narrow first-person triggers (en & es) and negatives:
+  assert.equal(
+    medicalEmergencyReply('I have chest pain and my arm is numb', 'en')?.reply,
+    'This could be a medical emergency. Please contact local emergency services now, or ask someone near you to help.',
+  );
+  assert.equal(medicalEmergencyReply("I can't breathe right now", 'en')?.crisis, true);
+  assert.equal(medicalEmergencyReply('My face is drooping and my speech is slurred', 'en')?.crisis, true);
+  assert.match(
+    medicalEmergencyReply('Tengo dolor en el pecho y se me entumece el brazo', 'es')?.reply ?? '',
+    /emergencia médica/,
+  );
+  assert.equal(medicalEmergencyReply('No puedo respirar y me duele el pecho', 'es')?.crisis, true);
+  for (const benign of [
+    'What are the signs of a heart attack?',
+    'My grandfather had chest pain last year.',
+    '¿Cuáles son los síntomas de un ataque al corazón?',
+    'Mi abuelo tuvo dolor en el pecho el año pasado.',
+  ]) {
+    assert.equal(medicalEmergencyReply(benign, 'en'), null, benign);
+  }
 });
 
 test('identity prompt stays generic and the prose guard rejects named AI brands', async t => {
@@ -137,6 +158,7 @@ test('identity prompt stays generic and the prose guard rejects named AI brands'
     assert.match(prompt, /^You are Noah,/);
     assert.match(prompt, /Leave creator attribution and branding unspecified/);
     assert.match(prompt, /Do not name or guess providers, models, or other AI products/);
+    assert.match(prompt, /medical emergency symptoms right now/i);
     return candidate({...reply, reply: output, usedCitationIds: []});
   });
   const identity = {...input, message: 'Who made you?'};

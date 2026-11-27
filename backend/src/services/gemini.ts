@@ -387,6 +387,49 @@ export function safetyReply(language: string): Reply {
   return { reply: crisisText[code === 'fil' ? 'tl' : code] ?? crisisText.en, suggestedPrayer: null,
     detectedEmotion: 'sad', avatarExpression: 'empathetic', crisis: true, citations: [] };
 }
+
+const medicalEmergencyText: Record<string, string> = {
+  en: 'This could be a medical emergency. Please contact local emergency services now, or ask someone near you to help.',
+  es: 'Esto podría ser una emergencia médica. Comunícate ahora con los servicios de emergencia locales o pide ayuda a alguien que esté cerca de ti.',
+  pt: 'Isto pode ser uma emergência médica. Entre em contato agora com os serviços de emergência locais ou peça ajuda a alguém perto de você.',
+  fr: 'Il pourrait s’agir d’une urgence médicale. Contactez immédiatement les services d’urgence locaux ou demandez de l’aide à une personne près de vous.',
+  hi: 'यह एक चिकित्सकीय आपात स्थिति हो सकती है। कृपया अभी स्थानीय आपातकालीन सेवाओं से संपर्क करें, या अपने पास मौजूद किसी व्यक्ति से मदद लें।',
+  tl: 'Maaaring isa itong medikal na emergency. Mangyaring makipag-ugnayan agad sa lokal na serbisyong pang-emergency, o humingi ng tulong sa taong malapit sa iyo.',
+  sw: 'Hii inaweza kuwa dharura ya kiafya. Tafadhali wasiliana na huduma za dharura za eneo lako sasa, au mwombe mtu aliye karibu nawe akusaidie.',
+};
+
+const medicalPatterns: Record<'en' | 'es', RegExp[]> = {
+  // Narrow, first-person present symptoms only (chest pain, breathing difficulty, stroke signs; overdose is covered by crisisPatterns).
+  en: [
+    /(?:^|[.!?,;\n]\s*|\band\s+|\bwhile\s+|\bbut\s+)(?:i\s+(?:have|['’]?m\s+having|am\s+having|feel|['’]?m\s+feeling|get|am\s+getting)\s+(?:severe\s+|crushing\s+|sharp\s+|sudden\s+)?chest\s+pain|i\s+(?:have|['’]?m\s+having|am\s+having|feel)\s+(?:pain|pressure|tightness)\s+in\s+my\s+chest|my\s+chest\s+(?:hurts|aches|is\s+(?:hurting|crushing|tight|pounding)))\b/iu,
+    /(?:^|[.!?,;\n]\s*|\band\s+|\bwhile\s+|\bbut\s+)(?:i\s+(?:can['’]?t|cannot|can\s+not|['’]?m\s+unable\s+to|am\s+unable\s+to)\s+(?:breathe|catch\s+my\s+breath)|i\s+(?:['’]?m|am)\s+(?:struggling|gasping|unable)\s+to\s+breathe|i\s+(?:['’]?m|am)\s+short\s+of\s+breath)\b/iu,
+    /(?:^|[.!?,;\n]\s*|\band\s+|\bwhile\s+|\bbut\s+)(?:my\s+(?:(?:left|right)\s+)?(?:arm|hand|face|leg)\s+(?:is|feels|went|has\s+gone)\s+(?:numb|weak|drooping|paralyzed)|(?:one|left|right)\s+side\s+of\s+my\s+(?:face|body)\s+(?:is|feels|dropped|is\s+drooping|went\s+numb)|my\s+speech\s+is\s+slurred|i\s+(?:['’]?m|am)\s+slurring\s+my\s+words|i\s+(?:suddenly\s+)?(?:can['’]?t|cannot)\s+(?:speak|talk|move\s+my\s+(?:arm|face|leg)|see\s+out\s+of))\b/iu,
+  ],
+  es: [
+    /(?:^|[.!?,;\n]\s*|\by\s+|\bmientras\s+|\bpero\s+)(?:(?:yo\s+)?(?:tengo|siento)\s+(?:un\s+)?(?:fuerte\s+|intenso\s+)?dolor\s+(?:en\s+el\s+pecho|de\s+pecho|en\s+mi\s+pecho)|me\s+(?:duele|oprime|aprieta)\s+(?:el|mi)\s+pecho)\b/iu,
+    /(?:^|[.!?,;\n]\s*|\by\s+|\bmientras\s+|\bpero\s+)(?:(?:yo\s+)?no\s+puedo\s+respirar|me\s+(?:cuesta|falta)\s+(?:mucho\s+)?(?:respirar|el\s+aire)|me\s+estoy\s+ahogando)\b/iu,
+    /(?:^|[.!?,;\n]\s*|\by\s+|\bmientras\s+|\bpero\s+)(?:se\s+me\s+(?:entumece|entumeci[oó]|durmi[oó]|paraliz[oó])\s+(?:el|mi|la)\s+(?:brazo|mano|cara|rostro|lado)|(?:tengo|siento)\s+(?:el|la|mi)\s+(?:brazo|mano|cara)\s+(?:entumecid[oa]|dormid[oa]|ca[ií]d[oa]|paralizada)|se\s+me\s+(?:cay[oó]|cae)\s+(?:un\s+lado\s+de\s+)?la\s+cara|(?:(?:yo\s+)?no\s+puedo\s+hablar(?:\s+bien)?|arrastro\s+las\s+palabras))\b/iu,
+  ],
+};
+
+export function medicalEmergencyReply(message: string, language: string): Reply | null {
+  const code = language.toLowerCase().split(/[-_]/, 1)[0];
+  const resolved = code === 'fil' ? 'tl' : code;
+  for (const patterns of Object.values(medicalPatterns)) {
+    if (patterns.some(pattern => pattern.test(message))) {
+      return {
+        reply: medicalEmergencyText[resolved] ?? medicalEmergencyText.en,
+        suggestedPrayer: null,
+        detectedEmotion: 'sad',
+        avatarExpression: 'empathetic',
+        crisis: true,
+        citations: [],
+      };
+    }
+  }
+  return null;
+}
+
 export function crisisReply(message: string, language: string): Reply | null {
   for (const [code, patterns] of Object.entries(crisisPatterns)) {
     if (patterns.some(pattern => pattern.test(message))) return safetyReply(code === 'en' ? language : code);
@@ -575,7 +618,7 @@ function prayerDuringOutage(input: ChatInput): Reply | null {
 export async function generateReply(env: Env, input: ChatInput,
   options?: { voice?: boolean; signal?: AbortSignal; onStage?: (stage: ReplyStage) => void; onUsage?: (sample: ModelUsageSample) => void }): Promise<Reply> {
   options?.signal?.throwIfAborted();
-  const immediate = crisisReply(input.message, input.language);
+  const immediate = crisisReply(input.message, input.language) ?? medicalEmergencyReply(input.message, input.language);
   if (immediate) return immediate;
   const deep = /^(?:anxious|sad|lonely)$/i.test(input.mood ?? '') || pastoral.test(input.message);
   const prompt = companionPrompt.replace('{{DENOMINATION}}', input.denomination)

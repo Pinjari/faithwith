@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { firebaseAuth } from './middleware/firebaseAuth';
 import {
   crisisFollowUp, crisisReply, deepModel, failureLog, failureReason, fastModel,
-  generateReply, readStudyImage, safetyReply, screenOverQuotaSafety, transcribeVoice,
+  generateReply, medicalEmergencyReply, readStudyImage, safetyReply, screenOverQuotaSafety, transcribeVoice,
 } from './services/gemini';
 import { localScripturePassages, retrievePassages } from './services/rag';
 import { dailyDevotional } from './services/devotional';
@@ -934,6 +934,18 @@ async function respond(c: Ctx, p: Omit<z.infer<typeof chat>, 'message'>, input: 
     .bind(uid);
 
   const emergency = typeof input === 'string' ? crisisReply(input, lang) : null;
+  const medical = typeof input === 'string' && !emergency ? medicalEmergencyReply(input, lang) : null;
+  if (medical) {
+    await suppressSafety24h.run();
+    const counts = await readUsageCounters(db, uid, window);
+    return {
+      ...medical,
+      conversationId: id,
+      audioUrl: null,
+      offerEligible: false,
+      usage: buildUsageSnapshot(window, counts),
+    };
+  }
   const recentSafetyTurn = typeof input === 'string' && !emergency && p.conversationId && crisisFollowUp.test(input)
     ? await db.prepare("SELECT id FROM conversations WHERE id=? AND user_id=? AND safety_until > datetime('now')")
       .bind(id, uid).first()
@@ -1115,14 +1127,15 @@ async function respond(c: Ctx, p: Omit<z.infer<typeof chat>, 'message'>, input: 
     if (photoText === '') throw new HTTPException(422, { message: 'No readable text detected' });
     const message = typeof input === 'string' ? input : voice?.transcript ?? input.prompt ?? '';
     const speechCrisis = voice ? crisisReply(message, lang) : null;
-    if (speechCrisis) {
-      await markSafety.run();
+    const speechMedical = voice && !speechCrisis ? medicalEmergencyReply(message, lang) : null;
+    if (speechCrisis || speechMedical) {
+      if (speechCrisis) await markSafety.run();
       await suppressSafety24h.run();
       const released = await refundTurnAtomic(db, uid, window, isMedia);
       await flushUsageTelemetry();
       return {
         conversationId: id,
-        ...speechCrisis,
+        ...(speechCrisis ?? speechMedical!),
         transcript: message,
         audioUrl: null,
         offerEligible: false,
