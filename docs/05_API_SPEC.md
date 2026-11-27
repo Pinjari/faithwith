@@ -20,8 +20,11 @@ actually run and for live status. Nothing here is a claim of live verification.
 | `POST /v1/voice` | **Implemented** (no TTS, no audio storage) |
 | `POST /v1/vision` | **Implemented** (no image storage) |
 | `POST /v1/live-call/session`, `POST /v1/feedback/report` | **Local changes** for pilot voice selection and reply reporting |
+| `GET /v1/billing/status`, `POST /v1/billing/refresh`, `POST /v1/billing/paywall-impression` | **Implemented locally** — server-verified Companion Plus status, RevenueCat sync, rollout flag, and usage counters |
+| `DELETE /v1/account`, `GET /account-deletion` | **Implemented locally** — D1 cascade deletion + `deleted_accounts` tombstone and public Play deletion info route |
+| `POST /webhooks/revenuecat` | **Implemented locally** (outside `/v1/*` Firebase auth) — shared-secret verified RevenueCat lifecycle sync |
 | `GET /v1/avatar/config` | **Implemented as a placeholder** — needs a token, then always `503 Avatar storage unavailable` |
-| `GET /v1/memory`, `DELETE /v1/memory/:id`, `DELETE /v1/account`, `POST /v1/webhooks/revenuecat`, chat-history reads | **Planned — not implemented** |
+| `GET /v1/memory`, `DELETE /v1/memory/:id`, chat-history reads | **Planned — not implemented** |
 | `POST /v1/call/turn`, `POST /v1/call/end` (Live Call) | **Planned — not implemented**; design and Android gates in `docs/09_LIVE_CALL_MILESTONE.md` |
 
 ---
@@ -37,8 +40,9 @@ actually run and for live status. Nothing here is a claim of live verification.
 - Missing/invalid token → `401 {"error":"Unauthorized"}` with `WWW-Authenticate: Bearer`.
 - `FIREBASE_PROJECT_ID` unset, or the JWKS fetch failing → `503 {"error":"Authentication unavailable"}`.
 - The prayer, conversation and memory tables are all scoped by the verified `sub`, so another user's ids return `404`.
-- **Future webhook note:** because the auth middleware is mounted on `/v1/*`, `POST /v1/webhooks/revenuecat` must be
-  mounted *outside* that middleware (for example on `/webhooks/revenuecat`) when it is implemented.
+- **Webhook mount:** because the Firebase auth middleware is mounted on `/v1/*`, `POST /webhooks/revenuecat` is
+  mounted *outside* `/v1/*` and verified with its own shared secret (`REVENUECAT_WEBHOOK_SECRET`). `GET /account-deletion`
+  is likewise public outside `/v1/*` to satisfy Google Play's public deletion instructions URL requirement.
 
 ### 1.2 Transport
 - CORS is enabled for all routes. Every `/v1/*` response carries `Cache-Control: no-store`.
@@ -59,7 +63,7 @@ actually run and for live status. Nothing here is a claim of live verification.
 | `400` | `{"error":"Provide one audio file"}` / `{"error":"Provide one image file"}` | missing, empty, or duplicated multipart file field |
 | `400` | `{"error":"Invalid upload fields"}` | unknown/duplicated metadata field on an upload |
 | `401` | `{"error":"Unauthorized"}` | missing, expired or unverifiable token |
-| `403` | `{"error":"Free prayer journal is full"}` | free user already has 10 saved prayers |
+| `403` | `{"error":"Free prayer journal is full","code":"prayer_limit_reached",...}` / `{"error":"Plus prayer journal active limit reached","code":"prayer_limit_reached",...}` | active prayer cap reached (`10` Free / `100` Plus) on save or reopen |
 | `409` | `{"error":"Save key already used for a different prayer","code":"save_conflict"}` | a `saveKey` replay whose title, body or `scriptureRef` differs from the stored entry |
 | `404` | `{"error":"Prayer not found"}` | unknown id, or another user's id |
 | `404` | `{"error":"Conversation not found"}` | `conversationId` belongs to another user |
@@ -70,7 +74,7 @@ actually run and for live status. Nothing here is a claim of live verification.
 | `415` | `{"error":"Upload a JPEG or WebP image"}` | signature bytes are not JPEG or WebP |
 | `422` | `{"error":"No intelligible speech detected"}` | transcription returned an empty transcript |
 | `422` | `{"error":"No readable text detected"}` | image OCR returned empty text |
-| `429` | `{"error":"Daily text limit reached"}` / `{"error":"Daily media limit reached"}` | free daily quota exhausted; includes `Retry-After` |
+| `429` | `{"error":"Daily text limit reached" \| "Monthly text limit reached" \| "Daily media limit reached" \| "Monthly media limit reached","code":"quota_exceeded","limitKind":"daily" \| "monthly","resetAt":"ISO-8601","plan":"free" \| "plus","offerEligible":bool,"usage":{...}}` | daily or monthly tier quota exhausted (or timezone/refresh rate limit); includes `Retry-After` |
 | `503` | `{"error":"Authentication unavailable"}` | auth not configured, or JWKS unreachable |
 | `503` | `{"error":"Avatar storage unavailable"}` | `GET /v1/avatar/config` placeholder |
 | `503` | `{"error":"Service unavailable"}` | provider failure, gateway error, or a guardrail rejection |
@@ -147,14 +151,14 @@ Returns the saved row, or defaults when the user has no row yet:
 
 ### 2.4 `PUT /v1/profile`
 ```json
-{ "displayName": "Ada", "preferredLanguage": "en", "denomination": "catholic", "preferredTranslation": "BSB" }
+{ "displayName": "Ada", "preferredLanguage": "en", "denomination": "catholic", "preferredTranslation": "BSB", "timezone": "America/New_York" }
 ```
 - `displayName`: optional, nullable, trimmed, 1–100 chars when present.
 - `preferredLanguage`: required, max 35 chars, same language-tag pattern as `lang`.
 - `denomination`: required, one of `general`, `catholic`, `protestant`, `orthodox`.
 - `preferredTranslation`: required, one of `BSB`, `WEB`, `KJV`.
-- Strict object: extra keys → `400`. Success returns `200` with the stored values and `displayName` coerced to `null`
-  when omitted. Fields the client did not send are overwritten with defaults/nulls — this is a full replace, not a patch.
+- `timezone`: optional, nullable IANA timezone name (validated with `Intl.DateTimeFormat`; fixed numeric offsets rejected `400`). Changes from an existing non-null timezone are rate-limited to at most once every 24 hours (`429` + `Retry-After`) and take effect at the **next** daily/monthly reset, not mid-day.
+- Strict object: extra keys → `400`. Success returns `200` with the stored values (`timezone` included when set) and `displayName` coerced to `null` when omitted. Fields the client did not send are overwritten with defaults/nulls — this is a full replace, not a patch (except `timezone` when omitted keeps the existing value).
 
 ### 2.5 Prayer Journal
 
@@ -185,8 +189,10 @@ Prayer object returned by every prayer route:
   `answeredNote`. A patch that leaves the prayer `active` (either `status:"active"` or no status on an already-active
   card) clears `answeredNote`, and setting `status:"active"` also clears `answeredAt`. An explicit `scriptureRef: null`
   clears the reference.
-- Free tier stores at most **10** prayers. At the cap, `POST` returns `403` rather than silently dropping the write.
-  Pro users (valid `is_pro`) are never capped.
+- Free tier stores at most **10 active** prayers; verified Plus stores at most **100 active** prayers. Answered
+  prayers stay readable after downgrade and do not count toward the active cap. At the cap, `POST /v1/prayers`
+  and `PATCH /v1/prayers/:id` reopening an answered prayer (`status:"active"`) return `403` (`code: "prayer_limit_reached"`,
+  with `plan`, `activeLimit`, `offerEligible`). Editing an already-active prayer remains allowed.
 - `saveKey` makes a save retry-safe. The client generates one key per save attempt and reuses it when retrying
 the same save after a network error or timeout. The unique `(user_id, save_key)` index (migration `0002`)
 ensures concurrent retries and a lost response resolve to one stored row; an unchanged replay returns `200` with
@@ -399,19 +405,33 @@ only this status; no `.glb` URL or `sha256` is served yet. See `docs/06`.
 
 ---
 
-## 3. Quotas
+## 3. Quotas, Safety Screening & Companion Plus Billing
 
-| Tier | Text | Media (voice + vision share one pool) | Prayer journal |
+| Tier | Text | Media (voice + vision share one pool) | Active prayer journal |
 | --- | --- | --- | --- |
-| Free | 10 turns / UTC day | 3 turns / UTC day | 10 saved cards (`403` when full) |
-| Pro | unlimited (`remainingText: null`) | unlimited (`remainingMedia: null`) | unlimited |
+| Free | 5 / day and 100 / calendar month | 1 / day and 20 / calendar month | 10 active (`403` when full) |
+| Plus (`companion_plus`) | 25 / day and 500 / billing period | 5 / day and 100 / billing period | 100 active (`403` when full) |
 
-- Limits come from the dashboard-owned Worker vars `FREE_DAILY_TEXT_LIMIT` (`"10"`) and `FREE_DAILY_MEDIA_LIMIT` (`"3"`).
-  Both are validated as 1–6 digit integers; a malformed dashboard value makes chat/voice/vision fail with `503`.
-- Counters live in `daily_usage(user_id, usage_date, text_count, media_count)` keyed by the UTC date. Reservation and
-  increment happen in a single SQL statement, so simultaneous first turns of the day cannot overspend.
-- Pro status is `is_pro = 1` with `pro_expires_at` either null or in the future; `usage.isPro` reflects it.
-- Every post-reservation failure refunds the turn: `422`, provider `503`, guardrail rejection, and bad configuration.
+- All limits live in server config (`wrangler.jsonc` / dashboard Worker vars: `FREE_DAILY_TEXT_LIMIT`, `FREE_MONTHLY_TEXT_LIMIT`, `FREE_DAILY_MEDIA_LIMIT`, `FREE_MONTHLY_MEDIA_LIMIT`, `FREE_ACTIVE_PRAYER_LIMIT`, `PLUS_DAILY_TEXT_LIMIT`, `PLUS_MONTHLY_TEXT_LIMIT`, `PLUS_DAILY_MEDIA_LIMIT`, `PLUS_MONTHLY_MEDIA_LIMIT`, `PLUS_ACTIVE_PRAYER_LIMIT`, `SAFETY_SCREEN_DAILY_LIMIT`). Malformed integer values fail with `503`.
+- A turn is allowed only if **both** the daily and monthly counters have room; check and increment occur atomically in one D1 `batch` transaction using a per-request reservation token.
+- **Resets:** Daily reset occurs at `00:00` in the user's stored account timezone (`UTC` fallback if unknown); timezone edits take effect at the next reset, never mid-day. Free monthly counters reset at `00:00` on the 1st of the calendar month in the active timezone; Plus monthly counters follow the verified subscription `billing_period_start` / `billing_period_end` (starting fresh on upgrade and renewal, and resuming Free's calendar-month usage on downgrade).
+- **Reviewed starter exemption & crisis safety:** Reviewed starter replies (`s.*` in `POST /v1/chat`) keep `/v1/chat` and do not consume quota. Pre-quota crisis matches, speech crises, and model-flagged crises never consume daily or monthly quota, stamp `users.safety_suppressed_until` (+24h across devices), and return `offerEligible: false`.
+- **Over-quota safety screening:** When a text or voice turn hits `429`, the Worker runs at most one bounded screening call (`gemini-3.5-flash-lite`, 5s timeout, per-UID cap `SAFETY_SCREEN_DAILY_LIMIT`, default `10`/day). Detected crises return `200` safety guidance with 24h suppression; timeouts, upstream errors, or rate-limited checks are treated as inconclusive and force `offerEligible: false` on the `429` response.
+- **Every post-reservation failure refunds both daily and monthly turns:** `422`, provider `503`, guardrail rejection, client disconnect before commit, and model-flagged `crisis: true`.
+- **Billing & rollout config:** `PAYWALL_SELLING_ENABLED` (default `"false"`), `PRICE_PHASE` (`"launch" | "reduced"`), `LAUNCH_PRICE_INR` (`"499"`), `LAUNCH_PRICE_USD` (`"15.00"`), `ALLOW_SANDBOX_PURCHASES` (`"false"`).
+
+### 3.1 Billing, Deletion & Webhook Routes
+
+| Route | Auth | Purpose |
+| --- | --- | --- |
+| `GET /v1/billing/status` | Firebase Bearer | Returns `{ sellingEnabled, pricePhase, launchPrices, plan, isPro, status, store, proExpiresAt, periodStart, periodEnd, willRenew, timezone, activeTimezone, safetySuppressed, safetySuppressedUntil, paywallSeen, offerEligible, firstChatOfferEligible, limits, usage }` |
+| `POST /v1/billing/refresh` | Firebase Bearer | Rate-limited (10 / 10 min / UID). Queries RevenueCat (`REVENUECAT_SECRET_API_KEY`), filters sandbox in production, atomically updates `is_pro` / `pro_expires_at` + `billing_plan` / `billing_status`, and preserves verified access during a RevenueCat outage (`verificationDegraded: true`). |
+| `POST /v1/billing/paywall-impression` | Firebase Bearer | Marks `paywall_offer_seen_at` when `source === "home_first_chat"` and records content-free telemetry (`204`). |
+| `DELETE /v1/account` | Firebase Bearer | Inserts `deleted_accounts` tombstone (preventing late webhook recreation), deletes `users` (cascading all D1 data), and returns store cancellation notice (`200`). |
+| `GET /account-deletion` | Public | HTML instructions page for Google Play's public account deletion URL requirement. |
+| `POST /webhooks/revenuecat` | `REVENUECAT_WEBHOOK_SECRET` | Outside `/v1/*`. Dedupes by `event.id`, drops `SANDBOX` when disabled, rejects stale `event_timestamp_ms`, reconciles both sides of `TRANSFER`, ignores `deleted_accounts`, updates D1 from live RevenueCat state, and records content-free proceeds/refund/conversion telemetry. |
+
+`telemetry_events` retains content-free rows (tokens, cost micros, proceeds, refunds, conversion, limit hits by tier/storefront/price phase, no chat/prayer/audio content and no raw UIDs) for 90 days via the daily `0 3 * * *` cron, which also runs `reconcilePendingSubscriptions` for missed-webhook recovery.
 
 ---
 
@@ -441,12 +461,10 @@ only this status; no `.glb` URL or `sha256` is served yet. See `docs/06`.
 
 | Planned route | Intent | Notes |
 | --- | --- | --- |
-| `GET /v1/memory` | List saved companion memories | The `memories` table and Pro-only background extraction already exist; there is no read route. |
+| `GET /v1/memory` | List saved companion memories | The `memories` table already exists; there is no read route. |
 | `DELETE /v1/memory/:id` | Delete one memory | No route. |
-| `DELETE /v1/account` | Delete every D1 row for the caller (Apple/Google requirement) | No route. FK cascades already exist on `users`. |
-| `POST /v1/webhooks/revenuecat` (or `/webhooks/revenuecat`) | Sync Pro entitlement into `users.is_pro` / `pro_expires_at` | Must be mounted **outside** the `/v1/*` auth middleware and verified with its own shared secret. |
-| Chat-history read (e.g. `GET /v1/conversations`, `GET /v1/conversations/:id/messages`) | Rehydrate past threads | No route. The server only reads the last 8 turns of the current `conversationId` as model context. |
-| Voice continuity consent/latest/delete/exclude (see 5.1) | Opt-in continuation of the last Voice call | No route. Client ships mocked contract and fails closed. |
+| Chat-history read (e.g. `GET /v1/conversations`, `GET /v1/conversations/:id/messages`) | Rehydrate past threads | `GET /v1/chat/recent` returns up to 40 messages from the latest thread; no multi-thread list endpoint yet. |
+| Voice continuity (`PUT /v1/live-call/continuity/*`, `POST /v1/live-call/session`) | Opt-in pilot Live Call & continuity | Implemented locally behind `LIVE_CALL_TEST_UID`; remains outside Companion Plus. |
 
 RevenueCat is not integrated in the Flutter client, and no webhook exists.
 
