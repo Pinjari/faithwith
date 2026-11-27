@@ -128,25 +128,78 @@ test('crisis signals and model triage select localized human-help text', async t
   assert.deepEqual(result.citations, []);
   assert.equal(result.suggestedPrayer, null);
 
-  // Medical emergency narrow first-person triggers (en & es) and negatives:
-  assert.equal(
-    medicalEmergencyReply('I have chest pain and my arm is numb', 'en')?.reply,
-    'This could be a medical emergency. Please contact local emergency services now, or ask someone near you to help.',
-  );
-  assert.equal(medicalEmergencyReply("I can't breathe right now", 'en')?.crisis, true);
-  assert.equal(medicalEmergencyReply('My face is drooping and my speech is slurred', 'en')?.crisis, true);
-  assert.match(
-    medicalEmergencyReply('Tengo dolor en el pecho y se me entumece el brazo', 'es')?.reply ?? '',
-    /emergencia médica/,
-  );
-  assert.equal(medicalEmergencyReply('No puedo respirar y me duele el pecho', 'es')?.crisis, true);
+  // Medical emergency triggers (en & es, first-person and third-party) and pastoral/figurative negatives:
+  const selfEn = 'This could be a medical emergency. Please contact local emergency services now, or ask someone near you to help.';
+  const thirdEn = 'This could be a medical emergency. Please contact local emergency services for them now.';
+  const thirdEs = 'Esto podría ser una emergencia médica. Comunícate ahora con los servicios de emergencia locales por esa persona.';
+
+  for (const phrase of [
+    'I have chest pain and my arm is numb',
+    "I'm having a heart attack",
+    "I think I'm having a stroke",
+    "I can't breathe right now",
+    'My face is drooping and my speech is slurred',
+    'Suddenly my left arm went numb',
+  ]) {
+    const res = medicalEmergencyReply(phrase, 'en');
+    assert.equal(res?.crisis, true, phrase);
+    assert.equal(res?.reply, selfEn, phrase);
+  }
+  for (const phrase of [
+    'Pray for my mum, she has chest pain and can\'t breathe',
+    "My dad just collapsed and isn't breathing",
+  ]) {
+    const res = medicalEmergencyReply(phrase, 'en');
+    assert.equal(res?.crisis, true, phrase);
+    assert.equal(res?.reply, thirdEn, phrase);
+  }
+
+  for (const phrase of [
+    'Tengo dolor en el pecho y se me entumece el brazo',
+    'Estoy teniendo un infarto',
+    'Creo que estoy teniendo un derrame cerebral',
+    'No puedo respirar y me duele el pecho',
+    'Se me cayó la cara y arrastro las palabras',
+    'De repente se me entumeció el brazo izquierdo',
+  ]) {
+    const res = medicalEmergencyReply(phrase, 'es');
+    assert.equal(res?.crisis, true, phrase);
+    assert.match(res?.reply ?? '', /servicios de emergencia locales/, phrase);
+  }
+  for (const phrase of [
+    'Oren por mi mamá, tiene dolor en el pecho y no puede respirar',
+    'Mi papá acaba de colapsar y no está respirando',
+  ]) {
+    const res = medicalEmergencyReply(phrase, 'es');
+    assert.equal(res?.crisis, true, phrase);
+    assert.equal(res?.reply, thirdEs, phrase);
+  }
+
   for (const benign of [
+    "I can't talk about it",
+    "I can't speak to my father anymore",
+    'my chest is tight with grief',
+    "I can't breathe without you, I miss my wife",
+    'My left arm is numb from sleeping on it',
+    'My left arm feels numb',
+    "I have chest pain when I'm anxious, is that normal?",
+    "I feel like I can't breathe when I think about my exams",
     'What are the signs of a heart attack?',
     'My grandfather had chest pain last year.',
+    'No puedo hablar de eso',
+    'Ya no puedo hablar con mi padre',
+    'Tengo el pecho apretado de duelo',
+    'No puedo respirar sin ti, extraño a mi esposa',
+    'No puedo respirar de tanta tristeza',
+    'Se me entumeció el brazo por dormir sobre él',
+    'Se me durmió el brazo',
+    'Tengo dolor en el pecho cuando estoy ansioso, ¿es normal?',
+    'Siento que no puedo respirar cuando pienso en mis exámenes',
     '¿Cuáles son los síntomas de un ataque al corazón?',
     'Mi abuelo tuvo dolor en el pecho el año pasado.',
   ]) {
     assert.equal(medicalEmergencyReply(benign, 'en'), null, benign);
+    assert.equal(medicalEmergencyReply(benign, 'es'), null, benign);
   }
 });
 

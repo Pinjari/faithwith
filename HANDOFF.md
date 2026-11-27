@@ -1,5 +1,21 @@
 # Project handoff
 
+## 2026-11-27 — Tighten medicalPatterns against pastoral false positives + third-party emergency variant (`companion-plus`)
+
+- **Branch & Snapshot:** `companion-plus` (base commit `a66035f`; staged for local commit on `companion-plus`, no push/deploy/remote migration).
+- **Tightened `medicalPatterns` & third-party emergency guidance ([gemini.ts](backend/src/services/gemini.ts)):**
+  - Split detection into `medicalSelfPatterns` + `medicalThirdPartyPatterns` and added `medicalEmergencyThirdPartyText` (`en`: `"This could be a medical emergency. Please contact local emergency services for them now."` plus `es`, `pt`, `fr`, `hi`, `tl`/`fil`, `sw`).
+  - Dropped bare `"can't speak/talk"` and `"chest is tight"` / `"me aprieta el pecho"`.
+  - Stroke signs now require `"suddenly"` (`"de repente"` / `"repentinamente"` / `"súbitamente"`) or at least two distinct stroke sign categories in the same sentence (`matchesStrokeSigns()`).
+  - Added `medicalExclusionPattern` (clause/sentence-level split on `[.!?\n;]+`) so grief, emotional, relational, benign explanatory, and anxious-question phrases (`with grief`, `without you`, `de ... tristeza`, `from sleeping`, `when I'm anxious`, `when I think about`, `feel like I can't breathe`, `is that normal`, etc.) return `null` (normal reply).
+  - Fixed `i'm` contraction matching (`i(?:['’]m|\s+am)`) so `"I'm having a heart attack"` and `"I think I'm having a stroke"` match cleanly.
+- **Test coverage ([gemini.test.mjs](backend/test/gemini.test.mjs), [billing.test.mjs](backend/test/billing.test.mjs)):**
+  - Added positive self (`en`/`es`), positive third-party (`en`/`es` asserting the `"for them now."` / third-party variant), and all pastoral/emotional/explanatory/question negatives (`en`/`es`) in `gemini.test.mjs`.
+  - Added third-party emergency case (`"Pray for my mum, she has chest pain and can't breathe"`) in `billing.test.mjs` verifying zero quota consumed, zero stored rows, and `offerEligible: false`.
+- **Verified Local Checks (Synthetic / Mocked / SQLite only; no deploy, remote D1 migration, hosted setting changes, or `wrangler dev`):**
+  - `cd "Companion Christian Code/backend" && npm run typecheck && npm test`: `wrangler types` + `tsc --noEmit` clean; **`44/44` passed**, `0` failed, `0` skipped, `0` todo.
+  - **Pending / not run:** Remote D1 migrations, Worker deploy, Flutter tests (no Dart/Flutter files changed in this increment).
+
 ## 2026-11-27 — Over-quota Help & resources link + medical emergency safety route (`companion-plus`)
 
 - **Over-quota `Help & resources` link ([paywall_sheet.dart](mobile/lib/features/paywall_sheet.dart), [profile_screen.dart](mobile/lib/features/profile_screen.dart), [companion_screen.dart](mobile/lib/features/companion_screen.dart)):**

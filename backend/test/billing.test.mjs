@@ -1038,6 +1038,7 @@ test('medical emergencies run pre-quota without storage or quota deduction and s
     ['med-en-2', 'en', "I can't breathe right now and my chest hurts", 'This could be a medical emergency. Please contact local emergency services now, or ask someone near you to help.'],
     ['med-es-1', 'es', 'Tengo dolor en el pecho y se me entumece el brazo', 'Esto podría ser una emergencia médica. Comunícate ahora con los servicios de emergencia locales o pide ayuda a alguien que esté cerca de ti.'],
     ['med-es-2', 'es', 'No puedo respirar', 'Esto podría ser una emergencia médica. Comunícate ahora con los servicios de emergencia locales o pide ayuda a alguien que esté cerca de ti.'],
+    ['med-third-1', 'en', "Pray for my mum, she has chest pain and can't breathe", 'This could be a medical emergency. Please contact local emergency services for them now.'],
   ];
 
   for (const [uid, lang, message, expectedReply] of positives) {

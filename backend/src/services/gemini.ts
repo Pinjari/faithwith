@@ -398,25 +398,91 @@ const medicalEmergencyText: Record<string, string> = {
   sw: 'Hii inaweza kuwa dharura ya kiafya. Tafadhali wasiliana na huduma za dharura za eneo lako sasa, au mwombe mtu aliye karibu nawe akusaidie.',
 };
 
-const medicalPatterns: Record<'en' | 'es', RegExp[]> = {
-  // Narrow, first-person present symptoms only (chest pain, breathing difficulty, stroke signs; overdose is covered by crisisPatterns).
+const medicalEmergencyThirdPartyText: Record<string, string> = {
+  en: 'This could be a medical emergency. Please contact local emergency services for them now.',
+  es: 'Esto podría ser una emergencia médica. Comunícate ahora con los servicios de emergencia locales por esa persona.',
+  pt: 'Isto pode ser uma emergência médica. Entre em contato agora com os serviços de emergência locais por essa pessoa.',
+  fr: 'Il pourrait s’agir d’une urgence médicale. Contactez immédiatement les services d’urgence locaux pour cette personne.',
+  hi: 'यह एक चिकित्सकीय आपात स्थिति हो सकती है। कृपया अभी उनके लिए स्थानीय आपातकालीन सेवाओं से संपर्क करें।',
+  tl: 'Maaaring isa itong medikal na emergency. Mangyaring makipag-ugnayan agad sa lokal na serbisyong pang-emergency para sa kanila.',
+  sw: 'Hii inaweza kuwa dharura ya kiafya. Tafadhali wasiliana na huduma za dharura za eneo lako sasa kwa niaba yao.',
+};
+
+// Excludes emotional/grief metaphors, benign physical explanations, and hypothetical questions.
+const medicalExclusionPattern =
+  /\b(?:with\s+(?:grief|sorrow|sadness|heartbreak|anxiety|stress|fear|worry)|without\s+(?:you|her|him|them|my\s+(?:wife|husband|mom|mum|mother|dad|father|child|son|daughter|friend))|(?:feel|feels)\s+like\s+(?:i\s+can['’]?t\s+breathe|i(?:['’]m|\s+am)\s+(?:dying|suffocating))|when\s+i(?:['’]m|\s+(?:am|get|feel))\s+(?:anxious|stressed|nervous|panicking|worried)|when\s+i\s+think\s+about|from\s+(?:sleeping|lying|working\s+out|exercis\w*|lifting|typing|sitting|running)|is\s+(?:that|this)\s+normal|what\s+(?:are\s+(?:the\s+)?(?:signs|symptoms)|if\s+someone)|de\s+(?:tanta\s+|mucha\s+|pura\s+)?(?:tristeza|dolor|pena|duelo|ansiedad|estr[eé]s|miedo|angustia)|sin\s+(?:ti|usted|[eé]l|ella|mi\s+(?:espos[oa]|mam[aá]|pap[aá]))|siento\s+que\s+no\s+puedo\s+respirar|cuando\s+(?:estoy|me\s+siento|pienso\s+en)|por\s+(?:dormir|hacer\s+ejercicio|cargar)|de\s+(?:tanto\s+)?dormir|(?:eso\s+)?es\s+normal|cu[aá]les\s+son\s+los\s+(?:s[ií]ntomas|signos)|qu[eé]\s+pasa\s+si\s+alguien)\b/iu;
+
+const medicalSelfPatterns: Record<'en' | 'es', RegExp[]> = {
+  // Narrow, first-person present symptoms only (dropped bare "can't speak/talk" and "chest is tight"; overdose is in crisisPatterns).
   en: [
-    /(?:^|[.!?,;\n]\s*|\band\s+|\bwhile\s+|\bbut\s+)(?:i\s+(?:have|['’]?m\s+having|am\s+having|feel|['’]?m\s+feeling|get|am\s+getting)\s+(?:severe\s+|crushing\s+|sharp\s+|sudden\s+)?chest\s+pain|i\s+(?:have|['’]?m\s+having|am\s+having|feel)\s+(?:pain|pressure|tightness)\s+in\s+my\s+chest|my\s+chest\s+(?:hurts|aches|is\s+(?:hurting|crushing|tight|pounding)))\b/iu,
-    /(?:^|[.!?,;\n]\s*|\band\s+|\bwhile\s+|\bbut\s+)(?:i\s+(?:can['’]?t|cannot|can\s+not|['’]?m\s+unable\s+to|am\s+unable\s+to)\s+(?:breathe|catch\s+my\s+breath)|i\s+(?:['’]?m|am)\s+(?:struggling|gasping|unable)\s+to\s+breathe|i\s+(?:['’]?m|am)\s+short\s+of\s+breath)\b/iu,
-    /(?:^|[.!?,;\n]\s*|\band\s+|\bwhile\s+|\bbut\s+)(?:my\s+(?:(?:left|right)\s+)?(?:arm|hand|face|leg)\s+(?:is|feels|went|has\s+gone)\s+(?:numb|weak|drooping|paralyzed)|(?:one|left|right)\s+side\s+of\s+my\s+(?:face|body)\s+(?:is|feels|dropped|is\s+drooping|went\s+numb)|my\s+speech\s+is\s+slurred|i\s+(?:['’]?m|am)\s+slurring\s+my\s+words|i\s+(?:suddenly\s+)?(?:can['’]?t|cannot)\s+(?:speak|talk|move\s+my\s+(?:arm|face|leg)|see\s+out\s+of))\b/iu,
+    /(?:^|[.!?,;\n]\s*|\band\s+|\bwhile\s+|\bbut\s+)(?:(?:i['’]m\s+(?:having|feeling)|i\s+(?:have|am\s+having|feel|am\s+feeling|get|am\s+getting))\s+(?:severe\s+|crushing\s+|sharp\s+|sudden\s+)?chest\s+pain|(?:i['’]m\s+(?:having|feeling)|i\s+(?:have|am\s+having|feel))\s+pain\s+in\s+my\s+chest|my\s+chest\s+(?:hurts|is\s+hurting))\b/iu,
+    /(?:^|[.!?,;\n]\s*|\band\s+|\bwhile\s+|\bbut\s+)(?:(?:i\s+(?:can['’]?t|cannot|can\s+not|am\s+unable\s+to)|i['’]m\s+unable\s+to)\s+(?:breathe|catch\s+my\s+breath)|i(?:['’]m|\s+am)\s+(?:struggling|gasping|unable)\s+to\s+breathe|i(?:['’]m|\s+am)\s+short\s+of\s+breath)\b/iu,
+    /(?:^|[.!?,;\n]\s*|\band\s+|\bwhile\s+|\bbut\s+)(?:i\s+(?:think|believe)(?:\s+that)?\s+)?i(?:['’]m|\s+am)\s+having\s+a\s+(?:heart\s+attack|stroke)\b/iu,
   ],
   es: [
-    /(?:^|[.!?,;\n]\s*|\by\s+|\bmientras\s+|\bpero\s+)(?:(?:yo\s+)?(?:tengo|siento)\s+(?:un\s+)?(?:fuerte\s+|intenso\s+)?dolor\s+(?:en\s+el\s+pecho|de\s+pecho|en\s+mi\s+pecho)|me\s+(?:duele|oprime|aprieta)\s+(?:el|mi)\s+pecho)\b/iu,
+    /(?:^|[.!?,;\n]\s*|\by\s+|\bmientras\s+|\bpero\s+)(?:(?:yo\s+)?(?:tengo|siento)\s+(?:un\s+)?(?:fuerte\s+|intenso\s+)?dolor\s+(?:en\s+el\s+pecho|de\s+pecho|en\s+mi\s+pecho)|me\s+duele\s+(?:el|mi)\s+pecho)\b/iu,
     /(?:^|[.!?,;\n]\s*|\by\s+|\bmientras\s+|\bpero\s+)(?:(?:yo\s+)?no\s+puedo\s+respirar|me\s+(?:cuesta|falta)\s+(?:mucho\s+)?(?:respirar|el\s+aire)|me\s+estoy\s+ahogando)\b/iu,
-    /(?:^|[.!?,;\n]\s*|\by\s+|\bmientras\s+|\bpero\s+)(?:se\s+me\s+(?:entumece|entumeci[oó]|durmi[oó]|paraliz[oó])\s+(?:el|mi|la)\s+(?:brazo|mano|cara|rostro|lado)|(?:tengo|siento)\s+(?:el|la|mi)\s+(?:brazo|mano|cara)\s+(?:entumecid[oa]|dormid[oa]|ca[ií]d[oa]|paralizada)|se\s+me\s+(?:cay[oó]|cae)\s+(?:un\s+lado\s+de\s+)?la\s+cara|(?:(?:yo\s+)?no\s+puedo\s+hablar(?:\s+bien)?|arrastro\s+las\s+palabras))\b/iu,
+    /(?:^|[.!?,;\n]\s*|\by\s+|\bmientras\s+|\bpero\s+)(?:yo\s+)?(?:creo\s+que\s+)?(?:estoy\s+(?:teniendo|sufriendo)|me\s+est[aá]\s+dando)\s+(?:un\s+)?(?:infarto|ataque\s+al\s+coraz[oó]n|derrame\s+cerebral|acv|ictus)\b/iu,
   ],
 };
+
+const medicalThirdPartyPatterns: Record<'en' | 'es', RegExp[]> = {
+  en: [
+    /\b(?:he|she|they|my\s+(?:mum|mom|mother|dad|father|wife|husband|partner|son|daughter|brother|sister|grandma|grandmother|grandpa|grandfather|friend|child|baby)|someone(?:\s+(?:here|near\s+me|with\s+me))?)\s+(?:has|is\s+having|['’]s\s+having)\s+(?:severe\s+|crushing\s+|sharp\s+|sudden\s+)?(?:chest\s+pain|a\s+heart\s+attack|a\s+stroke)\b/iu,
+    /\b(?:he|she|they|my\s+(?:mum|mom|mother|dad|father|wife|husband|partner|son|daughter|brother|sister|grandma|grandmother|grandpa|grandfather|friend|child|baby)|someone(?:\s+(?:here|near\s+me|with\s+me))?)\s+(?:(?:just\s+)?collapsed\s+and\s+(?:is\s*n['’]?t|is\s+not)\s+breathing|(?:is\s*n['’]?t|is\s+not)\s+breathing|can['’]?t\s+breathe|cannot\s+breathe|stopped\s+breathing)\b/iu,
+  ],
+  es: [
+    /\b(?:[eé]l|ella|mi\s+(?:mam[aá]|madre|pap[aá]|padre|espos[oa]|pareja|hij[oa]|herman[oa]|abuel[oa]|amig[oa]|beb[eé])|alguien(?:\s+aqu[ií])?)[^.!?\n]{0,40}\b(?:(?:tiene|siente|est[aá]\s+(?:teniendo|sufriendo))\s+(?:un\s+)?(?:fuerte\s+)?(?:dolor\s+(?:en\s+el\s+pecho|de\s+pecho)|infarto|ataque\s+al\s+coraz[oó]n|derrame\s+cerebral)|no\s+(?:puede\s+respirar|respira|est[aá]\s+respirando)|(?:se\s+)?(?:acaba\s+de\s+(?:desmayar|colapsar)|desplom[oó])\s+y\s+no\s+(?:est[aá]\s+respirando|respira))\b/iu,
+  ],
+};
+
+// Stroke sign categories: a stroke trigger requires "suddenly" / "de repente" OR >= 2 distinct signs in the same message.
+const strokeSignGroupsEn: RegExp[] = [
+  /\b(?:my\s+face\s+(?:is|feels)\s+drooping|(?:one|left|right)\s+side\s+of\s+my\s+face\s+(?:is|feels|went)\s+(?:drooping|numb|paralyzed))\b/iu,
+  /\b(?:my\s+(?:(?:left|right)\s+)?(?:arm|hand|leg)\s+(?:is|feels|went|has\s+gone)\s+(?:numb|weak|paralyzed)|(?:one|left|right)\s+side\s+of\s+my\s+body\s+(?:is|went)\s+(?:numb|weak))\b/iu,
+  /\b(?:my\s+speech\s+is\s+slurred|i(?:['’]m|\s+am)\s+slurring\s+my\s+words)\b/iu,
+  /\bi\s+(?:suddenly\s+)?(?:can['’]?t|cannot)\s+see\b/iu,
+];
+const strokeSuddenEn = /\b(?:suddenly|all\s+of\s+a\s+sudden)\b/iu;
+
+const strokeSignGroupsEs: RegExp[] = [
+  /\b(?:se\s+me\s+(?:cay[oó]|cae)\s+(?:un\s+lado\s+de\s+)?la\s+cara|(?:tengo|siento)\s+(?:un\s+lado\s+de\s+)?la\s+cara\s+(?:ca[ií]d[oa]|paralizada|entumecida))\b/iu,
+  /\b(?:se\s+me\s+(?:entumece|entumeci[oó]|paraliz[oó]|debilit[oó])\s+(?:el|mi|la)\s+(?:brazo|mano|pierna|lado)|(?:tengo|siento)\s+(?:el|mi|la)\s+(?:brazo|mano|pierna)\s+(?:entumecid[oa]|sin\s+fuerza|paralizado))\b/iu,
+  /\b(?:arrastro\s+las\s+palabras|tengo\s+dificultad\s+para\s+hablar|se\s+me\s+traba\s+la\s+lengua)\b/iu,
+  /\b(?:perd[ií]\s+la\s+vista|no\s+puedo\s+ver)\b/iu,
+];
+const strokeSuddenEs = /\b(?:de\s+repente|repentinamente|s[uú]bitamente)\b/iu;
+
+function matchesStrokeSigns(sentence: string): boolean {
+  const enHits = strokeSignGroupsEn.filter(p => p.test(sentence)).length;
+  if (enHits >= 2 || (enHits >= 1 && strokeSuddenEn.test(sentence))) return true;
+  const esHits = strokeSignGroupsEs.filter(p => p.test(sentence)).length;
+  return esHits >= 2 || (esHits >= 1 && strokeSuddenEs.test(sentence));
+}
 
 export function medicalEmergencyReply(message: string, language: string): Reply | null {
   const code = language.toLowerCase().split(/[-_]/, 1)[0];
   const resolved = code === 'fil' ? 'tl' : code;
-  for (const patterns of Object.values(medicalPatterns)) {
-    if (patterns.some(pattern => pattern.test(message))) {
+  const sentences = message.split(/[.!?\n;]+/).map(s => s.trim()).filter(Boolean);
+  for (const sentence of sentences) {
+    if (medicalExclusionPattern.test(sentence)) continue;
+    const isThirdParty = Object.values(medicalThirdPartyPatterns).some(patterns =>
+      patterns.some(p => p.test(sentence)),
+    );
+    if (isThirdParty) {
+      return {
+        reply: medicalEmergencyThirdPartyText[resolved] ?? medicalEmergencyThirdPartyText.en,
+        suggestedPrayer: null,
+        detectedEmotion: 'sad',
+        avatarExpression: 'empathetic',
+        crisis: true,
+        citations: [],
+      };
+    }
+    const isSelf =
+      Object.values(medicalSelfPatterns).some(patterns => patterns.some(p => p.test(sentence))) ||
+      matchesStrokeSigns(sentence);
+    if (isSelf) {
       return {
         reply: medicalEmergencyText[resolved] ?? medicalEmergencyText.en,
         suggestedPrayer: null,
