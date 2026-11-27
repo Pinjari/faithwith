@@ -79,8 +79,7 @@ actually run and for live status. Nothing here is a claim of live verification.
 | `503` | `{"error":"Avatar storage unavailable"}` | `GET /v1/avatar/config` placeholder |
 | `503` | `{"error":"Service unavailable"}` | provider failure, gateway error, or a guardrail rejection |
 
-`429` sends `Retry-After` as the number of seconds remaining until the next UTC midnight. There is no `5xx` other than
-`503`, and no `500` is produced by this Worker.
+`429` sends `Retry-After` as the number of seconds remaining until the next reset in the user's active timezone (`UTC` fallback if unknown), or until the 24h timezone-change / 10-minute refresh lock expires. There is no `5xx` other than `503`, and no `500` is produced by this Worker.
 
 `422` means the model reached the provider successfully but found nothing usable (silent audio, blank page). Both `422`
 cases — like every other failure after the quota is reserved — refund that turn, so the user does not lose a daily credit.
@@ -465,8 +464,6 @@ only this status; no `.glb` URL or `sha256` is served yet. See `docs/06`.
 | `DELETE /v1/memory/:id` | Delete one memory | No route. |
 | Chat-history read (e.g. `GET /v1/conversations`, `GET /v1/conversations/:id/messages`) | Rehydrate past threads | `GET /v1/chat/recent` returns up to 40 messages from the latest thread; no multi-thread list endpoint yet. |
 | Voice continuity (`PUT /v1/live-call/continuity/*`, `POST /v1/live-call/session`) | Opt-in pilot Live Call & continuity | Implemented locally behind `LIVE_CALL_TEST_UID`; remains outside Companion Plus. |
-
-RevenueCat is not integrated in the Flutter client, and no webhook exists.
 
 ### 5.1 Cross-call voice continuity (local pilot)
 
