@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/subscription.dart';
 import '../core/theme.dart';
 import '../core/worker_api.dart';
+import 'paywall_sheet.dart';
 
 class _Prayer {
   const _Prayer(this.title, this.note, {this.answered = false, this.id});
@@ -57,13 +60,35 @@ class _PrayerJournalScreenState extends ConsumerState<PrayerJournalScreen> {
       await action();
       if (!mounted) return;
       ref.invalidate(_remote);
+      unawaited(ref.read(subscriptionControllerProvider).refreshStatus());
     } catch (error) {
-      if (mounted)
+      if (!mounted) return;
+      if (error is PrayerLimitException) {
+        _showPrayerLimitSnackBar(error);
+      } else {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(requestError(error))));
+            .showSnackBar(SnackBar(content: Text(prayerSaveError(error))));
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  void _showPrayerLimitSnackBar(PrayerLimitException error) {
+    final offer = error.plan == 'free' && error.offerEligible;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(prayerLimitMessage(error)),
+        action: offer
+            ? SnackBarAction(
+                label: 'Upgrade',
+                onPressed: () => unawaited(
+                  showCompanionPlusPaywall(context, source: 'limit'),
+                ),
+              )
+            : null,
+      ),
+    );
   }
 
   Future<void> _add() async {
@@ -71,6 +96,7 @@ class _PrayerJournalScreenState extends ConsumerState<PrayerJournalScreen> {
     // One key per save attempt. Retrying inside the dialog reuses it, so a save
     // whose response was lost resolves to the existing entry instead of a copy.
     final saveKey = api == null ? null : _newSaveKey();
+    PrayerLimitException? upgradeableError;
     final saved = await showDialog<bool>(
       context: context,
       builder: (context) => _PrayerDialog(
@@ -81,12 +107,27 @@ class _PrayerJournalScreenState extends ConsumerState<PrayerJournalScreen> {
             journal.state = [_Prayer(title, body), ...journal.state];
             return;
           }
-          await api.addPrayer(title, body, saveKey: saveKey);
+          try {
+            await api.addPrayer(title, body, saveKey: saveKey);
+          } on PrayerLimitException catch (err) {
+            if (err.plan == 'free' && err.offerEligible) {
+              upgradeableError = err;
+            }
+            rethrow;
+          }
         },
+        onUpgradeRequested: () {
+          Navigator.of(context).pop(false);
+          unawaited(showCompanionPlusPaywall(this.context, source: 'limit'));
+        },
+        canUpgrade: () => upgradeableError != null,
       ),
     );
     if (!mounted || saved != true) return;
-    if (api != null) ref.invalidate(_remote);
+    if (api != null) {
+      ref.invalidate(_remote);
+      unawaited(ref.read(subscriptionControllerProvider).refreshStatus());
+    }
     setState(() => _answered = false);
   }
 
@@ -253,10 +294,17 @@ class _PrayerJournalScreenState extends ConsumerState<PrayerJournalScreen> {
 }
 
 class _PrayerDialog extends StatefulWidget {
-  const _PrayerDialog({required this.requireBody, required this.onSave});
+  const _PrayerDialog({
+    required this.requireBody,
+    required this.onSave,
+    this.onUpgradeRequested,
+    this.canUpgrade,
+  });
 
   final bool requireBody;
   final Future<void> Function(String title, String body) onSave;
+  final VoidCallback? onUpgradeRequested;
+  final bool Function()? canUpgrade;
 
   @override
   State<_PrayerDialog> createState() => _PrayerDialogState();
@@ -348,6 +396,13 @@ class _PrayerDialogState extends State<_PrayerDialog> {
           ),
         ),
         actions: [
+          if (widget.canUpgrade?.call() == true &&
+              widget.onUpgradeRequested != null)
+            TextButton(
+              key: const Key('prayer-limit-upgrade'),
+              onPressed: _saving ? null : widget.onUpgradeRequested,
+              child: const Text('Upgrade'),
+            ),
           TextButton(
             onPressed: _saving ? null : () => Navigator.of(context).pop(),
             child: const Text('Cancel'),

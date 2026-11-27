@@ -16,11 +16,13 @@ import '../core/navigation.dart';
 import '../core/onboarding_preferences.dart';
 import '../core/read_aloud.dart';
 import '../core/reply_feedback.dart';
+import '../core/subscription.dart';
 import '../core/worker_api.dart';
 import 'companion_mark.dart';
 import 'crisis_reply_card.dart';
 import 'first_use_notice_card.dart';
 import 'live_call_screen.dart';
+import 'paywall_sheet.dart';
 import 'photo_study_card.dart';
 import 'reply_actions.dart';
 import 'reply_bubble.dart';
@@ -61,6 +63,9 @@ class _PendingMessage {
 
   /// Content-free reason shown beside a failed message.
   String? error;
+
+  /// Populated when a Free or Plus quota cap rejected the message.
+  QuotaExceededException? quotaError;
 
   /// Waited longer than [_CompanionScreenState._stallAfter] without a reply.
   bool stalled = false;
@@ -269,6 +274,42 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
     }
   }
 
+  void _showMediaOrApiError(Object error) {
+    if (!mounted) return;
+    if (error is QuotaExceededException) {
+      final use24Hour = MediaQuery.alwaysUse24HourFormatOf(context);
+      final canUpgrade = error.plan == 'free' && error.offerEligible;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(quotaLimitMessage(error, use24Hour: use24Hour)),
+          action: canUpgrade
+              ? SnackBarAction(
+                  label: 'Upgrade',
+                  onPressed: () => unawaited(
+                    showCompanionPlusPaywall(context, source: 'limit'),
+                  ),
+                )
+              : null,
+        ),
+      );
+      return;
+    }
+    _showError(requestError(error));
+  }
+
+  void _maybeShowFirstChatOffer() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _busy || _voice.isRecording) return;
+      if (ref.read(selectedTabProvider) != AppTab.chat ||
+          ref.read(chatFocusedProvider)) {
+        return;
+      }
+      final sub = ref.read(subscriptionControllerProvider);
+      if (!sub.shouldShowFirstChatOfferOnHomeReturn) return;
+      unawaited(showCompanionPlusPaywall(context, source: 'home_first_chat'));
+    });
+  }
+
   Future<void> _dismissNotice() async {
     setState(() => _noticeDismissed = true);
     await ref.read(firstUseNoticeStoreProvider).markSeen();
@@ -393,7 +434,8 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
       pending
         ..state = PendingSendState.pending
         ..stalled = false
-        ..error = null;
+        ..error = null
+        ..quotaError = null;
     });
     final text = pending.text;
     final suggestion = pending.suggestion;
@@ -466,16 +508,32 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
       }
       pending.state = PendingSendState.sent;
       _pending.remove(pending);
-      _accept(result, text, userTimestamp: pending.createdAt);
+      _accept(
+        result,
+        text,
+        userTimestamp: pending.createdAt,
+        fromTextChat: true,
+      );
     } catch (error) {
       if (!mounted || pending.attempt != attempt) return;
       if (pending.state != PendingSendState.pending) return;
       final cancelled = error is DioException && CancelToken.isCancel(error);
+      final QuotaExceededException? quotaError = error is QuotaExceededException
+          ? error
+          : error is ChatStreamError
+          ? error.toQuotaExceeded()
+          : null;
+      final use24Hour = MediaQuery.alwaysUse24HourFormatOf(context);
       setState(() {
         pending
           ..state = PendingSendState.failed
           ..stalled = false
-          ..error = cancelled ? 'Reply cancelled.' : requestError(error);
+          ..quotaError = quotaError
+          ..error = cancelled
+              ? 'Reply cancelled.'
+              : quotaError != null
+              ? quotaLimitMessage(quotaError, use24Hour: use24Hour)
+              : requestError(error);
       });
     } finally {
       final active = _activeSend;
@@ -619,7 +677,7 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
         }
       });
     } catch (error) {
-      _showError(requestError(error));
+      _showMediaOrApiError(error);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -657,7 +715,7 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
       _enterFocus();
       _appendPhotoStudy(result, userTimestamp: sentAt);
     } catch (error) {
-      _showError(requestError(error));
+      _showMediaOrApiError(error);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -669,6 +727,9 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
   }
 
   void _appendPhotoStudy(Json result, {DateTime? userTimestamp}) {
+    final sub = ref.read(subscriptionControllerProvider);
+    sub.updateUsageFromReply(result['usage']);
+    if (result['crisis'] == true) sub.noteChatCompleted(crisis: true);
     final state = ref.read(_messages.notifier);
     final now = DateTime.now();
     final replyAt = parseServerTimestamp(result['createdAt']) ?? now;
@@ -696,7 +757,20 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
     _scrollToEnd();
   }
 
-  void _accept(Json result, String label, {DateTime? userTimestamp}) {
+  void _accept(
+    Json result,
+    String label, {
+    DateTime? userTimestamp,
+    bool fromTextChat = false,
+  }) {
+    final sub = ref.read(subscriptionControllerProvider);
+    sub.updateUsageFromReply(result['usage']);
+    final isCrisis = result['crisis'] == true;
+    if (fromTextChat) {
+      sub.noteChatCompleted(crisis: isCrisis);
+    } else if (isCrisis) {
+      sub.noteChatCompleted(crisis: true);
+    }
     final response = result['reply'] as String;
     _conversationId = result['conversationId'] as String;
     final replyTime =
@@ -914,6 +988,14 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
               message: pending.error ?? 'Not sent.',
               onRetry: _busy ? null : () => unawaited(_retry(pending)),
               onRemove: () => _removeFailed(pending),
+              onUpgrade:
+                  pending.quotaError != null &&
+                      pending.quotaError!.plan == 'free' &&
+                      pending.quotaError!.offerEligible
+                  ? () => unawaited(
+                      showCompanionPlusPaywall(context, source: 'limit'),
+                    )
+                  : null,
             ),
         ],
       ),
@@ -969,10 +1051,18 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
       ref.read(_messages.notifier).state = const [];
     });
     ref.listen<bool>(chatFocusedProvider, (previous, next) {
-      if (!next) unawaited(ref.read(readAloudProvider).stop());
+      if (!next) {
+        unawaited(ref.read(readAloudProvider).stop());
+        if (previous == true && ref.read(selectedTabProvider) == AppTab.chat) {
+          _maybeShowFirstChatOffer();
+        }
+      }
     });
     ref.listen<int>(selectedTabProvider, (previous, next) {
-      if (next == 0) return;
+      if (next == AppTab.chat) {
+        if (!ref.read(chatFocusedProvider)) _maybeShowFirstChatOffer();
+        return;
+      }
       unawaited(ref.read(readAloudProvider).stop());
       if (_voice.isRecording) unawaited(_voice.stop());
       unawaited(_voice.stopPlayback());
@@ -1559,12 +1649,14 @@ class _SendFailedRow extends StatelessWidget {
     required this.message,
     required this.onRetry,
     required this.onRemove,
+    this.onUpgrade,
     super.key,
   });
 
   final String message;
   final VoidCallback? onRetry;
   final VoidCallback onRemove;
+  final VoidCallback? onUpgrade;
 
   @override
   Widget build(BuildContext context) {
@@ -1585,6 +1677,13 @@ class _SendFailedRow extends StatelessWidget {
               style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
             ),
           ),
+          if (onUpgrade != null)
+            TextButton(
+              key: const Key('chat-limit-upgrade'),
+              onPressed: onUpgrade,
+              style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+              child: const Text('Upgrade'),
+            ),
           TextButton.icon(
             key: const Key('chat-retry'),
             onPressed: onRetry,

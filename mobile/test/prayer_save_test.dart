@@ -205,7 +205,7 @@ void main() {
     expect(fieldText(tester, 1), 'A long day ahead.');
     expect(find.byKey(const Key('prayer-save-error')), findsOneWidget);
     expect(find.textContaining('journal is full'), findsOneWidget);
-    expect(find.textContaining('10 prayers'), findsOneWidget);
+    expect(find.textContaining('10 active prayers'), findsOneWidget);
     expect(api.prayersStore, isEmpty);
   });
 

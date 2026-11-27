@@ -1,10 +1,12 @@
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'chat_suggestions.dart';
+import 'chat_time.dart';
 import 'reply_feedback.dart';
 
 const _productionWorkerUrl =
@@ -29,11 +31,330 @@ typedef Json = Map<String, dynamic>;
 
 enum ChatStage { preparing, generating }
 
+class TierLimits {
+  const TierLimits({
+    required this.dailyText,
+    required this.monthlyText,
+    required this.dailyMedia,
+    required this.monthlyMedia,
+    required this.activePrayers,
+  });
+
+  final int dailyText;
+  final int monthlyText;
+  final int dailyMedia;
+  final int monthlyMedia;
+  final int activePrayers;
+
+  static const defaultFree = TierLimits(
+    dailyText: 5,
+    monthlyText: 100,
+    dailyMedia: 1,
+    monthlyMedia: 20,
+    activePrayers: 10,
+  );
+
+  static const defaultPlus = TierLimits(
+    dailyText: 25,
+    monthlyText: 500,
+    dailyMedia: 5,
+    monthlyMedia: 100,
+    activePrayers: 100,
+  );
+
+  factory TierLimits.fromJson(Json? json, TierLimits fallback) {
+    if (json == null) return fallback;
+    return TierLimits(
+      dailyText: (json['dailyText'] as num?)?.toInt() ?? fallback.dailyText,
+      monthlyText:
+          (json['monthlyText'] as num?)?.toInt() ?? fallback.monthlyText,
+      dailyMedia: (json['dailyMedia'] as num?)?.toInt() ?? fallback.dailyMedia,
+      monthlyMedia:
+          (json['monthlyMedia'] as num?)?.toInt() ?? fallback.monthlyMedia,
+      activePrayers:
+          (json['activePrayers'] as num?)?.toInt() ?? fallback.activePrayers,
+    );
+  }
+}
+
+class UsageSnapshot {
+  const UsageSnapshot({
+    required this.plan,
+    required this.isPro,
+    required this.dailyTextRemaining,
+    required this.dailyTextLimit,
+    required this.monthlyTextRemaining,
+    required this.monthlyTextLimit,
+    required this.dailyMediaRemaining,
+    required this.dailyMediaLimit,
+    required this.monthlyMediaRemaining,
+    required this.monthlyMediaLimit,
+    this.activePrayersCount = 0,
+    this.activePrayersLimit = 10,
+    this.dailyResetAt,
+    this.monthlyResetAt,
+  });
+
+  final String plan;
+  final bool isPro;
+  final int dailyTextRemaining;
+  final int dailyTextLimit;
+  final int monthlyTextRemaining;
+  final int monthlyTextLimit;
+  final int dailyMediaRemaining;
+  final int dailyMediaLimit;
+  final int monthlyMediaRemaining;
+  final int monthlyMediaLimit;
+  final int activePrayersCount;
+  final int activePrayersLimit;
+  final DateTime? dailyResetAt;
+  final DateTime? monthlyResetAt;
+
+  int get effectiveTextRemaining =>
+      dailyTextRemaining < monthlyTextRemaining
+      ? dailyTextRemaining
+      : monthlyTextRemaining;
+
+  int get effectiveMediaRemaining =>
+      dailyMediaRemaining < monthlyMediaRemaining
+      ? dailyMediaRemaining
+      : monthlyMediaRemaining;
+
+  factory UsageSnapshot.fromJson(Json json) {
+    final isPlus = json['plan'] == 'plus' || json['isPro'] == true;
+    final defaults = isPlus ? TierLimits.defaultPlus : TierLimits.defaultFree;
+    final remText = (json['remainingText'] as num?)?.toInt();
+    final remMedia = (json['remainingMedia'] as num?)?.toInt();
+    return UsageSnapshot(
+      plan: isPlus ? 'plus' : 'free',
+      isPro: isPlus,
+      dailyTextRemaining:
+          (json['dailyTextRemaining'] as num?)?.toInt() ??
+          remText ??
+          defaults.dailyText,
+      dailyTextLimit:
+          (json['dailyTextLimit'] as num?)?.toInt() ?? defaults.dailyText,
+      monthlyTextRemaining:
+          (json['monthlyTextRemaining'] as num?)?.toInt() ??
+          remText ??
+          defaults.monthlyText,
+      monthlyTextLimit:
+          (json['monthlyTextLimit'] as num?)?.toInt() ?? defaults.monthlyText,
+      dailyMediaRemaining:
+          (json['dailyMediaRemaining'] as num?)?.toInt() ??
+          remMedia ??
+          defaults.dailyMedia,
+      dailyMediaLimit:
+          (json['dailyMediaLimit'] as num?)?.toInt() ?? defaults.dailyMedia,
+      monthlyMediaRemaining:
+          (json['monthlyMediaRemaining'] as num?)?.toInt() ??
+          remMedia ??
+          defaults.monthlyMedia,
+      monthlyMediaLimit:
+          (json['monthlyMediaLimit'] as num?)?.toInt() ?? defaults.monthlyMedia,
+      activePrayersCount: (json['activePrayersCount'] as num?)?.toInt() ?? 0,
+      activePrayersLimit:
+          (json['activePrayersLimit'] as num?)?.toInt() ??
+          defaults.activePrayers,
+      dailyResetAt: parseServerTimestamp(json['dailyResetAt']),
+      monthlyResetAt: parseServerTimestamp(json['monthlyResetAt']),
+    );
+  }
+}
+
+class BillingStatus {
+  const BillingStatus({
+    required this.sellingEnabled,
+    required this.pricePhase,
+    required this.launchPrices,
+    required this.plan,
+    required this.isPro,
+    required this.status,
+    this.store,
+    this.proExpiresAt,
+    this.periodStart,
+    this.periodEnd,
+    this.willRenew = false,
+    this.timezone,
+    this.activeTimezone = 'UTC',
+    this.safetySuppressed = false,
+    this.safetySuppressedUntil,
+    this.paywallSeen = false,
+    this.offerEligible = false,
+    this.firstChatOfferEligible = false,
+    this.verificationDegraded = false,
+    this.freeLimits = TierLimits.defaultFree,
+    this.plusLimits = TierLimits.defaultPlus,
+    this.usage,
+  });
+
+  final bool sellingEnabled;
+  final String pricePhase;
+  final Map<String, double> launchPrices;
+  final String plan;
+  final bool isPro;
+  final String status;
+  final String? store;
+  final DateTime? proExpiresAt;
+  final DateTime? periodStart;
+  final DateTime? periodEnd;
+  final bool willRenew;
+  final String? timezone;
+  final String activeTimezone;
+  final bool safetySuppressed;
+  final DateTime? safetySuppressedUntil;
+  final bool paywallSeen;
+  final bool offerEligible;
+  final bool firstChatOfferEligible;
+  final bool verificationDegraded;
+  final TierLimits freeLimits;
+  final TierLimits plusLimits;
+  final UsageSnapshot? usage;
+
+  factory BillingStatus.fromJson(Json json) {
+    final launchRaw = json['launchPrices'];
+    final launchMap = <String, double>{};
+    if (launchRaw is Map) {
+      for (final entry in launchRaw.entries) {
+        if (entry.value is num) {
+          launchMap['${entry.key}'.toUpperCase()] = (entry.value as num)
+              .toDouble();
+        }
+      }
+    }
+    final limitsJson = json['limits'] as Map?;
+    final usageJson = json['usage'];
+    return BillingStatus(
+      sellingEnabled: json['sellingEnabled'] == true,
+      pricePhase: json['pricePhase'] == 'reduced' ? 'reduced' : 'launch',
+      launchPrices: launchMap,
+      plan: json['plan'] == 'plus' || json['isPro'] == true ? 'plus' : 'free',
+      isPro: json['isPro'] == true,
+      status: json['status'] as String? ?? 'none',
+      store: json['store'] as String?,
+      proExpiresAt: parseServerTimestamp(json['proExpiresAt']),
+      periodStart: parseServerTimestamp(json['periodStart']),
+      periodEnd: parseServerTimestamp(json['periodEnd']),
+      willRenew: json['willRenew'] == true,
+      timezone: json['timezone'] as String?,
+      activeTimezone: json['activeTimezone'] as String? ?? 'UTC',
+      safetySuppressed: json['safetySuppressed'] == true,
+      safetySuppressedUntil: parseServerTimestamp(json['safetySuppressedUntil']),
+      paywallSeen: json['paywallSeen'] == true,
+      offerEligible: json['offerEligible'] == true,
+      firstChatOfferEligible: json['firstChatOfferEligible'] == true,
+      verificationDegraded: json['verificationDegraded'] == true,
+      freeLimits: TierLimits.fromJson(
+        limitsJson?['free'] as Json?,
+        TierLimits.defaultFree,
+      ),
+      plusLimits: TierLimits.fromJson(
+        limitsJson?['plus'] as Json?,
+        TierLimits.defaultPlus,
+      ),
+      usage: usageJson is Map<String, dynamic>
+          ? UsageSnapshot.fromJson(usageJson)
+          : null,
+    );
+  }
+}
+
+class QuotaExceededException implements Exception {
+  const QuotaExceededException({
+    required this.limitKind,
+    required this.plan,
+    required this.offerEligible,
+    required this.isMedia,
+    this.resetAt,
+    this.usage,
+    this.message,
+  });
+
+  final String limitKind; // 'daily' | 'monthly'
+  final String plan; // 'free' | 'plus'
+  final bool offerEligible;
+  final bool isMedia;
+  final DateTime? resetAt;
+  final UsageSnapshot? usage;
+  final String? message;
+
+  static QuotaExceededException? maybeFromPayload(
+    Object? data, {
+    required bool isMedia,
+  }) {
+    if (data is! Map) return null;
+    final limitKind = data['limitKind'];
+    if (limitKind is! String) return null;
+    final usageRaw = data['usage'];
+    return QuotaExceededException(
+      limitKind: limitKind == 'monthly' ? 'monthly' : 'daily',
+      plan: data['plan'] == 'plus' ? 'plus' : 'free',
+      offerEligible: data['offerEligible'] == true,
+      isMedia: isMedia,
+      resetAt: parseServerTimestamp(data['resetAt']),
+      usage: usageRaw is Map<String, dynamic>
+          ? UsageSnapshot.fromJson(usageRaw)
+          : null,
+      message: data['error'] as String?,
+    );
+  }
+}
+
+class PrayerLimitException implements Exception {
+  const PrayerLimitException({
+    required this.plan,
+    required this.activeLimit,
+    required this.offerEligible,
+  });
+
+  final String plan;
+  final int activeLimit;
+  final bool offerEligible;
+
+  static PrayerLimitException? maybeFromPayload(Object? data) {
+    if (data is! Map) return null;
+    if (data['code'] != 'prayer_limit_reached') return null;
+    return PrayerLimitException(
+      plan: data['plan'] == 'plus' ? 'plus' : 'free',
+      activeLimit: (data['activeLimit'] as num?)?.toInt() ?? 10,
+      offerEligible: data['offerEligible'] == true,
+    );
+  }
+}
+
 class ChatStreamError implements Exception {
-  const ChatStreamError(this.status, {this.code});
+  const ChatStreamError(
+    this.status, {
+    this.code,
+    this.limitKind,
+    this.resetAt,
+    this.plan,
+    this.offerEligible = false,
+    this.usage,
+    this.message,
+  });
 
   final int status;
   final String? code;
+  final String? limitKind;
+  final DateTime? resetAt;
+  final String? plan;
+  final bool offerEligible;
+  final UsageSnapshot? usage;
+  final String? message;
+
+  QuotaExceededException? toQuotaExceeded({bool isMedia = false}) {
+    if (status != 429 || limitKind == null) return null;
+    return QuotaExceededException(
+      limitKind: limitKind!,
+      plan: plan ?? 'free',
+      offerEligible: offerEligible,
+      isMedia: isMedia,
+      resetAt: resetAt,
+      usage: usage,
+      message: message,
+    );
+  }
 }
 
 class WorkerApi {
@@ -46,6 +367,13 @@ class WorkerApi {
             if (token == null || token.isEmpty)
               throw StateError('Sign in to continue.');
             options.headers['Authorization'] = 'Bearer $token';
+            if (!kIsWeb) {
+              if (Platform.isAndroid) {
+                options.headers['x-companion-platform'] = 'android';
+              } else if (Platform.isIOS) {
+                options.headers['x-companion-platform'] = 'ios';
+              }
+            }
             handler.next(options);
           } catch (_) {
             handler.reject(
@@ -116,10 +444,16 @@ class WorkerApi {
     String? conversationId,
     String? mood,
     String? language,
-  }) async => (await _dio.post<Json>(
-    '/v1/chat',
-    data: _chatRequest(message, conversationId, mood, language),
-  )).data!;
+  }) async {
+    try {
+      return (await _dio.post<Json>(
+        '/v1/chat',
+        data: _chatRequest(message, conversationId, mood, language),
+      )).data!;
+    } on DioException catch (error) {
+      throw _rethrowTypedLimit(error, isMedia: false);
+    }
+  }
 
   /// A tapped suggestion: the same `/v1/chat` request plus
   /// `suggestion: {id, catalogVersion}`. The Worker answers with a reviewed
@@ -132,13 +466,19 @@ class WorkerApi {
     String? conversationId,
     String? mood,
     String? language,
-  }) async => (await _dio.post<Json>(
-    '/v1/chat',
-    data: {
-      ..._chatRequest(message, conversationId, mood, language),
-      'suggestion': {'id': suggestionId, 'catalogVersion': catalogVersion},
-    },
-  )).data!;
+  }) async {
+    try {
+      return (await _dio.post<Json>(
+        '/v1/chat',
+        data: {
+          ..._chatRequest(message, conversationId, mood, language),
+          'suggestion': {'id': suggestionId, 'catalogVersion': catalogVersion},
+        },
+      )).data!;
+    } on DioException catch (error) {
+      throw _rethrowTypedLimit(error, isMedia: false);
+    }
+  }
 
   Future<Json> streamChat(
     String message, {
@@ -148,35 +488,39 @@ class WorkerApi {
     required CancelToken cancelToken,
     required void Function(ChatStage) onStage,
   }) async {
-    final response = await _dio.post<ResponseBody>(
-      '/v1/chat',
-      data: _chatRequest(message, conversationId, mood, language),
-      options: Options(
-        responseType: ResponseType.stream,
-        headers: {'Accept': 'text/event-stream'},
-      ),
-      cancelToken: cancelToken,
-    );
-    final text = utf8.decoder.bind(response.data!.stream);
-    final contentType = response.headers
-        .value(Headers.contentTypeHeader)
-        ?.split(';')
-        .first
-        .trim()
-        .toLowerCase();
-    if (contentType == 'application/json') {
-      // An older Worker can return its single JSON reply to this same request.
-      return _chatCompletion(jsonDecode(await text.join()));
-    }
-    if (contentType != 'text/event-stream') {
-      cancelToken.cancel();
-      throw const FormatException('Unexpected chat response type');
-    }
     try {
-      return await _readChatStream(text, onStage);
-    } catch (_) {
-      if (!cancelToken.isCancelled) cancelToken.cancel();
-      rethrow;
+      final response = await _dio.post<ResponseBody>(
+        '/v1/chat',
+        data: _chatRequest(message, conversationId, mood, language),
+        options: Options(
+          responseType: ResponseType.stream,
+          headers: {'Accept': 'text/event-stream'},
+        ),
+        cancelToken: cancelToken,
+      );
+      final text = utf8.decoder.bind(response.data!.stream);
+      final contentType = response.headers
+          .value(Headers.contentTypeHeader)
+          ?.split(';')
+          .first
+          .trim()
+          .toLowerCase();
+      if (contentType == 'application/json') {
+        // An older Worker can return its single JSON reply to this same request.
+        return _chatCompletion(jsonDecode(await text.join()));
+      }
+      if (contentType != 'text/event-stream') {
+        cancelToken.cancel();
+        throw const FormatException('Unexpected chat response type');
+      }
+      try {
+        return await _readChatStream(text, onStage);
+      } catch (_) {
+        if (!cancelToken.isCancelled) cancelToken.cancel();
+        rethrow;
+      }
+    } on DioException catch (error) {
+      throw _rethrowTypedLimit(error, isMedia: false);
     }
   }
 
@@ -226,7 +570,19 @@ class WorkerApi {
             final status = payload['status'];
             if (status is int && status >= 400 && status <= 599) {
               final code = payload['code'];
-              throw ChatStreamError(status, code: code is String ? code : null);
+              final usageRaw = payload['usage'];
+              throw ChatStreamError(
+                status,
+                code: code is String ? code : null,
+                limitKind: payload['limitKind'] as String?,
+                resetAt: parseServerTimestamp(payload['resetAt']),
+                plan: payload['plan'] as String?,
+                offerEligible: payload['offerEligible'] == true,
+                usage: usageRaw is Map<String, dynamic>
+                    ? UsageSnapshot.fromJson(usageRaw)
+                    : null,
+                message: payload['error'] as String?,
+              );
             }
             throw const FormatException('Invalid chat stream error');
           default:
@@ -291,15 +647,36 @@ class WorkerApi {
     String? id,
     String? language, [
     String? prompt,
-  ]) async => (await _dio.post<Json>(
-    route,
-    data: FormData.fromMap({
-      field: file,
-      if (id != null) 'conversationId': id,
-      if (language != null) 'language': language,
-      if (prompt != null && prompt.isNotEmpty) 'prompt': prompt,
-    }),
-  )).data!;
+  ]) async {
+    try {
+      return (await _dio.post<Json>(
+        route,
+        data: FormData.fromMap({
+          field: file,
+          if (id != null) 'conversationId': id,
+          if (language != null) 'language': language,
+          if (prompt != null && prompt.isNotEmpty) 'prompt': prompt,
+        }),
+      )).data!;
+    } on DioException catch (error) {
+      throw _rethrowTypedLimit(error, isMedia: true);
+    }
+  }
+
+  static Object _rethrowTypedLimit(
+    DioException error, {
+    required bool isMedia,
+  }) {
+    final res = error.response;
+    if (res?.statusCode == 429) {
+      final typed = QuotaExceededException.maybeFromPayload(
+        res?.data,
+        isMedia: isMedia,
+      );
+      if (typed != null) return typed;
+    }
+    return error;
+  }
 
   Future<Json> devotional(String language) async => (await _dio.get<Json>(
     '/v1/devotional/daily',
@@ -322,8 +699,9 @@ class WorkerApi {
               as List)
           .cast<Json>();
 
-  Future<void> addPrayer(String title, String body, {String? saveKey}) =>
-      _dio.post<void>(
+  Future<void> addPrayer(String title, String body, {String? saveKey}) async {
+    try {
+      await _dio.post<void>(
         '/v1/prayers',
         data: {
           'title': title,
@@ -331,6 +709,16 @@ class WorkerApi {
           if (saveKey != null) 'saveKey': saveKey,
         },
       );
+    } on DioException catch (error) {
+      if (error.response?.statusCode == 403) {
+        final typed = PrayerLimitException.maybeFromPayload(
+          error.response?.data,
+        );
+        if (typed != null) throw typed;
+      }
+      rethrow;
+    }
+  }
 
   Future<Json> resolveScripture(String reference) async =>
       (await _dio.post<Json>(
@@ -338,10 +726,59 @@ class WorkerApi {
         data: {'reference': reference},
       )).data!;
 
-  Future<void> updatePrayer(String id, bool answered) => _dio.patch<void>(
-    '/v1/prayers/${Uri.encodeComponent(id)}',
-    data: {'status': answered ? 'answered' : 'active'},
+  Future<void> updatePrayer(String id, bool answered) async {
+    try {
+      await _dio.patch<void>(
+        '/v1/prayers/${Uri.encodeComponent(id)}',
+        data: {'status': answered ? 'answered' : 'active'},
+      );
+    } on DioException catch (error) {
+      if (error.response?.statusCode == 403) {
+        final typed = PrayerLimitException.maybeFromPayload(
+          error.response?.data,
+        );
+        if (typed != null) throw typed;
+      }
+      rethrow;
+    }
+  }
+
+  Future<BillingStatus> billingStatus() async => BillingStatus.fromJson(
+    (await _dio.get<Json>('/v1/billing/status')).data!,
   );
+
+  Future<BillingStatus> refreshBilling({
+    String? storefront,
+    String? platform,
+  }) async => BillingStatus.fromJson(
+    (await _dio.post<Json>(
+      '/v1/billing/refresh',
+      data: {
+        if (storefront != null) 'storefront': storefront,
+        if (platform != null) 'platform': platform,
+      },
+      options: Options(contentType: Headers.jsonContentType),
+    )).data!,
+  );
+
+  Future<void> recordPaywallImpression({
+    required String source,
+    String? storefront,
+    String? platform,
+  }) async {
+    await _dio.post<void>(
+      '/v1/billing/paywall-impression',
+      data: {
+        'source': source,
+        if (storefront != null) 'storefront': storefront,
+        if (platform != null) 'platform': platform,
+      },
+      options: Options(contentType: Headers.jsonContentType),
+    );
+  }
+
+  Future<Json> deleteAccount() async =>
+      (await _dio.delete<Json>('/v1/account')).data ?? const {'deleted': true};
 
   Future<void> deletePrayer(String id) =>
       _dio.delete<void>('/v1/prayers/${Uri.encodeComponent(id)}');
@@ -447,10 +884,37 @@ class WorkerApi {
   }
 }
 
+String formatResetTime(DateTime? resetAt, {bool use24Hour = false}) {
+  if (resetAt == null) return 'the next reset';
+  final local = resetAt.toLocal();
+  final now = DateTime.now();
+  final today = DateTime(now.year, now.month, now.day);
+  final targetDay = DateTime(local.year, local.month, local.day);
+  final dayDiff = targetDay.difference(today).inDays;
+  final timeText = formatLocalTime(local, use24Hour: use24Hour);
+  if (dayDiff == 0) return 'today at $timeText';
+  if (dayDiff == 1) return 'tomorrow at $timeText';
+  return '${formatChatDateSeparator(local, now: now)} at $timeText';
+}
+
+String quotaLimitMessage(
+  QuotaExceededException error, {
+  bool use24Hour = false,
+}) {
+  final kind = error.limitKind == 'monthly' ? 'monthly' : 'daily';
+  final mode = error.isMedia ? 'voice & photo' : 'text';
+  final when = formatResetTime(error.resetAt, use24Hour: use24Hour);
+  return 'You reached your $kind $mode limit. Resets $when.';
+}
+
 String requestError(Object error) {
+  if (error is QuotaExceededException) return quotaLimitMessage(error);
+  if (error is PrayerLimitException) return prayerLimitMessage(error);
   if (error is FormatException)
     return 'The reply was interrupted. Please try again.';
   if (error is ChatStreamError) {
+    final quota = error.toQuotaExceeded();
+    if (quota != null) return quotaLimitMessage(quota);
     switch (error.code) {
       case 'upstream_429':
         return 'The reply service is busy. Please try again in a moment.';
@@ -532,13 +996,27 @@ class LiveCallSessionInfo {
   }
 }
 
-/// Journal saves have two extra server-side refusals: the free 10-prayer cap, and a save-key
-/// conflict when a retry reuses the key of an earlier attempt with edited content.
+String prayerLimitMessage(PrayerLimitException error) {
+  if (error.plan == 'plus') {
+    return 'Your Plus journal is full (up to ${error.activeLimit} active prayers). '
+        'Mark one answered or remove one, then try again.';
+  }
+  return 'Your journal is full. Free accounts can keep up to ${error.activeLimit} '
+      'active prayers. Mark one answered or remove one, then try again.';
+}
+
+/// Journal saves have two extra server-side refusals: the active prayer cap,
+/// and a save-key conflict when a retry reuses the key of an earlier attempt with edited content.
 String prayerSaveError(Object error) {
+  if (error is PrayerLimitException) return prayerLimitMessage(error);
   if (error is DioException) {
     switch (error.response?.statusCode) {
       case 403:
-        return 'Your journal is full. Free accounts can save up to 10 prayers. '
+        final typed = PrayerLimitException.maybeFromPayload(
+          error.response?.data,
+        );
+        if (typed != null) return prayerLimitMessage(typed);
+        return 'Your journal is full. Free accounts can keep up to 10 active prayers. '
             'Mark one answered or remove one, then try again.';
       case 409:
         return 'This prayer may already be saved from the earlier attempt, '

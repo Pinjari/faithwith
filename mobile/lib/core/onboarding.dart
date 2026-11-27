@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 abstract class OnboardingStore {
   Future<bool> completed();
   Future<void> markCompleted();
+  bool get isExistingInstall => false;
 }
 
 /// Persists completion as a file in the app support directory.
@@ -41,6 +42,11 @@ class FileOnboardingStore implements OnboardingStore {
   final Future<Directory?> Function()? _directory;
 
   bool _completedInMemory = false;
+  bool _existingInstall = false;
+  bool _completedDuringThisLaunch = false;
+
+  @override
+  bool get isExistingInstall => _existingInstall && !_completedDuringThisLaunch;
 
   Future<File?> _file() async {
     try {
@@ -71,14 +77,35 @@ class FileOnboardingStore implements OnboardingStore {
     return false;
   }
 
+  bool _hasNewAccountOfferMarker(File file) {
+    try {
+      return File('${file.parent.path}/new_account_offer_pending').existsSync();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _writeNewAccountOfferMarker(File file) {
+    try {
+      File('${file.parent.path}/new_account_offer_pending').writeAsStringSync('1');
+    } catch (_) {}
+  }
+
   @override
   Future<bool> completed() async {
     final file = await _file();
     if (file == null) return _completedInMemory;
     try {
-      if (_completedInMemory || file.existsSync()) return true;
+      if (_completedInMemory) return true;
+      if (file.existsSync()) {
+        // Pre-paywall installs have `onboarding_complete` without the
+        // `new_account_offer_pending` marker and never see the first-Chat offer.
+        if (!_hasNewAccountOfferMarker(file)) _existingInstall = true;
+        return true;
+      }
       if (_hasLegacyMarker(file)) {
-        await markCompleted();
+        _existingInstall = true;
+        await markCompleted(fromLegacyMigration: true);
         return true;
       }
       return false;
@@ -88,12 +115,16 @@ class FileOnboardingStore implements OnboardingStore {
   }
 
   @override
-  Future<void> markCompleted() async {
+  Future<void> markCompleted({bool fromLegacyMigration = false}) async {
     _completedInMemory = true;
+    if (!fromLegacyMigration) _completedDuringThisLaunch = true;
     final file = await _file();
     if (file == null) return;
     try {
       if (!file.parent.existsSync()) file.parent.createSync(recursive: true);
+      if (!fromLegacyMigration && !file.existsSync()) {
+        _writeNewAccountOfferMarker(file);
+      }
       file.writeAsStringSync('done');
     } catch (_) {
       // Completion stays in memory for this launch.
@@ -103,9 +134,15 @@ class FileOnboardingStore implements OnboardingStore {
 
 /// Test/preview implementation that never touches the filesystem.
 class InMemoryOnboardingStore implements OnboardingStore {
-  InMemoryOnboardingStore({bool completed = false}) : _completed = completed;
+  InMemoryOnboardingStore({bool completed = false, bool existingInstall = false})
+    : _completed = completed,
+      _existingInstall = existingInstall;
 
   bool _completed;
+  final bool _existingInstall;
+
+  @override
+  bool get isExistingInstall => _existingInstall;
 
   /// True once `markCompleted` ran in this process; lets tests prove that a
   /// returning launch never rewrites the completion flag.

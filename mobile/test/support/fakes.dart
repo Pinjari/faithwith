@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:christian_companion_app/core/chat_suggestions.dart';
+import 'package:christian_companion_app/core/subscription.dart';
 import 'package:christian_companion_app/core/worker_api.dart';
 import 'package:christian_companion_app/features/voice_note_controller.dart';
 import 'package:dio/dio.dart';
@@ -291,6 +292,113 @@ class FakeWorkerApi extends WorkerApi {
   @override
   Future<void> deletePrayer(String id) async =>
       prayersStore.removeWhere((row) => row['id'] == id);
+
+  BillingStatus billingStatusResponse = const BillingStatus(
+    sellingEnabled: false,
+    pricePhase: 'launch',
+    launchPrices: {'INR': 499, 'USD': 15},
+    plan: 'free',
+    isPro: false,
+    status: 'none',
+    usage: UsageSnapshot(
+      plan: 'free',
+      isPro: false,
+      dailyTextRemaining: 5,
+      dailyTextLimit: 5,
+      monthlyTextRemaining: 100,
+      monthlyTextLimit: 100,
+      dailyMediaRemaining: 1,
+      dailyMediaLimit: 1,
+      monthlyMediaRemaining: 20,
+      monthlyMediaLimit: 20,
+      activePrayersCount: 0,
+      activePrayersLimit: 10,
+    ),
+  );
+  BillingStatus Function()? refreshBillingHandler;
+  int billingStatusCalls = 0;
+  int billingRefreshCalls = 0;
+  final List<String> paywallImpressions = [];
+  bool deleteAccountCalled = false;
+
+  @override
+  Future<BillingStatus> billingStatus() async {
+    billingStatusCalls++;
+    return billingStatusResponse;
+  }
+
+  @override
+  Future<BillingStatus> refreshBilling({
+    String? storefront,
+    String? platform,
+  }) async {
+    billingRefreshCalls++;
+    if (refreshBillingHandler != null) {
+      billingStatusResponse = refreshBillingHandler!();
+    }
+    return billingStatusResponse;
+  }
+
+  @override
+  Future<void> recordPaywallImpression({
+    required String source,
+    String? storefront,
+    String? platform,
+  }) async {
+    paywallImpressions.add(source);
+  }
+
+  @override
+  Future<Json> deleteAccount() async {
+    deleteAccountCalled = true;
+    return const {'deleted': true};
+  }
+}
+
+class FakeStoreBillingClient implements StoreBillingClient {
+  StoreOfferingProduct? product;
+  PurchaseOutcome nextPurchaseOutcome = const PurchaseOutcome.completed();
+  PurchaseOutcome nextRestoreOutcome = const PurchaseOutcome.completed();
+  String? storeManagementUrl;
+  final List<String> boundUids = [];
+  int unbindCalls = 0;
+  int fetchProductCalls = 0;
+  int purchaseCalls = 0;
+  int restoreCalls = 0;
+  String? currentUid;
+
+  @override
+  Future<void> bindUser(String uid) async {
+    currentUid = uid;
+    boundUids.add(uid);
+  }
+
+  @override
+  Future<void> unbindUser() async {
+    unbindCalls++;
+    currentUid = null;
+  }
+
+  @override
+  Future<StoreOfferingProduct?> fetchMonthlyProduct() async {
+    fetchProductCalls++;
+    return product;
+  }
+
+  @override
+  Future<PurchaseOutcome> purchase(StoreOfferingProduct product) async {
+    purchaseCalls++;
+    return nextPurchaseOutcome;
+  }
+
+  @override
+  Future<PurchaseOutcome> restore() async {
+    restoreCalls++;
+    return nextRestoreOutcome;
+  }
+
+  @override
+  Future<String?> managementUrl() async => storeManagementUrl;
 }
 
 /// Recorder double. Uses synchronous file writes so it is safe inside

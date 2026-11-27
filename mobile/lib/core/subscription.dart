@@ -1,0 +1,764 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io' show File, Platform;
+
+import 'package:flutter/foundation.dart' show ChangeNotifier, kIsWeb;
+import 'package:flutter/services.dart' show MethodChannel, PlatformException;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:purchases_flutter/purchases_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import 'onboarding.dart';
+import 'worker_api.dart';
+
+const companionPlusEntitlementId = 'companion_plus';
+
+const _rcIosApiKey = String.fromEnvironment('REVENUECAT_IOS_API_KEY');
+const _rcAndroidApiKey = String.fromEnvironment('REVENUECAT_ANDROID_API_KEY');
+
+const companionTermsUrl = String.fromEnvironment(
+  'TERMS_URL',
+  defaultValue: 'https://christian-companion-api.habitpause.workers.dev/terms',
+);
+const companionPrivacyUrl = String.fromEnvironment(
+  'PRIVACY_URL',
+  defaultValue:
+      'https://christian-companion-api.habitpause.workers.dev/privacy',
+);
+const companionAccountDeletionUrl = String.fromEnvironment(
+  'ACCOUNT_DELETION_URL',
+  defaultValue:
+      'https://christian-companion-api.habitpause.workers.dev/account-deletion',
+);
+
+const appleManageSubscriptionsUrl =
+    'https://apps.apple.com/account/subscriptions';
+const playManageSubscriptionsUrl =
+    'https://play.google.com/store/account/subscriptions';
+
+const _timezoneChannel = MethodChannel('christian_companion/timezone');
+
+Future<String?> readDeviceIanaTimeZone() async {
+  if (kIsWeb) return null;
+  try {
+    final name = await _timezoneChannel.invokeMethod<String>('getTimeZoneName');
+    final trimmed = name?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+    return trimmed;
+  } catch (_) {
+    return null;
+  }
+}
+
+final deviceTimezoneProvider = Provider<Future<String?> Function()>(
+  (ref) => readDeviceIanaTimeZone,
+  dependencies: const [],
+);
+
+final externalUrlLauncherProvider = Provider<Future<bool> Function(Uri)>(
+  (ref) =>
+      (uri) => launchUrl(uri, mode: LaunchMode.externalApplication),
+  dependencies: const [],
+);
+
+class StoreOfferingProduct {
+  const StoreOfferingProduct({
+    required this.productId,
+    required this.price,
+    required this.priceString,
+    required this.currencyCode,
+    this.subscriptionPeriod = 'P1M',
+    this.packageIdentifier = r'$rc_monthly',
+    this.rawPackage,
+  });
+
+  final String productId;
+  final double price;
+  final String priceString;
+  final String currencyCode;
+  final String? subscriptionPeriod;
+  final String packageIdentifier;
+  final Package? rawPackage;
+
+  String get periodLabel {
+    return switch (subscriptionPeriod) {
+      'P1M' || null => 'month',
+      'P1W' => 'week',
+      'P1Y' => 'year',
+      _ => 'month',
+    };
+  }
+}
+
+enum PurchaseOutcomeKind {
+  completed,
+  cancelled,
+  pending,
+  alreadyInProgress,
+  error,
+}
+
+class PurchaseOutcome {
+  const PurchaseOutcome._(this.kind, {this.message, this.managementUrl});
+
+  const PurchaseOutcome.completed({String? managementUrl})
+    : this._(PurchaseOutcomeKind.completed, managementUrl: managementUrl);
+  const PurchaseOutcome.cancelled() : this._(PurchaseOutcomeKind.cancelled);
+  const PurchaseOutcome.pending([String? message])
+    : this._(PurchaseOutcomeKind.pending, message: message);
+  const PurchaseOutcome.alreadyInProgress()
+    : this._(PurchaseOutcomeKind.alreadyInProgress);
+  const PurchaseOutcome.error(String message)
+    : this._(PurchaseOutcomeKind.error, message: message);
+
+  final PurchaseOutcomeKind kind;
+  final String? message;
+  final String? managementUrl;
+}
+
+abstract class StoreBillingClient {
+  Future<void> bindUser(String uid);
+  Future<void> unbindUser();
+  Future<StoreOfferingProduct?> fetchMonthlyProduct();
+  Future<PurchaseOutcome> purchase(StoreOfferingProduct product);
+  Future<PurchaseOutcome> restore();
+  Future<String?> managementUrl();
+}
+
+class RevenueCatBillingClient implements StoreBillingClient {
+  static bool _configured = false;
+  static String? _boundUid;
+
+  String? get _platformApiKey {
+    if (kIsWeb) return null;
+    if (Platform.isIOS) return _rcIosApiKey.isEmpty ? null : _rcIosApiKey;
+    if (Platform.isAndroid) {
+      return _rcAndroidApiKey.isEmpty ? null : _rcAndroidApiKey;
+    }
+    return null;
+  }
+
+  Future<bool> _ensureConfigured({String? uid}) async {
+    final key = _platformApiKey;
+    if (key == null) return false;
+    if (!_configured) {
+      final config = PurchasesConfiguration(key)..appUserID = uid;
+      await Purchases.configure(config);
+      _configured = true;
+      _boundUid = uid;
+    }
+    return true;
+  }
+
+  @override
+  Future<void> bindUser(String uid) async {
+    if (!await _ensureConfigured(uid: uid)) return;
+    if (_boundUid == uid) return;
+    await Purchases.logIn(uid);
+    _boundUid = uid;
+  }
+
+  @override
+  Future<void> unbindUser() async {
+    if (!_configured) return;
+    try {
+      final anon = await Purchases.isAnonymous;
+      if (!anon) await Purchases.logOut();
+    } catch (_) {
+      // Safe to ignore during sign-out cleanup.
+    } finally {
+      _boundUid = null;
+    }
+  }
+
+  @override
+  Future<StoreOfferingProduct?> fetchMonthlyProduct() async {
+    if (!await _ensureConfigured()) return null;
+    try {
+      final offerings = await Purchases.getOfferings();
+      final current = offerings.current;
+      if (current == null) return null;
+      Package? pkg = current.monthly;
+      pkg ??= current.availablePackages
+          .where((p) => p.packageType == PackageType.monthly)
+          .firstOrNull;
+      if (pkg == null) return null;
+      final storeProduct = pkg.storeProduct;
+      if (storeProduct.priceString.trim().isEmpty || storeProduct.price <= 0) {
+        return null;
+      }
+      return StoreOfferingProduct(
+        productId: storeProduct.identifier,
+        price: storeProduct.price,
+        priceString: storeProduct.priceString,
+        currencyCode: storeProduct.currencyCode.toUpperCase(),
+        subscriptionPeriod: storeProduct.subscriptionPeriod,
+        packageIdentifier: pkg.identifier,
+        rawPackage: pkg,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<PurchaseOutcome> purchase(StoreOfferingProduct product) async {
+    if (!await _ensureConfigured()) {
+      return const PurchaseOutcome.error(
+        'Store purchases are not configured in this build.',
+      );
+    }
+    final pkg = product.rawPackage;
+    if (pkg == null) {
+      return const PurchaseOutcome.error(
+        'Subscription product is currently unavailable.',
+      );
+    }
+    try {
+      final result = await Purchases.purchase(PurchaseParams.package(pkg));
+      return PurchaseOutcome.completed(
+        managementUrl: result.customerInfo.managementURL,
+      );
+    } on PlatformException catch (error) {
+      final code = PurchasesErrorHelper.getErrorCode(error);
+      return switch (code) {
+        PurchasesErrorCode.purchaseCancelledError =>
+          const PurchaseOutcome.cancelled(),
+        PurchasesErrorCode.paymentPendingError => const PurchaseOutcome.pending(
+          'Your purchase is pending store confirmation. Companion Plus activates once payment settles.',
+        ),
+        PurchasesErrorCode.operationAlreadyInProgressError =>
+          const PurchaseOutcome.alreadyInProgress(),
+        PurchasesErrorCode.offlineConnectionError ||
+        PurchasesErrorCode.networkError => const PurchaseOutcome.error(
+          'No network connection. Check your internet and try again.',
+        ),
+        _ => const PurchaseOutcome.error(
+          'Could not complete purchase. Please try again.',
+        ),
+      };
+    } catch (_) {
+      return const PurchaseOutcome.error(
+        'Could not complete purchase. Please try again.',
+      );
+    }
+  }
+
+  @override
+  Future<PurchaseOutcome> restore() async {
+    if (!await _ensureConfigured()) {
+      return const PurchaseOutcome.error(
+        'Store restore is not configured in this build.',
+      );
+    }
+    try {
+      final info = await Purchases.restorePurchases();
+      return PurchaseOutcome.completed(managementUrl: info.managementURL);
+    } on PlatformException catch (error) {
+      final code = PurchasesErrorHelper.getErrorCode(error);
+      if (code == PurchasesErrorCode.offlineConnectionError ||
+          code == PurchasesErrorCode.networkError) {
+        return const PurchaseOutcome.error(
+          'Could not reach the store. Check your internet and try again.',
+        );
+      }
+      return const PurchaseOutcome.error(
+        'Could not restore purchases. Please try again.',
+      );
+    } catch (_) {
+      return const PurchaseOutcome.error(
+        'Could not restore purchases. Please try again.',
+      );
+    }
+  }
+
+  @override
+  Future<String?> managementUrl() async {
+    if (!_configured) return null;
+    try {
+      final info = await Purchases.getCustomerInfo();
+      return info.managementURL;
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+/// Persists observed Phase 1 ("launch") store prices per currency so Phase 2
+/// badge rendering strictly checks `PRICE_PHASE == "reduced"` AND
+/// `currentPrice < storedLaunchPrice`.
+abstract class LaunchPriceStore {
+  Future<double?> load(String currencyCode);
+  Future<void> saveIfAbsent(String currencyCode, double price);
+}
+
+class FileLaunchPriceStore implements LaunchPriceStore {
+  FileLaunchPriceStore({this.fileName = 'companion_plus_launch_prices.json'});
+
+  final String fileName;
+  Map<String, double>? _memory;
+
+  Future<File?> _file() async {
+    try {
+      final dir = await getApplicationSupportDirectory().timeout(
+        const Duration(seconds: 2),
+      );
+      if (!dir.existsSync()) dir.createSync(recursive: true);
+      return File('${dir.path}/$fileName');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Map<String, double>> _readAll() async {
+    if (_memory != null) return _memory!;
+    final file = await _file();
+    if (file == null || !file.existsSync()) return _memory = {};
+    try {
+      final decoded = jsonDecode(file.readAsStringSync());
+      if (decoded is! Map) return _memory = {};
+      return _memory = {
+        for (final entry in decoded.entries)
+          if (entry.value is num)
+            '${entry.key}'.toUpperCase(): (entry.value as num).toDouble(),
+      };
+    } catch (_) {
+      return _memory = {};
+    }
+  }
+
+  @override
+  Future<double?> load(String currencyCode) async {
+    final map = await _readAll();
+    return map[currencyCode.toUpperCase()];
+  }
+
+  @override
+  Future<void> saveIfAbsent(String currencyCode, double price) async {
+    final key = currencyCode.toUpperCase();
+    final map = await _readAll();
+    if (map.containsKey(key)) return;
+    map[key] = price;
+    _memory = map;
+    final file = await _file();
+    if (file == null) return;
+    try {
+      file.writeAsStringSync(jsonEncode(map));
+    } catch (_) {}
+  }
+}
+
+class InMemoryLaunchPriceStore implements LaunchPriceStore {
+  InMemoryLaunchPriceStore([Map<String, double>? initial])
+    : _prices = {...?initial};
+
+  final Map<String, double> _prices;
+
+  @override
+  Future<double?> load(String currencyCode) async =>
+      _prices[currencyCode.toUpperCase()];
+
+  @override
+  Future<void> saveIfAbsent(String currencyCode, double price) async {
+    final key = currencyCode.toUpperCase();
+    _prices.putIfAbsent(key, () => price);
+  }
+}
+
+enum PurchaseUiState {
+  idle,
+  purchasing,
+  pending,
+  awaitingVerification,
+  restoring,
+  error,
+}
+
+class SubscriptionController extends ChangeNotifier {
+  SubscriptionController({
+    required this.api,
+    required this.uid,
+    required this.storeClient,
+    required this.launchPriceStore,
+    required this.onboardingStore,
+    required this.readTimezone,
+  });
+
+  final WorkerApi? api;
+  final String? uid;
+  final StoreBillingClient storeClient;
+  final LaunchPriceStore launchPriceStore;
+  final OnboardingStore onboardingStore;
+  final Future<String?> Function() readTimezone;
+
+  BillingStatus? _status;
+  StoreOfferingProduct? _product;
+  double? _cachedLaunchPrice;
+  bool _loadingProduct = false;
+  bool _loadingStatus = false;
+  PurchaseUiState _uiState = PurchaseUiState.idle;
+  String? _message;
+  String? _managementUrl;
+  bool _armedFirstChatOffer = false;
+  bool _shownFirstChatOffer = false;
+  bool _disposed = false;
+
+  BillingStatus? get status => _status;
+  StoreOfferingProduct? get product => _product;
+  bool get loadingProduct => _loadingProduct;
+  bool get loadingStatus => _loadingStatus;
+  PurchaseUiState get uiState => _uiState;
+  String? get message => _message;
+  bool get isPlus => _status?.isPro == true;
+  bool get isBusy =>
+      _uiState == PurchaseUiState.purchasing ||
+      _uiState == PurchaseUiState.pending ||
+      _uiState == PurchaseUiState.awaitingVerification ||
+      _uiState == PurchaseUiState.restoring;
+
+  /// Shows "New lower monthly price" strictly when the server config sets
+  /// `PRICE_PHASE=reduced` AND the store-supplied price is lower than the
+  /// stored launch price for that currency.
+  bool get showNewLowerMonthlyPrice {
+    final st = _status;
+    final prod = _product;
+    if (st == null || prod == null || st.pricePhase != 'reduced') return false;
+    final baseline =
+        _cachedLaunchPrice ?? st.launchPrices[prod.currencyCode.toUpperCase()];
+    if (baseline == null) return false;
+    return prod.price < baseline;
+  }
+
+  String? manageSubscriptionUrl() {
+    if (_status?.store == 'app_store') return appleManageSubscriptionsUrl;
+    if (_status?.store == 'play_store') return playManageSubscriptionsUrl;
+    if (_managementUrl != null && _managementUrl!.isNotEmpty) {
+      return _managementUrl;
+    }
+    if (!kIsWeb && Platform.isIOS) return appleManageSubscriptionsUrl;
+    if (!kIsWeb && Platform.isAndroid) return playManageSubscriptionsUrl;
+    return null;
+  }
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> initialize() async {
+    final worker = api;
+    final currentUid = uid;
+    if (worker == null || currentUid == null) return;
+    try {
+      await storeClient.bindUser(currentUid);
+    } catch (_) {}
+    await Future.wait([refreshStatus(), refreshProduct()]);
+    unawaited(_syncTimezoneIfNeeded());
+  }
+
+  Future<void> _syncTimezoneIfNeeded() async {
+    final worker = api;
+    final st = _status;
+    if (worker == null || st == null) return;
+    final deviceTz = await readTimezone();
+    if (deviceTz == null || deviceTz == st.timezone) return;
+    try {
+      final profile = await worker.profile();
+      await worker.saveProfile({...profile, 'timezone': deviceTz});
+      await refreshStatus();
+    } catch (_) {
+      // Rate-limited (24h) or offline; retried on future launch.
+    }
+  }
+
+  Future<void> refreshStatus() async {
+    final worker = api;
+    if (worker == null) return;
+    _loadingStatus = true;
+    _notify();
+    try {
+      _status = await worker.billingStatus();
+      await _recordLaunchPriceIfPhaseLaunch();
+    } catch (_) {
+      // Keep prior status if offline or transient error.
+    } finally {
+      _loadingStatus = false;
+      _notify();
+    }
+  }
+
+  Future<void> refreshProduct() async {
+    if (api == null) return;
+    _loadingProduct = true;
+    _notify();
+    try {
+      if (uid != null) await storeClient.bindUser(uid!);
+      _product = await storeClient.fetchMonthlyProduct();
+      _managementUrl = await storeClient.managementUrl();
+      await _recordLaunchPriceIfPhaseLaunch();
+    } catch (_) {
+      _product = null;
+    } finally {
+      _loadingProduct = false;
+      _notify();
+    }
+  }
+
+  Future<void> _recordLaunchPriceIfPhaseLaunch() async {
+    final prod = _product;
+    final st = _status;
+    if (prod == null || st == null) return;
+    if (st.pricePhase == 'launch') {
+      await launchPriceStore.saveIfAbsent(prod.currencyCode, prod.price);
+    }
+    _cachedLaunchPrice = await launchPriceStore.load(prod.currencyCode);
+  }
+
+  Future<void> refreshOnPaywallOpen() async {
+    _message = null;
+    if (_uiState == PurchaseUiState.error) _uiState = PurchaseUiState.idle;
+    await Future.wait([refreshProduct(), refreshStatus()]);
+  }
+
+  Future<void> refreshAfterCheckoutResume() async {
+    await refreshProduct();
+    if (_uiState == PurchaseUiState.pending) {
+      await verifyWithServer();
+    } else {
+      await refreshStatus();
+    }
+  }
+
+  void updateUsageFromReply(Object? usageJson) {
+    final st = _status;
+    if (st == null || usageJson is! Map<String, dynamic>) return;
+    final snap = UsageSnapshot.fromJson(usageJson);
+    _status = BillingStatus(
+      sellingEnabled: st.sellingEnabled,
+      pricePhase: st.pricePhase,
+      launchPrices: st.launchPrices,
+      plan: snap.plan,
+      isPro: snap.isPro,
+      status: st.status,
+      store: st.store,
+      proExpiresAt: st.proExpiresAt,
+      periodStart: st.periodStart,
+      periodEnd: st.periodEnd,
+      willRenew: st.willRenew,
+      timezone: st.timezone,
+      activeTimezone: st.activeTimezone,
+      safetySuppressed: st.safetySuppressed,
+      safetySuppressedUntil: st.safetySuppressedUntil,
+      paywallSeen: st.paywallSeen,
+      offerEligible: st.offerEligible,
+      firstChatOfferEligible: st.firstChatOfferEligible,
+      verificationDegraded: st.verificationDegraded,
+      freeLimits: st.freeLimits,
+      plusLimits: st.plusLimits,
+      usage: snap,
+    );
+    _notify();
+  }
+
+  void noteChatCompleted({required bool crisis}) {
+    if (crisis) {
+      _armedFirstChatOffer = false;
+      unawaited(refreshStatus());
+      return;
+    }
+    if (api != null && !onboardingStore.isExistingInstall && !isPlus) {
+      _armedFirstChatOffer = true;
+    }
+  }
+
+  bool get shouldShowFirstChatOfferOnHomeReturn {
+    if (api == null || !_armedFirstChatOffer || _shownFirstChatOffer) {
+      return false;
+    }
+    if (onboardingStore.isExistingInstall) return false;
+    final st = _status;
+    if (st == null) return false;
+    return st.sellingEnabled &&
+        !st.isPro &&
+        !st.safetySuppressed &&
+        st.firstChatOfferEligible;
+  }
+
+  Future<void> markPaywallRendered(String source) async {
+    if (source == 'home_first_chat') {
+      _armedFirstChatOffer = false;
+      _shownFirstChatOffer = true;
+    }
+    final worker = api;
+    if (worker == null) return;
+    try {
+      await worker.recordPaywallImpression(source: source);
+      if (source == 'home_first_chat' && _status != null) {
+        final st = _status!;
+        _status = BillingStatus(
+          sellingEnabled: st.sellingEnabled,
+          pricePhase: st.pricePhase,
+          launchPrices: st.launchPrices,
+          plan: st.plan,
+          isPro: st.isPro,
+          status: st.status,
+          store: st.store,
+          proExpiresAt: st.proExpiresAt,
+          periodStart: st.periodStart,
+          periodEnd: st.periodEnd,
+          willRenew: st.willRenew,
+          timezone: st.timezone,
+          activeTimezone: st.activeTimezone,
+          safetySuppressed: st.safetySuppressed,
+          safetySuppressedUntil: st.safetySuppressedUntil,
+          paywallSeen: true,
+          offerEligible: st.offerEligible,
+          firstChatOfferEligible: false,
+          verificationDegraded: st.verificationDegraded,
+          freeLimits: st.freeLimits,
+          plusLimits: st.plusLimits,
+          usage: st.usage,
+        );
+        _notify();
+      }
+    } catch (_) {}
+  }
+
+  Future<bool> subscribe() async {
+    if (isBusy) return false;
+    final prod = _product;
+    final worker = api;
+    if (prod == null || worker == null) return false;
+    if (uid != null) await storeClient.bindUser(uid!);
+
+    _uiState = PurchaseUiState.purchasing;
+    _message = null;
+    _notify();
+
+    final outcome = await storeClient.purchase(prod);
+    if (outcome.managementUrl != null) _managementUrl = outcome.managementUrl;
+
+    switch (outcome.kind) {
+      case PurchaseOutcomeKind.cancelled:
+        _uiState = PurchaseUiState.idle;
+        _message = null;
+        _notify();
+        return false;
+      case PurchaseOutcomeKind.pending:
+        _uiState = PurchaseUiState.pending;
+        _message =
+            outcome.message ??
+            'Payment is pending confirmation. Companion Plus activates once settled.';
+        _notify();
+        return false;
+      case PurchaseOutcomeKind.alreadyInProgress:
+        _uiState = PurchaseUiState.pending;
+        _message = 'A purchase is already in progress.';
+        _notify();
+        return false;
+      case PurchaseOutcomeKind.error:
+        _uiState = PurchaseUiState.error;
+        _message =
+            outcome.message ?? 'Could not complete purchase. Please try again.';
+        _notify();
+        return false;
+      case PurchaseOutcomeKind.completed:
+        return verifyWithServer();
+    }
+  }
+
+  Future<bool> restore() async {
+    if (isBusy || api == null) return false;
+    if (uid != null) await storeClient.bindUser(uid!);
+
+    _uiState = PurchaseUiState.restoring;
+    _message = null;
+    _notify();
+
+    final outcome = await storeClient.restore();
+    if (outcome.managementUrl != null) _managementUrl = outcome.managementUrl;
+
+    if (outcome.kind == PurchaseOutcomeKind.error) {
+      _uiState = PurchaseUiState.error;
+      _message =
+          outcome.message ?? 'Could not restore purchases. Please try again.';
+      _notify();
+      return false;
+    }
+
+    final ok = await verifyWithServer();
+    if (!ok && _uiState == PurchaseUiState.idle) {
+      _message = 'No active Companion Plus subscription was found.';
+      _notify();
+    }
+    return ok;
+  }
+
+  Future<bool> verifyWithServer() async {
+    final worker = api;
+    if (worker == null) return false;
+    _uiState = PurchaseUiState.awaitingVerification;
+    _message = 'Confirming your subscription…';
+    _notify();
+    try {
+      final refreshed = await worker.refreshBilling();
+      _status = refreshed;
+      if (refreshed.isPro) {
+        _uiState = PurchaseUiState.idle;
+        _message = null;
+        _notify();
+        return true;
+      }
+      _uiState = PurchaseUiState.idle;
+      _message = refreshed.verificationDegraded
+          ? 'Verification service is temporarily busy. Try refreshing shortly.'
+          : null;
+      _notify();
+      return false;
+    } catch (err) {
+      _uiState = PurchaseUiState.error;
+      _message = requestError(err);
+      _notify();
+      return false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+}
+
+final currentUidProvider = Provider<String?>((ref) => null, dependencies: []);
+
+final storeBillingClientProvider = Provider<StoreBillingClient>(
+  (ref) => RevenueCatBillingClient(),
+  dependencies: const [],
+);
+
+final launchPriceStoreProvider = Provider<LaunchPriceStore>(
+  (ref) => FileLaunchPriceStore(),
+  dependencies: const [],
+);
+
+final subscriptionControllerProvider =
+    ChangeNotifierProvider<SubscriptionController>((ref) {
+      final controller = SubscriptionController(
+        api: ref.watch(workerApiProvider),
+        uid: ref.watch(currentUidProvider),
+        storeClient: ref.watch(storeBillingClientProvider),
+        launchPriceStore: ref.watch(launchPriceStoreProvider),
+        onboardingStore: ref.watch(onboardingStoreProvider),
+        readTimezone: ref.watch(deviceTimezoneProvider),
+      );
+      unawaited(controller.initialize());
+      return controller;
+    }, dependencies: [
+      workerApiProvider,
+      currentUidProvider,
+      storeBillingClientProvider,
+      launchPriceStoreProvider,
+      onboardingStoreProvider,
+      deviceTimezoneProvider,
+    ]);

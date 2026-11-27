@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app.dart';
 import 'first_use_notice.dart';
 import 'live_call/voice_continuity.dart';
+import 'subscription.dart';
 import 'worker_api.dart';
 
 const _googleWebClient = String.fromEnvironment('GOOGLE_WEB_CLIENT_ID');
@@ -101,12 +102,27 @@ class _AuthGateState extends State<AuthGate> {
   }
 
   Future<void> _signOut() async {
+    await RevenueCatBillingClient().unbindUser();
     await widget.auth.signOut();
     if (_googleInitialization != null) {
       try {
         await GoogleSignIn.instance.signOut();
       } catch (_) {}
     }
+  }
+
+  Future<void> _deleteAccount(WorkerApi api) async {
+    await api.deleteAccount();
+    await RevenueCatBillingClient().unbindUser();
+    final current = widget.auth.currentUser;
+    if (current != null) {
+      try {
+        await current.delete();
+      } on FirebaseAuthException catch (e) {
+        if (e.code != 'requires-recent-login') rethrow;
+      }
+    }
+    await _signOut();
   }
 
   @override
@@ -121,6 +137,7 @@ class _AuthGateState extends State<AuthGate> {
         return ProviderScope(
           key: ValueKey(user.uid),
           overrides: [
+            currentUidProvider.overrideWith((ref) => user.uid),
             firstUseNoticeStoreProvider.overrideWith(
               (ref) => FileFirstUseNoticeStore(
                 fileName: 'chat_privacy_v2_${Uri.encodeComponent(user.uid)}',
@@ -145,7 +162,10 @@ class _AuthGateState extends State<AuthGate> {
               );
             }),
           ],
-          child: CompanionApp(onSignOut: _signOut),
+          child: CompanionApp(
+            onSignOut: _signOut,
+            onDeleteAccount: _deleteAccount,
+          ),
         );
       }
       return Scaffold(

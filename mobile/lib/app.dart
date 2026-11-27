@@ -8,6 +8,7 @@ import 'core/navigation.dart';
 import 'core/onboarding.dart';
 import 'core/onboarding_preferences.dart';
 import 'core/theme.dart';
+import 'core/worker_api.dart';
 import 'features/companion_screen.dart';
 import 'features/onboarding/onboarding_story_flow.dart';
 import 'features/prayer_journal_screen.dart';
@@ -15,9 +16,10 @@ import 'features/profile_screen.dart';
 import 'features/settings_screen.dart';
 
 class CompanionApp extends StatelessWidget {
-  const CompanionApp({this.onSignOut, super.key});
+  const CompanionApp({this.onSignOut, this.onDeleteAccount, super.key});
 
   final Future<void> Function()? onSignOut;
+  final Future<void> Function(WorkerApi api)? onDeleteAccount;
 
   @override
   Widget build(BuildContext context) {
@@ -29,14 +31,15 @@ class CompanionApp extends StatelessWidget {
       // Follow the system setting: a calm app should not fight the phone's
       // own light or dark preference.
       themeMode: ThemeMode.system,
-      home: _Home(onSignOut: onSignOut),
+      home: _Home(onSignOut: onSignOut, onDeleteAccount: onDeleteAccount),
     );
   }
 }
 
 class _Home extends ConsumerStatefulWidget {
-  const _Home({this.onSignOut});
+  const _Home({this.onSignOut, this.onDeleteAccount});
   final Future<void> Function()? onSignOut;
+  final Future<void> Function(WorkerApi api)? onDeleteAccount;
 
   @override
   ConsumerState<_Home> createState() => _HomeState();
@@ -149,7 +152,10 @@ class _HomeState extends ConsumerState<_Home> {
             children: [
               const CompanionScreen(),
               const PrayerJournalScreen(),
-              ProfileScreen(onSignOut: widget.onSignOut),
+              ProfileScreen(
+                onSignOut: widget.onSignOut,
+                onDeleteAccount: widget.onDeleteAccount,
+              ),
               const SettingsScreen(),
             ],
           ),
