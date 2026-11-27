@@ -276,9 +276,12 @@ test('Routes isolate accounts and enforce text and shared media limits before pr
   assert.equal((await (await request('GET', '/v1/prayers', bob)).json()).prayers.length, 0);
   assert.equal((await request('PATCH', '/v1/prayers/' + id, alice, patch)).status, 200);
   assert.equal((await (await request('GET', '/v1/prayers?status=answered', alice)).json()).prayers[0].id, id);
-  const saves = await Promise.all(Array.from({ length: 10 }, () => request('POST', '/v1/prayers', alice, prayer)));
-  assert.equal(saves.filter(r => r.status === 201).length, 9);
+  // Answering freed Alice's active slot: 10 active saves succeed and the 11th returns 403.
+  const saves = await Promise.all(Array.from({ length: 11 }, () => request('POST', '/v1/prayers', alice, prayer)));
+  assert.equal(saves.filter(r => r.status === 201).length, 10);
   assert.equal(saves.filter(r => r.status === 403).length, 1);
+  // Reopening the answered prayer while at the active cap is also refused with 403.
+  assert.equal((await request('PATCH', '/v1/prayers/' + id, alice, { status: 'active' })).status, 403);
   assert.equal((await request('DELETE', '/v1/prayers/' + id, alice)).status, 204);
 
   assert.deepEqual(await (await request('GET', '/v1/notes', alice)).json(), { enabled: false, notes: [] });
@@ -320,7 +323,8 @@ test('Routes isolate accounts and enforce text and shared media limits before pr
   assert.equal(providerCalls, calls);
   const overlapping = await Promise.all([chat(alice, { conversationId }), chat(alice, { conversationId })]);
   assert.deepEqual(overlapping.map(r => r.status).sort(), [200, 429]);
-  assert.equal(providerCalls, calls + 1);
+  // 1 main reply call + 1 bounded over-quota safety screen on the 429 request.
+  assert.equal(providerCalls, calls + 2);
   assert.equal(sqlite.prepare('SELECT count(*) AS n FROM messages WHERE user_id = ?').get('alice').n, 4);
 
   providerOffline = true;
@@ -334,8 +338,11 @@ test('Routes isolate accounts and enforce text and shared media limits before pr
   assert.equal((await followUp.json()).crisis, true);
   assert.equal((await chat(bob, { message: 'I have no one to call.', conversationId: crisis.conversationId })).status, 404);
   sqlite.prepare("UPDATE conversations SET safety_until=datetime('now','-1 minute') WHERE id=?").run(crisis.conversationId);
-  assert.equal((await chat(alice, { message: 'I have no one to call.', conversationId: crisis.conversationId })).status, 429);
-  assert.equal(providerCalls, beforeCrisis);
+  const overQuotaAfterSafetyExpiry = await chat(alice, { message: 'I have no one to call.', conversationId: crisis.conversationId });
+  assert.equal(overQuotaAfterSafetyExpiry.status, 429);
+  assert.equal((await overQuotaAfterSafetyExpiry.json()).offerEligible, false);
+  // 0 calls for local crisis/follow-up/404; 1 bounded over-quota safety screen on line 341.
+  assert.equal(providerCalls, beforeCrisis + 1);
   assert.ok((await chat(bob)).status >= 500);
   providerOffline = false;
   assert.equal(sqlite.prepare('SELECT COALESCE(SUM(text_count), 0) AS n FROM daily_usage WHERE user_id = ?').get('bob').n, 0);
@@ -364,7 +371,10 @@ test('Routes isolate accounts and enforce text and shared media limits before pr
   const voiceReply = await voiceTurns.find(r => r.ok).json();
   assert.equal(voiceReply.transcript, spoken);
   assert.equal(voiceReply.audioUrl, null);
-  assert.deepEqual(voiceReply.usage, { remainingText: 1, remainingMedia: 0, isPro: false });
+  assert.equal(voiceReply.usage.remainingText, 1);
+  assert.equal(voiceReply.usage.remainingMedia, 0);
+  assert.equal(voiceReply.usage.isPro, false);
+  assert.equal(voiceReply.usage.plan, 'free');
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM messages WHERE user_id = ? AND modality = 'voice'").get('bob').n, 2);
 
   const vision = (token, bytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0])) => {
@@ -392,7 +402,10 @@ test('Routes isolate accounts and enforce text and shared media limits before pr
   assert.equal(study.extractedText, photoText);
   assert.deepEqual(study.passageCandidates, ['Psalm 23:1']);
   assert.deepEqual(study.citations, []);
-  assert.deepEqual(study.usage, { remainingText: 0, remainingMedia: 0, isPro: false });
+  assert.equal(study.usage.remainingText, 0);
+  assert.equal(study.usage.remainingMedia, 0);
+  assert.equal(study.usage.isPro, false);
+  assert.equal(study.usage.plan, 'free');
   assert.deepEqual(sqlite.prepare("SELECT content FROM messages WHERE modality='vision' AND role='user'").get().content,
     'Explain the page.');
 
@@ -423,11 +436,11 @@ test('Routes isolate accounts and enforce text and shared media limits before pr
   sqlite.prepare("INSERT INTO memories(id,user_id,category,fact) VALUES ('old-a','alice','profile','Old fact'),('old-b','bob','profile','Other fact')").run();
   assert.equal((await request('PUT', '/v1/notes/settings', alice, { enabled: true })).status, 204);
   assert.equal((await request('POST', '/v1/notes', alice, { content: 'Study James weekly' })).status, 201);
-  sqlite.prepare("UPDATE users SET is_pro=1 WHERE id='alice'").run();
+  sqlite.prepare("UPDATE users SET billing_plan='plus', billing_status='active', is_pro=1, pro_expires_at=datetime('now','+30 days') WHERE id='alice'").run();
   assert.equal((await chat(alice, { message: 'Help me study James.' })).status, 200);
   assert.equal((await request('PUT', '/v1/notes/settings', alice, { enabled: false })).status, 204);
   assert.equal((await chat(alice, { message: 'Help me study James again.' })).status, 200);
-  sqlite.prepare("UPDATE users SET is_pro=0 WHERE id='alice'").run();
+  sqlite.prepare("UPDATE users SET billing_plan='free', billing_status='none', is_pro=0, pro_expires_at=NULL WHERE id='alice'").run();
   Object.assign(usageBeforeResolve, usageRow());
   const bobMessages = sqlite.prepare("SELECT count(*) AS n FROM messages WHERE user_id='bob'").get().n;
   assert.equal((await request('DELETE', '/v1/chat/history')).status, 401);
@@ -516,7 +529,12 @@ test('a 503 fallback reuses the one quota reservation and a failed turn is still
   assert.equal(fallen.status, 200);
   assert.deepEqual(models.splice(0), ['gemini-fast', 'gemini-3.5-flash-lite']);
   assert.deepEqual(counts('dana'), { text: 1, media: 0 });
-  assert.deepEqual((await fallen.json()).usage, { remainingText: 1, remainingMedia: 1, isPro: false });
+  const fallenJson = await fallen.json();
+  assert.equal(fallenJson.usage.remainingText, 1);
+  assert.equal(fallenJson.usage.remainingMedia, 1);
+  assert.equal(fallenJson.usage.isPro, false);
+  assert.equal(fallenJson.usage.dailyTextLimit, 2);
+  assert.equal(fallenJson.usage.monthlyTextLimit, 100);
   assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM messages WHERE user_id = ?').get('dana').n, 2);
 
   // Primary and fallback both 503: the reservation is refunded, not spent.
@@ -530,7 +548,8 @@ test('a 503 fallback reuses the one quota reservation and a failed turn is still
   assert.deepEqual(models.splice(0), ['gemini-fast']);
   assert.deepEqual(counts('dana'), { text: 2, media: 0 });
   assert.equal((await chat(dana)).status, 429);
-  assert.deepEqual(models.splice(0), []);
+  // Over-quota text runs a single bounded safety screen on the cheapest model, never the main reply model.
+  assert.deepEqual(models.splice(0), ['gemini-3.5-flash-lite']);
 
   // Vision: 422 and the fallback path both keep the single media reservation intact.
   photoText = '';
@@ -790,9 +809,14 @@ test('opt-in chat sends live status, validates the full reply, and refunds failu
   await Promise.all(work);
   assert.equal(counts('stream-alex'), 1);
   assert.equal(messageCount('stream-alex'), 2);
-  assert.deepEqual((await frames(alex)).at(-1), ['error', { status: 429, code: 'quota_exceeded' }]);
+  const quotaErrFrame = (await frames(alex)).at(-1);
+  assert.equal(quotaErrFrame[0], 'error');
+  assert.equal(quotaErrFrame[1].status, 429);
+  assert.equal(quotaErrFrame[1].code, 'quota_exceeded');
+  assert.equal(quotaErrFrame[1].limitKind, 'daily');
   assert.deepEqual((await frames(blair)).at(-1), ['error', { status: 404, code: 'conversation_not_found' }]);
-  assert.equal(providerCalls, 1, 'quota and ownership checks precede provider calls');
+  // 1 valid call + 1 bounded over-quota safety screen on Alex's 429 turn (Blair's 404 made 0 calls).
+  assert.equal(providerCalls, 2);
   assert.equal(counts('stream-blair'), 0);
 
   const id = 'blair-stream';
@@ -1013,7 +1037,8 @@ test('catalog replies skip Gemini in JSON and SSE while preserving history, safe
   assert.equal(sqlite.prepare('SELECT count(*) AS n FROM messages WHERE conversation_id=?').get(reply.conversationId).n, 4);
   assert.equal((await send('catalog-user')).status, 429);
   assert.equal((await send('foreign', {conversationId: reply.conversationId})).status, 404);
-  assert.equal(providerCalls, 0);
+  // Reviewed follow-ups made 0 reply model calls; only the bounded over-quota safety screen ran once.
+  assert.equal(providerCalls, 1);
   assert.equal((await send('foreign', {suggestion: {...suggestion, catalogVersion:'older'}})).status, 503);
   assert.ok(providerCalls > 0);
   assert.equal(sqlite.prepare("SELECT count(*) AS n FROM messages WHERE user_id='foreign'").get().n, 0);

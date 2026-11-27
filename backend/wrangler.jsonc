@@ -11,13 +11,27 @@
   "preview_urls": false,
   "triggers": { "crons": ["0 3 * * *"] },
 
-  // Runtime flags
+  // Runtime flags & Companion Plus server-configured limits
   "vars": {
     "USE_RAG": "false",
     "AI_GATEWAY_BASE_URL": "https://gateway.ai.cloudflare.com/v1/6acbb4ceaec48a3a0908da488bd7313b/christian-companion/google-ai-studio",
     "EMBEDDING_MODEL": "gemini-embedding-001",
-    "FREE_DAILY_TEXT_LIMIT": "10",
-    "FREE_DAILY_MEDIA_LIMIT": "3"
+    "FREE_DAILY_TEXT_LIMIT": "5",
+    "FREE_MONTHLY_TEXT_LIMIT": "100",
+    "FREE_DAILY_MEDIA_LIMIT": "1",
+    "FREE_MONTHLY_MEDIA_LIMIT": "20",
+    "FREE_ACTIVE_PRAYER_LIMIT": "10",
+    "PLUS_DAILY_TEXT_LIMIT": "25",
+    "PLUS_MONTHLY_TEXT_LIMIT": "500",
+    "PLUS_DAILY_MEDIA_LIMIT": "5",
+    "PLUS_MONTHLY_MEDIA_LIMIT": "100",
+    "PLUS_ACTIVE_PRAYER_LIMIT": "100",
+    "SAFETY_SCREEN_DAILY_LIMIT": "10",
+    "PAYWALL_SELLING_ENABLED": "false",
+    "PRICE_PHASE": "launch",
+    "LAUNCH_PRICE_INR": "499",
+    "LAUNCH_PRICE_USD": "15.00",
+    "ALLOW_SANDBOX_PURCHASES": "false"
   },
 
   "d1_databases": [

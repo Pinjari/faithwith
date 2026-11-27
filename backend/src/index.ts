@@ -4,12 +4,28 @@ import { cors } from 'hono/cors';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { firebaseAuth } from './middleware/firebaseAuth';
-import { crisisFollowUp, crisisReply, deepModel, failureLog, failureReason, fastModel, generateReply, readStudyImage, safetyReply, transcribeVoice } from './services/gemini';
+import {
+  crisisFollowUp, crisisReply, deepModel, failureLog, failureReason, fastModel,
+  generateReply, readStudyImage, safetyReply, screenOverQuotaSafety, transcribeVoice,
+} from './services/gemini';
 import { localScripturePassages, retrievePassages } from './services/rag';
 import { dailyDevotional } from './services/devotional';
 import { passageCandidates, resolvePassage } from './services/bsb';
 import { reviewedSuggestion, starterSuggestions } from './services/chatSuggestions';
 import { createLiveCallSession, liveCallVoice } from './services/liveCall';
+import {
+  buildUsageSnapshot, isSafetySuppressed, isVerifiedPlus, normalizeIanaTimeZone,
+  parseDbTimestampMs, readServerConfig, readUsageCounters, refundTurnAtomic,
+  reserveTurnAtomic, resolveQuotaWindow, type UserQuotaRow,
+} from './services/quota';
+import {
+  BillingConfigError, BillingProviderOutageError, processRevenueCatWebhook,
+  reconcilePendingSubscriptions, reconcileUidWithRevenueCat, verifyWebhookAuthorization,
+} from './services/billing';
+import {
+  estimateCostMicros, normalizePlatform, normalizeStorefront, pricePhaseFromEnv,
+  recordTelemetry, type ModelUsageSample,
+} from './services/telemetry';
 
 // Wrangler generates literal types for vars; dashboard edits are valid at runtime.
 export type Env = {
@@ -18,16 +34,40 @@ export type Env = {
   FIREBASE_PROJECT_ID?: string; GEMINI_API_KEY: string; CF_AIG_TOKEN?: string;
   MODEL_FAST?: string; MODEL_DEEP?: string;
   LIVE_CALL_MODEL?: string; LIVE_CALL_TEST_UID?: string; LIVE_CALL_MANUAL_ACTIVITY?: string;
+  FREE_DAILY_TEXT_LIMIT?: string; FREE_MONTHLY_TEXT_LIMIT?: string;
+  FREE_DAILY_MEDIA_LIMIT?: string; FREE_MONTHLY_MEDIA_LIMIT?: string;
+  FREE_ACTIVE_PRAYER_LIMIT?: string;
+  PLUS_DAILY_TEXT_LIMIT?: string; PLUS_MONTHLY_TEXT_LIMIT?: string;
+  PLUS_DAILY_MEDIA_LIMIT?: string; PLUS_MONTHLY_MEDIA_LIMIT?: string;
+  PLUS_ACTIVE_PRAYER_LIMIT?: string;
+  SAFETY_SCREEN_DAILY_LIMIT?: string;
+  PAYWALL_SELLING_ENABLED?: string; PRICE_PHASE?: string;
+  LAUNCH_PRICE_INR?: string; LAUNCH_PRICE_USD?: string;
+  ALLOW_SANDBOX_PURCHASES?: string;
+  REVENUECAT_SECRET_API_KEY?: string; REVENUECAT_WEBHOOK_SECRET?: string;
 };
 export type AppEnv = { Bindings: Env; Variables: { uid: string } };
 type Ctx = Context<AppEnv>;
 const app = new Hono<AppEnv>();
+
+class ApiError extends HTTPException {
+  readonly payload: Record<string, unknown>;
+  readonly extraHeaders?: Record<string, string>;
+
+  constructor(status: HTTPException['status'], message: string, payload: Record<string, unknown> = {}, extraHeaders?: Record<string, string>) {
+    super(status, { message });
+    this.payload = { error: message, ...payload };
+    this.extraHeaders = extraHeaders;
+  }
+}
+
 const text = (max: number) => z.string().trim().min(1).max(max);
 const language = z.string().max(35).regex(/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/i);
 const profile = z.object({
   displayName: text(100).nullable().optional(), preferredLanguage: language,
   denomination: z.enum(['general', 'catholic', 'protestant', 'orthodox']),
   preferredTranslation: z.enum(['BSB', 'WEB', 'KJV']),
+  timezone: text(64).nullable().optional(),
 }).strict();
 const chat = z.object({
   message: text(4000), conversationId: z.string().regex(/^[\w-]{1,100}$/).optional(),
@@ -54,7 +94,32 @@ const patchPrayer = prayer.partial().extend({ status: status.optional(), answere
   .refine(p => Object.keys(p).length > 0);
 const fields = 'id, title, body, scripture_ref AS scriptureRef, status, answered_note AS answeredNote, answered_at AS answeredAt, created_at AS createdAt, updated_at AS updatedAt';
 type StoredPrayer = { title: string; body: string; scriptureRef: string | null };
-const proSql = "(is_pro = 1 AND (pro_expires_at IS NULL OR datetime(pro_expires_at) > datetime('now')))";
+const USER_QUOTA_COLS = `id, preferred_language AS language, denomination, preferred_translation AS translation,
+  chat_epoch, timezone, timezone_changed_at, active_quota_tz, active_day_date, active_day_reset_at,
+  active_month_key, active_month_reset_at, billing_plan, billing_status, billing_store,
+  billing_period_start, billing_period_end, will_renew, is_pro, pro_expires_at,
+  safety_suppressed_until, paywall_offer_seen_at`;
+
+type FullUserRow = UserQuotaRow & {
+  language: string;
+  denomination: string;
+  translation: string;
+  chat_epoch: number;
+};
+
+async function loadOrCreateUser(db: D1Database, uid: string): Promise<FullUserRow> {
+  const [, rows] = await db.batch([
+    ensureUser(db, uid),
+    db.prepare(`SELECT ${USER_QUOTA_COLS} FROM users WHERE id=?`).bind(uid),
+  ]);
+  return rows.results[0] as FullUserRow;
+}
+
+function requestHints(c: Ctx, userStore?: string | null) {
+  const storefront = normalizeStorefront(c.req.header('x-companion-storefront') ?? c.req.header('cf-ipcountry'));
+  const platform = normalizePlatform(c.req.header('x-companion-platform') ?? userStore);
+  return { storefront, platform };
+}
 
 async function body<T extends z.ZodTypeAny>(c: Ctx, schema: T): Promise<z.output<T>> {
   if (c.req.header('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json')
@@ -66,10 +131,6 @@ async function body<T extends z.ZodTypeAny>(c: Ctx, schema: T): Promise<z.output
 
 function ensureUser(db: D1Database, uid: string) {
   return db.prepare('INSERT INTO users(id) VALUES (?) ON CONFLICT(id) DO NOTHING').bind(uid);
-}
-function dailyLimit(value: string) {
-  if (!/^\d{1,6}$/.test(value)) throw new Error('Invalid daily limit');
-  return Number(value);
 }
 app.use('*', cors());
 app.use('/v1/*', async (c, next) => { c.header('Cache-Control', 'no-store'); await next(); });
@@ -85,6 +146,12 @@ app.use('/v1/*', (c, next) => {
   return limit(c, next);
 });
 app.onError((err, c) => {
+  if (err instanceof ApiError) {
+    if (err.extraHeaders) {
+      for (const [k, v] of Object.entries(err.extraHeaders)) c.header(k, v);
+    }
+    return c.json(err.payload, err.status);
+  }
   if (err instanceof HTTPException) return c.json({ error: err.message }, err.status);
   // Content-free: the record names the failure class, model stage and model only — never user text,
   // media, transcripts or provider URLs.
@@ -95,6 +162,48 @@ app.get('/health', c => {
   c.header('Cache-Control', 'no-store');
   return c.json({ ok: true, ragEnabled: c.env.USE_RAG === 'true',
     models: { fast: fastModel(c.env), deep: deepModel(c.env) }, timestamp: new Date().toISOString() });
+});
+
+app.get('/account-deletion', c => {
+  c.header('Cache-Control', 'no-store');
+  return c.html(`<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Christian Companion — Account Deletion</title></head>
+<body style="font-family:system-ui,-apple-system,sans-serif;max-width:640px;margin:40px auto;padding:0 20px;line-height:1.5">
+<h1>Delete Your Christian Companion Account</h1>
+<p>You can delete your account directly inside the Christian Companion app:</p>
+<ol>
+  <li>Open the app and sign in to your account.</li>
+  <li>Open the top-right <strong>Menu → Profile</strong>.</li>
+  <li>Select <strong>Delete account</strong> and confirm deletion.</li>
+</ol>
+<h2>What is deleted immediately</h2>
+<p>Deleting your account permanently removes your profile, Chat conversations and messages, Prayer Journal entries, Noah's notes, voice continuity excerpts, and Firebase login credentials.</p>
+<h2>Subscriptions &amp; retention</h2>
+<p><strong>Important:</strong> Deleting your app account does not automatically cancel an active Apple App Store or Google Play subscription. Cancel your subscription in your Apple Account or Google Play Store subscriptions settings to avoid future renewals. Content-free billing audit records and anonymized aggregate telemetry may be retained up to 90 days as required for financial reconciliation.</p>
+</body></html>`);
+});
+
+app.post('/webhooks/revenuecat', async c => {
+  c.header('Cache-Control', 'no-store');
+  const authResult = verifyWebhookAuthorization(c.req.header('Authorization'), c.env.REVENUECAT_WEBHOOK_SECRET);
+  if (authResult === 'unconfigured') return c.json({ error: 'Webhook verification unavailable' }, 503);
+  if (authResult === 'unauthorized') return c.json({ error: 'Unauthorized' }, 401);
+  if (c.req.header('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+    return c.json({ error: 'Use application/json' }, 415);
+  }
+  const rawBody = await c.req.json().catch(() => null);
+  if (!rawBody) return c.json({ error: 'Invalid webhook payload' }, 400);
+  try {
+    const res = await processRevenueCatWebhook(c.env, rawBody);
+    return c.json(res.body, res.status as 200 | 400);
+  } catch (err) {
+    if (err instanceof BillingConfigError || err instanceof BillingProviderOutageError) {
+      return c.json({ error: 'Service unavailable' }, 503);
+    }
+    throw err;
+  }
 });
 app.get('/v1/avatar/config', c => c.json({ error: 'Avatar storage unavailable' }, 503));
 
@@ -109,19 +218,208 @@ app.get('/v1/devotional/daily', c => {
 app.get('/v1/profile', async c => {
   const saved = await c.env.DB.prepare(
     `SELECT display_name AS displayName, preferred_language AS preferredLanguage, denomination,
-      preferred_translation AS preferredTranslation FROM users WHERE id=?`
-  ).bind(c.get('uid')).first();
-  return c.json(saved ?? { displayName: null, preferredLanguage: 'en', denomination: 'general', preferredTranslation: 'BSB' });
+      preferred_translation AS preferredTranslation, timezone FROM users WHERE id=?`
+  ).bind(c.get('uid')).first<{
+    displayName: string | null; preferredLanguage: string; denomination: string;
+    preferredTranslation: string; timezone: string | null;
+  }>();
+  if (!saved) {
+    return c.json({ displayName: null, preferredLanguage: 'en', denomination: 'general', preferredTranslation: 'BSB' });
+  }
+  const { timezone, ...base } = saved;
+  return c.json(timezone ? { ...base, timezone } : base);
 });
 
 app.put('/v1/profile', async c => {
   const p = await body(c, profile);
-  await c.env.DB.prepare(`INSERT INTO users(id, display_name, preferred_language, denomination, preferred_translation)
-    VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET display_name=excluded.display_name,
+  const uid = c.get('uid');
+  let nextTz: string | undefined;
+  let tzChanged = false;
+  if (p.timezone !== undefined && p.timezone !== null) {
+    const normalized = normalizeIanaTimeZone(p.timezone);
+    if (!normalized) return c.json({ error: 'Invalid timezone' }, 400);
+    const existing = await c.env.DB.prepare('SELECT timezone, timezone_changed_at FROM users WHERE id=?')
+      .bind(uid).first<{ timezone: string | null; timezone_changed_at: string | null }>();
+    if (existing?.timezone !== normalized) {
+      const changedMs = parseDbTimestampMs(existing?.timezone_changed_at);
+      if (existing?.timezone && changedMs !== null) {
+        const remainingMs = changedMs + 86_400_000 - Date.now();
+        if (remainingMs > 0) {
+          c.header('Retry-After', String(Math.ceil(remainingMs / 1000)));
+          return c.json({ error: 'Timezone can only be changed once every 24 hours' }, 429);
+        }
+      }
+      tzChanged = true;
+    }
+    nextTz = normalized;
+  }
+
+  await c.env.DB.prepare(`INSERT INTO users(id, display_name, preferred_language, denomination, preferred_translation, timezone, timezone_changed_at)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, CASE WHEN ?7 THEN datetime('now') ELSE NULL END)
+    ON CONFLICT(id) DO UPDATE SET display_name=excluded.display_name,
     preferred_language=excluded.preferred_language, denomination=excluded.denomination,
-    preferred_translation=excluded.preferred_translation, updated_at=datetime('now')`)
-    .bind(c.get('uid'), p.displayName ?? null, p.preferredLanguage, p.denomination, p.preferredTranslation).run();
-  return c.json({ ...p, displayName: p.displayName ?? null });
+    preferred_translation=excluded.preferred_translation,
+    timezone=COALESCE(?6, users.timezone),
+    timezone_changed_at=CASE WHEN ?7 THEN datetime('now') ELSE users.timezone_changed_at END,
+    updated_at=datetime('now')`)
+    .bind(uid, p.displayName ?? null, p.preferredLanguage, p.denomination, p.preferredTranslation,
+      nextTz ?? null, tzChanged ? 1 : 0).run();
+  const base = {
+    displayName: p.displayName ?? null,
+    preferredLanguage: p.preferredLanguage,
+    denomination: p.denomination,
+    preferredTranslation: p.preferredTranslation,
+  };
+  return c.json(nextTz ? { ...base, timezone: nextTz } : base);
+});
+
+async function buildBillingStatusPayload(c: Ctx, uid: string, extra: Record<string, unknown> = {}) {
+  const config = readServerConfig(c.env);
+  const now = new Date();
+  const user = await loadOrCreateUser(c.env.DB, uid);
+  const window = resolveQuotaWindow(user, config, now);
+  const [counts, activePrayerRow] = await Promise.all([
+    readUsageCounters(c.env.DB, uid, window),
+    c.env.DB.prepare("SELECT COUNT(*) AS n FROM prayer_journal WHERE user_id=? AND status='active'")
+      .bind(uid).first<{ n: number }>(),
+  ]);
+  const activePrayersCount = activePrayerRow?.n ?? 0;
+  const usageSnapshot = buildUsageSnapshot(window, counts);
+  const plus = window.plan === 'plus';
+  const safetySuppressed = isSafetySuppressed(user, now);
+  const paywallSeen = Boolean(user.paywall_offer_seen_at);
+  const offerEligible = config.sellingEnabled && !plus && !safetySuppressed;
+  const firstChatOfferEligible = offerEligible && !paywallSeen;
+
+  return {
+    sellingEnabled: config.sellingEnabled,
+    pricePhase: config.pricePhase,
+    launchPrices: config.launchPrices,
+    plan: window.plan,
+    isPro: plus,
+    status: user.billing_status,
+    store: user.billing_store,
+    proExpiresAt: user.pro_expires_at,
+    periodStart: plus ? (user.billing_period_start ?? window.monthStart) : null,
+    periodEnd: plus ? (user.billing_period_end ?? user.pro_expires_at) : null,
+    willRenew: user.will_renew === 1,
+    timezone: user.timezone,
+    activeTimezone: window.dayTz,
+    safetySuppressed,
+    safetySuppressedUntil: user.safety_suppressed_until,
+    paywallSeen,
+    offerEligible,
+    firstChatOfferEligible,
+    limits: {
+      free: config.free,
+      plus: config.plus,
+    },
+    usage: {
+      ...usageSnapshot,
+      activePrayersCount,
+      activePrayersLimit: window.limits.activePrayers,
+    },
+    ...extra,
+  };
+}
+
+app.get('/v1/billing/status', async c => {
+  return c.json(await buildBillingStatusPayload(c, c.get('uid')));
+});
+
+const billingRefreshBody = z.object({
+  storefront: z.string().max(8).optional(),
+  platform: z.enum(['ios', 'android']).optional(),
+}).strict();
+
+app.post('/v1/billing/refresh', async c => {
+  const raw = (await c.req.text()).trim();
+  if (raw) {
+    if (c.req.header('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+      throw new HTTPException(415, { message: 'Use application/json' });
+    }
+    let decoded: unknown = null;
+    try { decoded = JSON.parse(raw); } catch { decoded = null; }
+    const parsed = billingRefreshBody.safeParse(decoded);
+    if (!parsed.success) throw new HTTPException(400, { message: 'Invalid request body' });
+  }
+  const uid = c.get('uid');
+  const { DB } = c.env;
+  await ensureUser(DB, uid).run();
+  const rateRow = await DB.prepare(
+    'SELECT refresh_window_start, refresh_window_count FROM users WHERE id=?',
+  ).bind(uid).first<{ refresh_window_start: string | null; refresh_window_count: number }>();
+
+  const nowMs = Date.now();
+  const windowStartMs = parseDbTimestampMs(rateRow?.refresh_window_start);
+  const withinWindow = windowStartMs !== null && nowMs - windowStartMs < 600_000;
+  if (withinWindow && (rateRow?.refresh_window_count ?? 0) >= 10) {
+    c.header('Retry-After', String(Math.ceil((windowStartMs + 600_000 - nowMs) / 1000)));
+    return c.json({ error: 'Too many refresh requests' }, 429);
+  }
+  await DB.prepare(
+    `UPDATE users
+     SET refresh_window_start = CASE
+           WHEN refresh_window_start IS NULL OR datetime(refresh_window_start, '+10 minutes') <= datetime('now')
+           THEN datetime('now') ELSE refresh_window_start END,
+         refresh_window_count = CASE
+           WHEN refresh_window_start IS NULL OR datetime(refresh_window_start, '+10 minutes') <= datetime('now')
+           THEN 1 ELSE refresh_window_count + 1 END
+     WHERE id = ?`,
+  ).bind(uid).run();
+
+  try {
+    await reconcileUidWithRevenueCat(c.env, uid);
+    return c.json(await buildBillingStatusPayload(c, uid, { verificationDegraded: false }));
+  } catch (err) {
+    if (err instanceof BillingProviderOutageError) {
+      // Keep verified D1 access intact during a RevenueCat outage.
+      return c.json(await buildBillingStatusPayload(c, uid, { verificationDegraded: true }));
+    }
+    if (err instanceof BillingConfigError) {
+      return c.json({ error: 'Service unavailable' }, 503);
+    }
+    throw err;
+  }
+});
+
+const impressionBody = z.object({
+  source: z.enum(['home_first_chat', 'profile', 'limit']).default('home_first_chat'),
+  storefront: z.string().max(8).optional(),
+  platform: z.enum(['ios', 'android']).optional(),
+}).strict();
+
+app.post('/v1/billing/paywall-impression', async c => {
+  const payload = await body(c, impressionBody);
+  const uid = c.get('uid');
+  const user = await loadOrCreateUser(c.env.DB, uid);
+  if (payload.source === 'home_first_chat') {
+    await c.env.DB.prepare(
+      "UPDATE users SET paywall_offer_seen_at = COALESCE(paywall_offer_seen_at, datetime('now')) WHERE id=?",
+    ).bind(uid).run();
+  }
+  const hints = requestHints(c, user.billing_store);
+  await recordTelemetry(c.env.DB, {
+    eventType: 'paywall_impression',
+    tier: isVerifiedPlus(user) ? 'plus' : 'free',
+    storefront: payload.storefront ?? hints.storefront,
+    platform: payload.platform ?? hints.platform,
+    pricePhase: pricePhaseFromEnv(c.env),
+  });
+  return c.body(null, 204);
+});
+
+app.delete('/v1/account', async c => {
+  const uid = c.get('uid');
+  await c.env.DB.batch([
+    c.env.DB.prepare('INSERT INTO deleted_accounts(user_id) VALUES (?) ON CONFLICT(user_id) DO NOTHING').bind(uid),
+    c.env.DB.prepare('DELETE FROM users WHERE id=?').bind(uid),
+  ]);
+  return c.json({
+    deleted: true,
+    storeCancellationNote:
+      'Your app account and saved data have been deleted. Deleting your account does not cancel an active Apple App Store or Google Play subscription; cancel in your store subscription settings if needed.',
+  });
 });
 
 app.get('/v1/prayers', async c => {
@@ -146,14 +444,19 @@ app.post('/v1/prayers', async c => {
   const { DB } = c.env;
   const uid = c.get('uid');
   const key = p.saveKey ?? null;
-  // One statement both deduplicates and enforces the free cap: the NOT EXISTS check handles a
-  // sequential retry, and the unique (user_id, save_key) index handles concurrent retries.
-  const [, inserted] = await DB.batch([ensureUser(DB, uid), DB.prepare(`INSERT INTO prayer_journal
+  const config = readServerConfig(c.env);
+  const user = await loadOrCreateUser(DB, uid);
+  const plus = isVerifiedPlus(user);
+  const activeLimit = plus ? config.plus.activePrayers : config.free.activePrayers;
+  // One statement both deduplicates and enforces the active prayer cap: the NOT EXISTS check handles
+  // a sequential retry, and the unique (user_id, save_key) index handles concurrent retries.
+  const inserted = await DB.prepare(`INSERT INTO prayer_journal
     (id,user_id,title,body,scripture_ref,save_key) SELECT ?, id, ?, ?, ?, ? FROM users WHERE id=?
     AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM prayer_journal WHERE user_id=? AND save_key=?))
-    AND (${proSql} OR (SELECT COUNT(*) FROM prayer_journal WHERE user_id=?) < 10)
+    AND (SELECT COUNT(*) FROM prayer_journal WHERE user_id=? AND status='active') < ?
     ON CONFLICT DO NOTHING RETURNING ${fields}`)
-    .bind(crypto.randomUUID(), p.title, p.body, p.scriptureRef ?? null, key, uid, key, uid, key, uid)]);
+    .bind(crypto.randomUUID(), p.title, p.body, p.scriptureRef ?? null, key, uid, key, uid, key, uid, activeLimit)
+    .all();
   if (inserted.results.length) return c.json(inserted.results[0], 201);
   if (key) {
     const existing = await DB.prepare(`SELECT ${fields} FROM prayer_journal WHERE user_id=? AND save_key=?`)
@@ -169,18 +472,65 @@ app.post('/v1/prayers', async c => {
       return c.json({ error: 'Save key already used for a different prayer', code: 'save_conflict' }, 409);
     }
   }
-  return c.json({ error: 'Free prayer journal is full' }, 403);
+  const hints = requestHints(c, user.billing_store);
+  await recordTelemetry(DB, {
+    eventType: 'limit_hit',
+    tier: plus ? 'plus' : 'free',
+    storefront: hints.storefront,
+    platform: hints.platform,
+    pricePhase: config.pricePhase,
+    limitKind: 'prayer',
+  });
+  return c.json({
+    error: plus ? 'Plus prayer journal active limit reached' : 'Free prayer journal is full',
+    code: 'prayer_limit_reached',
+    plan: plus ? 'plus' : 'free',
+    activeLimit,
+    offerEligible: config.sellingEnabled && !plus && !isSafetySuppressed(user),
+  }, 403);
 });
 app.patch('/v1/prayers/:id', async c => {
   const p = await body(c, patchPrayer);
-  const row = await c.env.DB.prepare(`UPDATE prayer_journal SET title=COALESCE(?1,title), body=COALESCE(?2,body),
+  const { DB } = c.env;
+  const uid = c.get('uid');
+  const prayerId = c.req.param('id');
+  const config = readServerConfig(c.env);
+  const user = await loadOrCreateUser(DB, uid);
+  const plus = isVerifiedPlus(user);
+  const activeLimit = plus ? config.plus.activePrayers : config.free.activePrayers;
+  const row = await DB.prepare(`UPDATE prayer_journal SET title=COALESCE(?1,title), body=COALESCE(?2,body),
     scripture_ref=CASE WHEN ?3 THEN ?4 ELSE scripture_ref END, status=COALESCE(?5,status),
     answered_at=CASE WHEN ?5='answered' THEN COALESCE(answered_at,datetime('now')) WHEN ?5='active' THEN NULL ELSE answered_at END,
     answered_note=CASE WHEN COALESCE(?5,status)='active' THEN NULL WHEN ?6 THEN ?7 ELSE answered_note END,
-    updated_at=datetime('now') WHERE id=?8 AND user_id=?9 RETURNING ${fields}`)
+    updated_at=datetime('now') WHERE id=?8 AND user_id=?9
+      AND (
+        COALESCE(?5, status) != 'active'
+        OR status = 'active'
+        OR (SELECT COUNT(*) FROM prayer_journal WHERE user_id=?9 AND status='active') < ?10
+      )
+    RETURNING ${fields}`)
     .bind(p.title ?? null, p.body ?? null, Number(p.scriptureRef !== undefined), p.scriptureRef ?? null,
-      p.status ?? null, Number(p.answeredNote !== undefined), p.answeredNote ?? null, c.req.param('id'), c.get('uid')).first();
-  return row ? c.json(row) : c.json({ error: 'Prayer not found' }, 404);
+      p.status ?? null, Number(p.answeredNote !== undefined), p.answeredNote ?? null, prayerId, uid, activeLimit).first();
+  if (row) return c.json(row);
+  const existing = await DB.prepare('SELECT status FROM prayer_journal WHERE id=? AND user_id=?')
+    .bind(prayerId, uid).first<{ status: string }>();
+  if (!existing) return c.json({ error: 'Prayer not found' }, 404);
+  const hints = requestHints(c, user.billing_store);
+  await recordTelemetry(DB, {
+    eventType: 'limit_hit',
+    tier: plus ? 'plus' : 'free',
+    storefront: hints.storefront,
+    platform: hints.platform,
+    pricePhase: config.pricePhase,
+    limitKind: 'prayer',
+  });
+  return c.json({
+    error: plus ? 'Plus prayer journal active limit reached' : 'Free prayer journal is full',
+    code: 'prayer_limit_reached',
+    plan: plus ? 'plus' : 'free',
+    activeLimit,
+    offerEligible: config.sellingEnabled && !plus && !isSafetySuppressed(user),
+  }, 403);
 });
 app.delete('/v1/prayers/:id', async c => {
   const row = await c.env.DB.prepare('DELETE FROM prayer_journal WHERE id=? AND user_id=? RETURNING id')
@@ -188,9 +538,6 @@ app.delete('/v1/prayers/:id', async c => {
   return row ? c.body(null, 204) : c.json({ error: 'Prayer not found' }, 404);
 });
 
-type User = { language: string; denomination: string; translation: string; pro: number; chat_epoch: number };
-type Usage = { text_count: number; media_count: number };
-const zeroUsage: Usage = { text_count: 0, media_count: 0 };
 const chatRetentionCutoff = "datetime('now','-30 days')";
 
 const noteBody = z.object({ content: text(200) }).strict();
@@ -405,6 +752,9 @@ type ChatProgress = { signal: AbortSignal; generating: () => void };
 // older clients that map on HTTP semantics only. Codes distinguish the app's own daily-quota 429
 // (`quota_exceeded`) from an upstream provider rate limit (`upstream_429`) on purpose.
 function streamErrorBody(error: unknown) {
+  if (error instanceof ApiError) {
+    return { status: error.status, ...error.payload };
+  }
   if (error instanceof HTTPException) {
     const code = error.status === 429 ? 'quota_exceeded' : error.status === 404 ? 'conversation_not_found'
       : error.status === 422 ? 'unintelligible' : 'http_' + error.status;
@@ -517,18 +867,41 @@ async function respond(c: Ctx, p: Omit<z.infer<typeof chat>, 'message'>, input: 
   signal?.throwIfAborted();
   const modality = typeof input === 'string' ? 'text' : input.modality;
   const isMedia = modality !== 'text';
-  const column = isMedia ? 'media_count' : 'text_count';
   const env = c.env, db = env.DB, uid = c.get('uid');
-  const day = new Date().toISOString().slice(0, 10);
-  const maxText = dailyLimit(env.FREE_DAILY_TEXT_LIMIT), maxMedia = dailyLimit(env.FREE_DAILY_MEDIA_LIMIT);
+  const config = readServerConfig(env);
+  const now = new Date();
   const id = p.conversationId ?? crypto.randomUUID();
-  const [, userRows] = await db.batch<User>([ensureUser(db, uid), db.prepare(`SELECT preferred_language AS language,
-    denomination, preferred_translation AS translation, ${proSql} AS pro, chat_epoch FROM users WHERE id=?`).bind(uid)]);
-  const user = userRows.results[0];
+  const user = await loadOrCreateUser(db, uid);
+  const window = resolveQuotaWindow(user, config, now);
   const lang = p.language ?? user.language;
+  const hints = requestHints(c, user.billing_store);
+  const usageSamples: ModelUsageSample[] = [];
+  const onUsage = (sample: ModelUsageSample) => usageSamples.push(sample);
+
+  const flushUsageTelemetry = async () => {
+    for (const sample of usageSamples) {
+      await recordTelemetry(db, {
+        eventType: 'ai_turn',
+        tier: window.plan,
+        storefront: hints.storefront,
+        platform: hints.platform,
+        pricePhase: config.pricePhase,
+        model: sample.model,
+        stage: sample.stage,
+        inputTokens: sample.inputTokens,
+        outputTokens: sample.outputTokens,
+        cachedTokens: sample.cachedTokens,
+        thoughtsTokens: sample.thoughtsTokens,
+        estimatedCostMicros: estimateCostMicros(sample),
+      });
+    }
+  };
+
+  const suppressSafety24h = db
+    .prepare("UPDATE users SET safety_suppressed_until = datetime('now', '+24 hours') WHERE id = ?")
+    .bind(uid);
+
   const emergency = typeof input === 'string' ? crisisReply(input, lang) : null;
-  const usage = (row: Usage) => ({ remainingText: user.pro ? null : Math.max(0, maxText-row.text_count),
-    remainingMedia: user.pro ? null : Math.max(0, maxMedia-row.media_count), isPro: !!user.pro });
   const recentSafetyTurn = typeof input === 'string' && !emergency && p.conversationId && crisisFollowUp.test(input)
     ? await db.prepare("SELECT id FROM conversations WHERE id=? AND user_id=? AND safety_until > datetime('now')")
       .bind(id, uid).first()
@@ -545,25 +918,154 @@ async function respond(c: Ctx, p: Omit<z.infer<typeof chat>, 'message'>, input: 
         await mark(responseId);
       }
     }
-    const counts = await db.prepare('SELECT text_count,media_count FROM daily_usage WHERE user_id=? AND usage_date=?')
-      .bind(uid, day).first<Usage>();
-    return { ...(emergency ?? safetyReply(lang)), conversationId: responseId, audioUrl: null, usage: usage(counts ?? zeroUsage) };
+    await suppressSafety24h.run();
+    const counts = await readUsageCounters(db, uid, window);
+    return {
+      ...(emergency ?? safetyReply(lang)),
+      conversationId: responseId,
+      audioUrl: null,
+      offerEligible: false,
+      usage: buildUsageSnapshot(window, counts),
+    };
   }
 
-  // SQLite evaluates the limit and the increment in one write, including the first turn of the day.
-  signal?.throwIfAborted();
-  const counts = await db.prepare(`INSERT INTO daily_usage(user_id,usage_date,${column})
-    SELECT ?1,?2,1 WHERE ?3 OR ?4>0 ON CONFLICT(user_id,usage_date) DO UPDATE SET ${column}=${column}+1
-    WHERE ?3 OR ${column}<?4 RETURNING text_count,media_count`)
-    .bind(uid, day, user.pro, isMedia ? maxMedia : maxText).first<Usage>();
-  if (!counts) {
-    if (!progress) c.header('Retry-After', String(Math.ceil((Date.parse(day+'T00:00:00Z') + 86_400_000 - Date.now()) / 1000)));
-    throw new HTTPException(429, { message: isMedia ? 'Daily media limit reached' : 'Daily text limit reached' });
+  // Reviewed starter replies (`s.*`) keep the `/v1/chat` route, ownership, and safety rules
+  // without consuming daily or monthly quota.
+  if (typeof input === 'string' && p.suggestion?.id.startsWith('s.')) {
+    const ownedStarter = await db.prepare(`INSERT INTO conversations(id,user_id)
+      SELECT ?1,id FROM users WHERE id=?2 AND chat_epoch=?3
+      ON CONFLICT(id) DO UPDATE SET safety_until=CASE WHEN safety_until > datetime('now') THEN safety_until END
+      WHERE conversations.user_id=excluded.user_id RETURNING id,safety_until`)
+      .bind(id, uid, user.chat_epoch).first<{ id: string; safety_until: string | null }>();
+    if (!ownedStarter) throw new HTTPException(404, { message: 'Conversation not found' });
+    const starterHit = !ownedStarter.safety_until
+      ? reviewedSuggestion(p.suggestion.id, p.suggestion.catalogVersion, input, lang, user.translation)
+      : undefined;
+    if (starterHit?.isStarter) {
+      const { isStarter: _isStarter, ...starterResult } = starterHit;
+      const [written] = await db.batch([
+        db.prepare(`WITH turns(id,role,content,suggested_prayer,detected_emotion,citations_json) AS (
+          VALUES (?1,'user',?4,NULL,NULL,NULL),(?5,'assistant',?6,?7,?8,?9))
+          INSERT INTO messages(id,conversation_id,user_id,role,content,suggested_prayer,detected_emotion,citations_json,modality)
+          SELECT turns.id,?2,?3,role,content,suggested_prayer,detected_emotion,citations_json,?10 FROM turns
+          WHERE EXISTS (SELECT 1 FROM users WHERE id=?3 AND chat_epoch=?11) RETURNING id`)
+          .bind(crypto.randomUUID(), id, uid, input, crypto.randomUUID(), starterResult.reply, starterResult.suggestedPrayer,
+            starterResult.detectedEmotion, JSON.stringify(starterResult.citations), modality, user.chat_epoch),
+        db.prepare(`UPDATE conversations SET updated_at=datetime('now') WHERE id=?1 AND user_id=?2
+          AND EXISTS (SELECT 1 FROM users WHERE id=?2 AND chat_epoch=?3)`).bind(id, uid, user.chat_epoch),
+      ]);
+      if (!written.results.length) throw new HTTPException(409, { message: 'Chat history was deleted' });
+      const counts = await readUsageCounters(db, uid, window);
+      await recordTelemetry(db, {
+        eventType: 'ai_turn',
+        tier: window.plan,
+        storefront: hints.storefront,
+        platform: hints.platform,
+        pricePhase: config.pricePhase,
+        model: 'reviewed_starter',
+        stage: 'chat',
+      });
+      return {
+        conversationId: id,
+        ...starterResult,
+        audioUrl: null,
+        usage: buildUsageSnapshot(window, counts),
+      };
+    }
   }
-  const refund = db.prepare(`UPDATE daily_usage SET ${column}=${column}-1 WHERE user_id=? AND usage_date=? AND ${column}>0
-    RETURNING text_count,media_count`).bind(uid, day);
+
+  // Vision custom prompts can also be screened locally before ordinary quota refusal.
+  if (typeof input !== 'string' && input.modality === 'vision' && input.prompt) {
+    const promptCrisis = crisisReply(input.prompt, lang);
+    if (promptCrisis) {
+      await suppressSafety24h.run();
+      const counts = await readUsageCounters(db, uid, window);
+      return {
+        conversationId: id,
+        ...promptCrisis,
+        extractedText: '',
+        passageCandidates: [],
+        audioUrl: null,
+        offerEligible: false,
+        usage: buildUsageSnapshot(window, counts),
+      };
+    }
+  }
+
+  // Atomically check and increment both daily and monthly counters in one D1 transaction.
+  signal?.throwIfAborted();
+  const reservation = await reserveTurnAtomic(db, uid, window, isMedia);
+  if (!reservation.allowed) {
+    let offerEligible = config.sellingEnabled && window.plan === 'free' && !isSafetySuppressed(user, now);
+
+    // Bounded over-quota safety screening for text & voice before ordinary 429 refusal.
+    if (modality === 'text' || modality === 'voice') {
+      const screenAllowed = await db.prepare(
+        `UPDATE daily_usage SET safety_screen_count = safety_screen_count + 1
+         WHERE user_id=?1 AND usage_date=?2 AND safety_screen_count < ?3
+         RETURNING safety_screen_count`,
+      ).bind(uid, window.dayUsageKey, config.safetyScreenDailyLimit).first();
+
+      let screenOutcome: 'crisis' | 'safe' | 'inconclusive' = 'inconclusive';
+      if (screenAllowed) {
+        screenOutcome = await screenOverQuotaSafety(env, {
+          text: typeof input === 'string' ? input : undefined,
+          voice: typeof input !== 'string' && input.modality === 'voice' ? { file: input.file, mimeType: input.mimeType } : undefined,
+          signal,
+          onUsage,
+        });
+        await flushUsageTelemetry();
+      }
+      if (screenOutcome === 'crisis') {
+        await suppressSafety24h.run();
+        const safe = safetyReply(lang);
+        return {
+          conversationId: id,
+          ...safe,
+          ...(modality === 'voice' ? { transcript: '' } : {}),
+          audioUrl: null,
+          offerEligible: false,
+          usage: buildUsageSnapshot(window, reservation.counts),
+        };
+      }
+      if (screenOutcome === 'inconclusive') {
+        offerEligible = false;
+      }
+    }
+
+    await recordTelemetry(db, {
+      eventType: 'limit_hit',
+      tier: window.plan,
+      storefront: hints.storefront,
+      platform: hints.platform,
+      pricePhase: config.pricePhase,
+      limitKind: reservation.limitKind,
+    });
+
+    const resetMs = Date.parse(reservation.resetAt);
+    const retryAfterSec = Math.max(1, Math.ceil((resetMs - Date.now()) / 1000));
+    const limitMessage = isMedia
+      ? (reservation.limitKind === 'monthly' ? 'Monthly media limit reached' : 'Daily media limit reached')
+      : (reservation.limitKind === 'monthly' ? 'Monthly text limit reached' : 'Daily text limit reached');
+
+    throw new ApiError(
+      429,
+      limitMessage,
+      {
+        code: 'quota_exceeded',
+        limitKind: reservation.limitKind,
+        resetAt: reservation.resetAt,
+        plan: window.plan,
+        offerEligible,
+        usage: buildUsageSnapshot(window, reservation.counts),
+      },
+      progress ? undefined : { 'Retry-After': String(retryAfterSec) },
+    );
+  }
+
   const markSafety = db.prepare(`UPDATE conversations SET safety_until=datetime('now','+10 minutes') WHERE id=?1 AND user_id=?2
     AND EXISTS(SELECT 1 FROM users WHERE id=?2 AND chat_epoch=?3)`).bind(id, uid, user.chat_epoch);
+
   try {
     signal?.throwIfAborted();
     const owned = await db.prepare(`INSERT INTO conversations(id,user_id)
@@ -573,21 +1075,32 @@ async function respond(c: Ctx, p: Omit<z.infer<typeof chat>, 'message'>, input: 
       .bind(id, uid, user.chat_epoch).first<{ id: string; safety_until: string | null }>();
     if (!owned) throw new HTTPException(404, { message: 'Conversation not found' });
     const voice = typeof input !== 'string' && input.modality === 'voice'
-      ? await transcribeVoice(env, input.file, input.mimeType) : null;
+      ? await transcribeVoice(env, input.file, input.mimeType, { signal, onUsage }) : null;
     const study = typeof input !== 'string' && input.modality === 'vision'
-      ? await readStudyImage(env, input.file, input.mimeType) : null;
+      ? await readStudyImage(env, input.file, input.mimeType, { signal, onUsage }) : null;
     const photoText = study?.extractedText;
     if (voice?.transcript === '') throw new HTTPException(422, { message: 'No intelligible speech detected' });
     if (photoText === '') throw new HTTPException(422, { message: 'No readable text detected' });
     const message = typeof input === 'string' ? input : voice?.transcript ?? input.prompt ?? '';
     const speechCrisis = voice ? crisisReply(message, lang) : null;
     if (speechCrisis) {
-      const [, released] = await db.batch<Usage>([markSafety, refund]);
-      return { conversationId: id, ...speechCrisis, transcript: message, audioUrl: null, usage: usage(released.results[0] ?? zeroUsage) };
+      await markSafety.run();
+      await suppressSafety24h.run();
+      const released = await refundTurnAtomic(db, uid, window, isMedia);
+      await flushUsageTelemetry();
+      return {
+        conversationId: id,
+        ...speechCrisis,
+        transcript: message,
+        audioUrl: null,
+        offerEligible: false,
+        usage: buildUsageSnapshot(window, released),
+      };
     }
     const mood = voice?.mood ?? p.mood;
-    const reviewed = typeof input === 'string' && p.suggestion && !owned.safety_until
+    const reviewedHit = typeof input === 'string' && p.suggestion && !owned.safety_until
       ? reviewedSuggestion(p.suggestion.id, p.suggestion.catalogVersion, message, lang, user.translation) : undefined;
+    const reviewed = reviewedHit ? (({ isStarter: _s, ...rest }) => rest)(reviewedHit) : undefined;
     const result = reviewed ?? await (async () => {
       const [history, retrievedPassages, notes] = await Promise.all([
         db.prepare(`SELECT role, content FROM messages WHERE conversation_id=? AND user_id=?
@@ -611,16 +1124,25 @@ async function respond(c: Ctx, p: Omit<z.infer<typeof chat>, 'message'>, input: 
       return generateReply(env, { message, language: lang, denomination: user.denomination,
         preferredTranslation: user.translation, mood, photoText, includePrayer: p.includePrayer,
         history: history.results.reverse(), memories, prayers: [], passages },
-        { voice: modality === 'voice', signal,
+        { voice: modality === 'voice', signal, onUsage,
           // `generating` is emitted per model call, so a deep-escalation retry reports progress again.
           // `validating` is deliberately not forwarded: the whole-reply guards take no measurable time.
           onStage: stage => { if (stage !== 'validating') progress?.generating(); } });
     })();
     signal?.throwIfAborted();
     if (result.crisis) {
-      const [, released] = await db.batch<Usage>([markSafety, refund]);
-      return { conversationId: id, ...result, ...(voice ? { transcript: message } : {}), audioUrl: null,
-        usage: usage(released.results[0] ?? zeroUsage) };
+      await markSafety.run();
+      await suppressSafety24h.run();
+      const released = await refundTurnAtomic(db, uid, window, isMedia);
+      await flushUsageTelemetry();
+      return {
+        conversationId: id,
+        ...result,
+        ...(voice ? { transcript: message } : {}),
+        audioUrl: null,
+        offerEligible: false,
+        usage: buildUsageSnapshot(window, released),
+      };
     }
     // A reply already generating when history is deleted must not restore either turn.
     const [written] = await db.batch([
@@ -635,19 +1157,21 @@ async function respond(c: Ctx, p: Omit<z.infer<typeof chat>, 'message'>, input: 
         AND EXISTS (SELECT 1 FROM users WHERE id=?2 AND chat_epoch=?3)`).bind(id, uid, user.chat_epoch),
     ]);
     if (!written.results.length) throw new HTTPException(409, { message: 'Chat history was deleted' });
+    await flushUsageTelemetry();
     return { conversationId: id, ...result, ...(voice ? { transcript: message } : {}),
       ...(photoText === undefined ? {} : { extractedText: photoText,
         passageCandidates: passageCandidates(photoText, study?.suggestedReference) }),
-      audioUrl: null, usage: usage(counts) };
+      audioUrl: null, usage: buildUsageSnapshot(window, reservation.counts) };
   } catch (err) {
-    await refund.run();
+    await refundTurnAtomic(db, uid, window, isMedia);
     throw err;
   }
 }
 
 export default {
   fetch: app.fetch,
-  async scheduled(_event: ScheduledController, { DB }: Env) {
+  async scheduled(_event: ScheduledController, env: Env) {
+    const { DB } = env;
     await DB.batch([
       DB.prepare(`DELETE FROM messages WHERE rowid IN (
         SELECT rowid FROM messages WHERE created_at < ${chatRetentionCutoff} ORDER BY created_at LIMIT 1000)`),
@@ -657,9 +1181,13 @@ export default {
         SELECT rowid FROM memories WHERE created_at < datetime('now','-90 days') ORDER BY created_at LIMIT 1000)`),
       DB.prepare(`DELETE FROM reply_reports WHERE rowid IN (
         SELECT rowid FROM reply_reports WHERE created_at < datetime('now','-30 days') ORDER BY created_at LIMIT 1000)`),
+      DB.prepare(`DELETE FROM telemetry_events WHERE rowid IN (
+        SELECT rowid FROM telemetry_events WHERE created_at < datetime('now','-90 days') ORDER BY created_at LIMIT 1000)`),
       DB.prepare("UPDATE conversations SET safety_until=NULL WHERE safety_until <= datetime('now')"),
+      DB.prepare("UPDATE users SET safety_suppressed_until=NULL WHERE safety_suppressed_until <= datetime('now')"),
       DB.prepare(`UPDATE voice_continuity SET exchange_json=NULL, resume_id=NULL, updated_at=NULL
         WHERE updated_at<=?`).bind(Date.now() - voiceMemoryTtl),
     ]);
+    await reconcilePendingSubscriptions(env);
   },
 };

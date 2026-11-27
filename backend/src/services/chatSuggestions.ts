@@ -71,11 +71,12 @@ export function reviewedSuggestion(id: string, version: string, message: string,
   if (version !== CHAT_SUGGESTION_CATALOG_VERSION || language !== 'en' || translation !== 'BSB') return;
   const entry = catalog.get(id);
   if (!entry || message !== entry[0]) return;
-  const [, reply, reference] = entry;
+  const [, reply, reference, starter] = entry;
   const passage = reference ? resolvePassage(reference) : undefined;
   if (passage && !passage.verified) return;
   return {
     reply, suggestedPrayer: null, detectedEmotion: 'calm' as const, avatarExpression: 'empathetic' as const,
     crisis: false, citations: passage ? [{ reference: passage.reference, translation: passage.translation, excerpt: passage.text }] : [],
+    isStarter: Boolean(starter),
   };
 }
