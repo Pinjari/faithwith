@@ -5,15 +5,21 @@ import 'dart:typed_data' show BytesBuilder;
 
 import 'package:flutter/foundation.dart';
 
+import 'live_call_relay_transport.dart';
 import 'live_call_reviewed_replies.dart';
 import 'live_call_transport.dart';
 
-/// Redacts token-bearing query params and raw endpoint details from errors.
+/// Redacts token-bearing query params, bearer headers, and raw endpoint details from errors.
 ///
-/// The WebSocket URL contains the one-use access token as `access_token`.
+/// The WebSocket URL may contain a one-use `access_token` or headers may mention
+/// a Bearer token in diagnostics.
 String redactLiveCallEndpoint(String? value) {
   if (value == null || value.isEmpty) return '';
   var redacted = value;
+  redacted = redacted.replaceAll(
+    RegExp(r'Bearer\s+[A-Za-z0-9._\-~+/]+=*', caseSensitive: false),
+    'Bearer <redacted>',
+  );
   redacted = redacted.replaceAll(
     RegExp(r'([?&])(access_token|key|token)=([^&\s]+)'),
     r'$1$2=<redacted>',
@@ -28,9 +34,9 @@ String redactLiveCallEndpoint(String? value) {
 
 /// Server-owned Gemini Live transport.
 ///
-/// Obtains a short-lived session token from the Worker, opens the constrained
-/// Gemini WebSocket, sends setup, waits for `setupComplete`, then bridges audio
-/// and server events to [LiveCallEvent]s.
+/// Supports either the Worker WebSocket relay (`GET /v1/live-call/relay`, when
+/// [relayUriFactory] and [relayHeadersFactory] are supplied) or the direct
+/// constrained Gemini session obtained from `POST /v1/live-call/session`.
 class ServerLiveCallTransport implements LiveCallTransport {
   ServerLiveCallTransport({
     required this.sessionFactory,
@@ -39,6 +45,9 @@ class ServerLiveCallTransport implements LiveCallTransport {
     this.setupTimeout = const Duration(seconds: 10),
     this.webSocketConnector = WebSocket.connect,
     this.reviewedReplies,
+    this.relayUriFactory,
+    this.relayHeadersFactory,
+    this.onRelayReady,
   });
 
   /// Creates a fresh one-use server session for each connect attempt.
@@ -47,13 +56,12 @@ class ServerLiveCallTransport implements LiveCallTransport {
   final Duration connectTimeout;
   final Duration setupTimeout;
   final LiveCallReviewedReplies? reviewedReplies;
-  final Future<WebSocket> Function(
-    String url, {
-    Iterable<String>? protocols,
-    Map<String, dynamic>? headers,
-    CompressionOptions compression,
-  })
-  webSocketConnector;
+  final Future<Uri> Function()? relayUriFactory;
+  final Future<Map<String, String>> Function()? relayHeadersFactory;
+  final void Function()? onRelayReady;
+  final LiveCallWebSocketConnector webSocketConnector;
+
+  bool get useRelay => relayUriFactory != null && relayHeadersFactory != null;
 
   final StreamController<LiveCallEvent> _events =
       StreamController<LiveCallEvent>.broadcast();
@@ -61,6 +69,7 @@ class ServerLiveCallTransport implements LiveCallTransport {
   WebSocket? _socket;
   StreamSubscription<dynamic>? _subscription;
   Completer<void>? _setupComplete;
+  LiveCallRelayClient? _relayClient;
   bool _closing = false;
   bool _setupDone = false;
   bool _manualActivity = false;
@@ -75,13 +84,21 @@ class ServerLiveCallTransport implements LiveCallTransport {
 
   /// The Worker confirmed manual activity for this session (it answers
   /// `activityDetection: "manual"` only when it disabled automatic detection
-  /// in the locked setup). Anything else keeps the automatic path.
+  /// in the locked setup or protocol 1 relay). Anything else keeps the automatic path.
   @override
   bool get manualActivity => _manualActivity;
   final LiveCallTurnTagger _turns = LiveCallTurnTagger();
 
+  void Function(String signal)? _onActivityWrite;
+
   @override
-  void Function(String signal)? onActivityWrite;
+  void Function(String signal)? get onActivityWrite => _onActivityWrite;
+
+  @override
+  set onActivityWrite(void Function(String signal)? callback) {
+    _onActivityWrite = callback;
+    _relayClient?.onActivityWrite = callback;
+  }
 
   @override
   Stream<LiveCallEvent> get events => _events.stream;
@@ -93,6 +110,15 @@ class ServerLiveCallTransport implements LiveCallTransport {
     _manualActivity = false;
     reviewedReplies?.reset();
     _turns.reset();
+    if (useRelay) {
+      try {
+        await _openRelay();
+      } catch (_) {
+        await close();
+        rethrow;
+      }
+      return;
+    }
     _setupComplete = Completer<void>();
 
     final ServerLiveCallSession session;
@@ -163,6 +189,26 @@ class ServerLiveCallTransport implements LiveCallTransport {
     }
   }
 
+  Future<void> _openRelay() async {
+    final client = _relayClient = LiveCallRelayClient(
+      relayUriFactory: relayUriFactory!,
+      relayHeadersFactory: relayHeadersFactory!,
+      emitEvent: (event) {
+        if (!_closing && !_events.isClosed) _events.add(event);
+      },
+      classifyError: _classifyConnectError,
+      connectTimeout: connectTimeout,
+      setupTimeout: setupTimeout,
+      webSocketConnector: webSocketConnector,
+      onReady: onRelayReady,
+      onActivityWrite: _onActivityWrite,
+    );
+    await client.connect();
+    if (_closing) return;
+    _setupDone = client.isReady;
+    _manualActivity = client.isReady;
+  }
+
   Future<void> _failConnect(LiveCallFailure failure) async {
     await close();
     throw LiveCallException(failure);
@@ -178,12 +224,17 @@ class ServerLiveCallTransport implements LiveCallTransport {
       }
       _reviewedAudio = null;
       unawaited(_sendActivity({'activityStart': {}}, notify: false));
-      _sendPcm(pending.takeBytes());
+      _sendPcmSync(pending.takeBytes());
     }
-    _sendPcm(pcm);
+    _sendPcmSync(pcm);
   }
 
-  void _sendPcm(Uint8List pcm) {
+  void _sendPcmSync(Uint8List pcm) {
+    final relay = _relayClient;
+    if (relay != null) {
+      unawaited(relay.sendAudio(pcm));
+      return;
+    }
     final socket = _socket;
     if (_closing || socket == null || !_setupDone) return;
     try {
@@ -245,14 +296,32 @@ class ServerLiveCallTransport implements LiveCallTransport {
     );
     _remotePending = true;
     await _sendActivity({'activityStart': {}}, notify: false);
-    _sendPcm(pcm);
+    _sendPcmSync(pcm);
     await _sendActivity({'activityEnd': {}}, notify: false);
+  }
+
+  @override
+  Future<void> sendInterrupt({int? turnId, int playedMs = 0}) async {
+    final relay = _relayClient;
+    if (relay == null) return;
+    await relay.sendInterrupt(turnId: turnId, playedMs: playedMs);
   }
 
   Future<void> _sendActivity(
     Map<String, dynamic> signal, {
     bool notify = true,
   }) async {
+    final relay = _relayClient;
+    if (relay != null) {
+      if (_closing || !_setupDone || !_manualActivity) return;
+      final key = signal.keys.first;
+      if (key == 'activityStart') {
+        await relay.sendActivityStart(notify: notify);
+      } else if (key == 'activityEnd') {
+        await relay.sendActivityEnd(notify: notify);
+      }
+      return;
+    }
     final socket = _socket;
     if (_closing || socket == null || !_setupDone || !_manualActivity) return;
     try {
@@ -320,6 +389,7 @@ class ServerLiveCallTransport implements LiveCallTransport {
   }
 
   bool _sendProviderText(String text) {
+    if (useRelay) return false;
     final socket = _socket;
     final message = text.trim();
     if (_closing || socket == null || !_setupDone || message.isEmpty) {
@@ -441,6 +511,11 @@ class ServerLiveCallTransport implements LiveCallTransport {
     _reviewedAudio = null;
     _playingReviewedTurn = null;
     _setupDone = false;
+    final relay = _relayClient;
+    _relayClient = null;
+    if (relay != null) {
+      await relay.close();
+    }
     final completer = _setupComplete;
     if (completer != null && !completer.isCompleted) {
       completer.completeError(const LiveCallException(LiveCallFailure.closed));
@@ -605,9 +680,15 @@ class ServerLiveCallTransport implements LiveCallTransport {
   }
 
   static LiveCallFailure _classifyConnectError(Object error) {
+    if (error is LiveCallException) return error.failure;
+    if (error is WebSocketException && error.httpStatusCode != null) {
+      return classifyRelayConnectError(error);
+    }
     final redacted = redactLiveCallEndpoint(error.toString()).toLowerCase();
-    if (redacted.contains('401') ||
+    if (redacted.contains('400') ||
+        redacted.contains('401') ||
         redacted.contains('403') ||
+        redacted.contains('404') ||
         redacted.contains('unauthorized') ||
         redacted.contains('forbidden') ||
         redacted.contains('permission')) {

@@ -65,6 +65,8 @@ class LiveCallUserSpeech extends LiveCallEvent {
     this.text, {
     this.finished = false,
     this.interim = false,
+    this.turnId,
+    this.replace = false,
   });
 
   final String text;
@@ -74,6 +76,13 @@ class LiveCallUserSpeech extends LiveCallEvent {
   /// person is still speaking and revised often. The final
   /// `inputTranscription` replaces it.
   final bool interim;
+
+  /// Session-scoped provider/relay turn this transcript belongs to, when known.
+  final int? turnId;
+
+  /// When true, [text] is the full accumulated caption for [turnId] and must
+  /// replace prior interim/delta fragments rather than appending.
+  final bool replace;
 }
 
 /// The model's transcription of what it is saying aloud.
@@ -84,10 +93,15 @@ class LiveCallModelSpeech extends LiveCallEvent {
     this.turnId,
     this.verifiedCitation,
     this.spokenLeadText,
+    this.replace = false,
   });
 
   final String text;
   final bool finished;
+
+  /// When true, [text] is the full accumulated reply caption for [turnId] and
+  /// replaces accumulated text rather than appending.
+  final bool replace;
 
   /// Set only by the local playback path using the Worker's verified catalog.
   final String? verifiedCitation;
@@ -215,6 +229,10 @@ abstract class LiveCallTransport {
 
   /// `realtimeInput.activityEnd`. Only meaningful when [manualActivity].
   Future<void> sendActivityEnd();
+
+  /// Tells the Worker relay to interrupt playback of [turnId] at [playedMs]
+  /// milliseconds of audio already consumed. No-op on direct transports.
+  Future<void> sendInterrupt({int? turnId, int playedMs = 0});
 
   /// Asks the provider to stop the reply it is generating, without adding a
   /// turn: an empty `clientContent` with `turnComplete: false`. Used only by
@@ -462,6 +480,9 @@ class FirebaseLiveCallTransport implements LiveCallTransport {
 
   @override
   Future<void> sendActivityEnd() async {}
+
+  @override
+  Future<void> sendInterrupt({int? turnId, int playedMs = 0}) async {}
 
   /// The Firebase prototype does not take part in the experiment.
   @override

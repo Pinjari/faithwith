@@ -361,7 +361,9 @@ class ChatStreamError implements Exception {
 }
 
 class WorkerApi {
-  WorkerApi(Dio dio, Future<String?> Function() idToken) : _dio = dio {
+  WorkerApi(Dio dio, Future<String?> Function() idToken)
+    : _dio = dio,
+      _idToken = idToken {
     _dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) async {
@@ -401,6 +403,48 @@ class WorkerApi {
   );
 
   final Dio _dio;
+  final Future<String?> Function() _idToken;
+
+  /// Whether a Worker base URL is configured for WebSocket relay connections.
+  bool get hasRelayUrl => _dio.options.baseUrl.trim().isNotEmpty;
+
+  /// WebSocket URI for `GET /v1/live-call/relay`.
+  Uri liveCallRelayUri({String? voice}) {
+    final rawBase = _dio.options.baseUrl.trim();
+    if (rawBase.isEmpty) {
+      throw StateError('Worker base URL is not configured.');
+    }
+    final base = Uri.parse(rawBase);
+    final scheme = switch (base.scheme.toLowerCase()) {
+      'https' => 'wss',
+      'http' => 'ws',
+      final other => other,
+    };
+    final baseSegments = base.pathSegments.where((s) => s.isNotEmpty).toList();
+    final trimmedVoice = voice?.trim();
+    final query = <String, String>{
+      ...base.queryParameters,
+      if (trimmedVoice != null && trimmedVoice.isNotEmpty) 'voice': trimmedVoice,
+    };
+    return base.replace(
+      scheme: scheme,
+      pathSegments: [...baseSegments, 'v1', 'live-call', 'relay'],
+      queryParameters: query.isEmpty ? null : query,
+    );
+  }
+
+  /// Authorization and platform headers for opening `GET /v1/live-call/relay`.
+  Future<Map<String, String>> liveCallRelayHeaders() async {
+    final token = await _idToken();
+    if (token == null || token.isEmpty) {
+      throw StateError('Sign in to continue.');
+    }
+    return <String, String>{
+      'Authorization': 'Bearer $token',
+      if (!kIsWeb && Platform.isAndroid) 'x-companion-platform': 'android',
+      if (!kIsWeb && Platform.isIOS) 'x-companion-platform': 'ios',
+    };
+  }
 
   Future<void> deleteChatHistory() async {
     await _dio.delete<void>('/v1/chat/history');

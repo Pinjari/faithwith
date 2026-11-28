@@ -43,6 +43,9 @@ class FakeLiveCallTransport implements LiveCallTransport {
   /// Every outbound message in wire order: `start`, `end`, `audio`, `text:…`.
   final List<String> wire = [];
 
+  /// Relay interrupts sent via [sendInterrupt], preserving [wire] indices.
+  final List<({int? turnId, int playedMs})> interrupts = [];
+
   @override
   void Function(String signal)? onActivityWrite;
 
@@ -56,6 +59,12 @@ class FakeLiveCallTransport implements LiveCallTransport {
   Future<void> sendActivityEnd() async {
     wire.add('end');
     onActivityWrite?.call('activityEnd');
+  }
+
+  @override
+  Future<void> sendInterrupt({int? turnId, int playedMs = 0}) async {
+    interrupts.add((turnId: turnId, playedMs: playedMs));
+    onActivityWrite?.call('interrupt');
   }
 
   @override

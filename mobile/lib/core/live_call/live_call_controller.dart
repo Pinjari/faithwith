@@ -11,6 +11,7 @@ import 'live_call_audio.dart';
 import 'live_call_caption.dart';
 import 'live_call_duplex.dart';
 import 'live_call_haptics.dart';
+import 'live_call_relay_transport.dart';
 import 'live_call_reviewed_replies.dart';
 import 'live_call_safety.dart';
 import 'live_call_setup.dart';
@@ -104,10 +105,23 @@ LiveCallTransport createLiveCallTransport({
   if (mode == 'firebase') {
     return FirebaseLiveCallTransport(model: model, voiceName: voiceName);
   }
-  if (mode != 'server' || api == null) {
+  if (mode == 'relay') {
+    if (api == null || !api.hasRelayUrl) {
+      throw const LiveCallException(LiveCallFailure.configuration);
+    }
+    return LiveCallRelayTransport(
+      relayUriFactory: () async => api.liveCallRelayUri(voice: requestedVoice),
+      relayHeadersFactory: api.liveCallRelayHeaders,
+      onReady: onVoiceApplied == null
+          ? null
+          : () => onVoiceApplied(requestedVoice ?? defaultLiveCallVoiceId),
+    );
+  }
+  if ((mode != 'server' && mode != 'session') || api == null) {
     throw const LiveCallException(LiveCallFailure.configuration);
   }
   var nextResumeId = resumeId;
+  final useRelay = mode == 'server' && resumeId == null && api.hasRelayUrl;
   // Reviewed starter catalog is English-only; non-English sessions route
   // straight to Gemini Live in the selected language and voice.
   final reviewedEnabled =
@@ -115,6 +129,13 @@ LiveCallTransport createLiveCallTransport({
   return ServerLiveCallTransport(
     reviewedReplies: reviewedEnabled
         ? LiveCallReviewedReplies.android(api, language: language)
+        : null,
+    relayUriFactory: useRelay
+        ? () async => api.liveCallRelayUri(voice: requestedVoice)
+        : null,
+    relayHeadersFactory: useRelay ? api.liveCallRelayHeaders : null,
+    onRelayReady: useRelay && onVoiceApplied != null
+        ? () => onVoiceApplied(requestedVoice ?? defaultLiveCallVoiceId)
         : null,
     sessionFactory: () async {
       final requestedResume = nextResumeId;
@@ -320,10 +341,19 @@ class LiveCallController extends ChangeNotifier {
   // guaranteed ordering, so they must not close each other's line: the user's
   // fragments stay one interim utterance until the turn boundary.
   int? _openUserLine;
+  int? _openUserLineTurn;
+  int? _maxSeenUserTurnId;
   int? _openModelLine;
   int? _openModelLineTurn;
   int? _suspectTurn;
   bool _suspectDropped = false;
+  final Map<int, int> _userLineIdByTurn = <int, int>{};
+  final Map<int, String> _userRawByTurn = <int, String>{};
+  final Map<int, int> _modelLineIdByTurn = <int, int>{};
+  final Map<int, String> _modelRawByTurn = <int, String>{};
+  final Map<int, int> _lineTurnById = <int, int>{};
+  final Set<int> _completedProviderTurns = <int>{};
+  bool _pendingCutoffInterruptSent = false;
   // One caption for one logical utterance, assembled from Gemini's cumulative
   // interim snapshots and its finalized per-segment deltas.
   final LiveCallCaptionAssembler _caption = LiveCallCaptionAssembler();
@@ -971,10 +1001,13 @@ class LiveCallController extends ChangeNotifier {
     _clearPreroll();
     final cutReply = _speaking || _held.isNotEmpty || _thinking;
     if (_speaking) {
+      final playedMs = _currentPlaybackPositionMs();
+      final interruptedTurn = _providerTurnId;
       _interruptions++;
       _cancelledAudioBlocked = true;
-      _interruptedProviderTurnId = _providerTurnId ?? 0;
+      _interruptedProviderTurnId = interruptedTurn ?? 0;
       if (!_providerTurnComplete) _interruptPending = true;
+      _sendInterruptForActiveTurn(playedMs, turnId: interruptedTurn);
       _stopPlayback();
     }
     if (_held.isNotEmpty) _clearHeld(countAsDropped: true);
@@ -1616,6 +1649,7 @@ class LiveCallController extends ChangeNotifier {
       _lines.clear();
       _linesVersion++;
     }
+    _clearTurnCaptionTracking();
     _openUserLine = null;
     _openModelLine = null;
     _lastModelLineId = null;
@@ -1868,6 +1902,7 @@ class LiveCallController extends ChangeNotifier {
     _setMicLevel(0);
     _finalizeUserLine();
     _finalizeModelLine();
+    _clearTurnCaptionTracking();
     _stopSyncTimer();
     _muted = false;
     if (message != null) _message = message;
@@ -2156,6 +2191,14 @@ class LiveCallController extends ChangeNotifier {
             ? w!.endAtMs! - _speechOnsetMs!
             : -1,
         'mic_active': (_mic != null && !_muted) ? 1 : 0,
+      });
+      return;
+    }
+    if (signal == 'interrupt') {
+      _logEventTiming('interrupt_write', <String, int>{
+        'utterance_id': _utteranceId,
+        'provider_turn_id': _providerTurnId ?? -1,
+        'at_ms': now,
       });
       return;
     }
@@ -2476,6 +2519,15 @@ class LiveCallController extends ChangeNotifier {
     _localSpeech = true;
     _waitingForFirstWords = true;
     _lastVoiceFrameAtMs = now;
+    _pendingCutoffInterruptSent = false;
+    if (_speaking &&
+        (_lastLocalCutoffAtMs == null || now - _lastLocalCutoffAtMs! >= 600)) {
+      _pendingCutoffInterruptSent = true;
+      _sendInterruptForActiveTurn(
+        _currentPlaybackPositionMs(),
+        turnId: _providerTurnId,
+      );
+    }
     _openActivity(now, replyInFlight: replyInFlight);
     _logSpeechDetected();
     // A new question over an answer still being generated: optionally tell
@@ -2578,11 +2630,19 @@ class LiveCallController extends ChangeNotifier {
   /// Stops a reply as soon as local speech is confirmed. Idempotent with a later
   /// provider `interrupted` event, which only adds its own timing.
   void _localBargeIn() {
-    if (!_speaking) return;
-    final now = _nowMs();
-    if (_lastLocalCutoffAtMs != null && now - _lastLocalCutoffAtMs! < 600) {
+    if (!_speaking) {
+      _pendingCutoffInterruptSent = false;
       return;
     }
+    final now = _nowMs();
+    if (_lastLocalCutoffAtMs != null && now - _lastLocalCutoffAtMs! < 600) {
+      _pendingCutoffInterruptSent = false;
+      return;
+    }
+    final playedMs = _currentPlaybackPositionMs();
+    final interruptedTurn = _providerTurnId;
+    final alreadySent = _pendingCutoffInterruptSent;
+    _pendingCutoffInterruptSent = false;
     _lastLocalCutoffAtMs = now;
     _localCutoffs++;
     _interruptions++;
@@ -2593,7 +2653,7 @@ class LiveCallController extends ChangeNotifier {
     // open across the provider's `turnComplete` for that turn.
     final providerStillSending = !_providerTurnComplete;
     _cancelledAudioBlocked = true;
-    _interruptedProviderTurnId = _providerTurnId ?? 0;
+    _interruptedProviderTurnId = interruptedTurn ?? 0;
     // Whatever the provider sends next belongs to a newer turn.
     _providerCurrentTurn = math.max(
       _providerCurrentTurn,
@@ -2601,6 +2661,9 @@ class LiveCallController extends ChangeNotifier {
     );
     if (!_providerTurnComplete) _interruptPending = true;
     _rememberCutReply(now);
+    if (!alreadySent) {
+      _sendInterruptForActiveTurn(playedMs, turnId: interruptedTurn);
+    }
     _stopPlayback();
     // Only a reply the provider has not finished sending can still be
     // generating; a queued reply after `turnComplete` needs no cancel.
@@ -2754,9 +2817,12 @@ class LiveCallController extends ChangeNotifier {
     if (_speaking) {
       // A stop recognized while a reply is audible (no local cutoff fired,
       // for example a quiet "stop") silences it now.
+      final playedMs = _currentPlaybackPositionMs();
+      final interruptedTurn = _providerTurnId;
       _cancelledAudioBlocked = true;
-      _interruptedProviderTurnId = _providerTurnId ?? 0;
+      _interruptedProviderTurnId = interruptedTurn ?? 0;
       if (!_providerTurnComplete) _interruptPending = true;
+      _sendInterruptForActiveTurn(playedMs, turnId: interruptedTurn);
       _rememberCutReply(_nowMs());
       _stopPlayback();
     }
@@ -2929,14 +2995,27 @@ class LiveCallController extends ChangeNotifier {
         _onProviderInterrupted(turnId);
       case LiveCallTurnComplete(:final turnId):
         _onTurnComplete(turnId);
-      case LiveCallUserSpeech(:final text, :final finished, :final interim):
-        _onUserTranscript(text, finished: finished, interim: interim);
+      case LiveCallUserSpeech(
+        :final text,
+        :final finished,
+        :final interim,
+        :final turnId,
+        :final replace,
+      ):
+        _onUserTranscript(
+          text,
+          finished: finished,
+          interim: interim,
+          turnId: turnId,
+          replace: replace,
+        );
       case LiveCallModelSpeech(
         :final text,
         :final finished,
         :final turnId,
         :final verifiedCitation,
         :final spokenLeadText,
+        :final replace,
       ):
         // A transcript of the replacement turn can lead its audio. Once it is
         // here, any earlier suspect turn is a different, superseded reply.
@@ -2976,6 +3055,7 @@ class LiveCallController extends ChangeNotifier {
           turnId: turnId,
           verifiedCitation: verifiedCitation,
           spokenLeadText: spokenLeadText,
+          replace: replace,
         );
       case LiveCallEndingSoon():
         unawaited(
@@ -3186,6 +3266,7 @@ class LiveCallController extends ChangeNotifier {
       _suspectTurn = null;
     }
     if (turnId != null) {
+      _completedProviderTurns.add(turnId);
       _providerCurrentTurn = math.max(_providerCurrentTurn, turnId + 1);
     }
     // Held audio of the cancelled reply is never played.
@@ -3247,6 +3328,7 @@ class LiveCallController extends ChangeNotifier {
 
   void _onTurnComplete(int? turnId) {
     if (turnId != null) {
+      _completedProviderTurns.add(turnId);
       _providerCurrentTurn = math.max(_providerCurrentTurn, turnId + 1);
     }
     if (turnId != null && turnId == _interruptedProviderTurnId) {
@@ -3330,11 +3412,50 @@ class LiveCallController extends ChangeNotifier {
     }
   }
 
+  void _clearTurnCaptionTracking() {
+    _openUserLineTurn = null;
+    _maxSeenUserTurnId = null;
+    _userLineIdByTurn.clear();
+    _userRawByTurn.clear();
+    _modelLineIdByTurn.clear();
+    _modelRawByTurn.clear();
+    _lineTurnById.clear();
+    _completedProviderTurns.clear();
+    _pendingCutoffInterruptSent = false;
+  }
+
+  int _currentPlaybackPositionMs() =>
+      _speaking ? _currentSyncPlayedMs().clamp(0, maxRelayPlayedMs) : 0;
+
+  void _sendInterruptForActiveTurn(int playedMs, {int? turnId}) {
+    final target = turnId ?? _providerTurnId;
+    if (target == null) return;
+    unawaited(
+      _transport?.sendInterrupt(
+            turnId: target,
+            playedMs: playedMs.clamp(0, maxRelayPlayedMs),
+          ) ??
+          Future<void>.value(),
+    );
+  }
+
   void _onUserTranscript(
     String text, {
     required bool finished,
     bool interim = false,
+    int? turnId,
+    bool replace = false,
   }) {
+    if (turnId != null) {
+      _onTurnUserTranscript(
+        text,
+        finished: finished,
+        interim: interim,
+        turnId: turnId,
+        replace: replace,
+      );
+      return;
+    }
     final now = _nowMs();
     if (interim) _interimEvents++;
     final hasWords = text.trim().isNotEmpty;
@@ -3920,14 +4041,251 @@ class LiveCallController extends ChangeNotifier {
     });
   }
 
+  void _removeLineAt(int index) {
+    _linesVersion++;
+    final removed = _lines.removeAt(index);
+    _lineTurnById.remove(removed.id);
+    if (_openUserLine == index) {
+      _openUserLine = null;
+      _openUserLineTurn = null;
+    } else if (_openUserLine != null && _openUserLine! > index) {
+      _openUserLine = _openUserLine! - 1;
+    }
+    if (_openModelLine == index) {
+      _openModelLine = null;
+    } else if (_openModelLine != null && _openModelLine! > index) {
+      _openModelLine = _openModelLine! - 1;
+    }
+    if (_lastUserLineIndex == index) {
+      _lastUserLineIndex = null;
+      _lastUserLineFinalizedAtMs = null;
+    } else if (_lastUserLineIndex != null && _lastUserLineIndex! > index) {
+      _lastUserLineIndex = _lastUserLineIndex! - 1;
+    }
+  }
+
+  void _onTurnUserTranscript(
+    String text, {
+    required bool finished,
+    required bool interim,
+    required int turnId,
+    required bool replace,
+  }) {
+    final now = _nowMs();
+    if (interim) _interimEvents++;
+    final nextRaw = replace ? text : '${_userRawByTurn[turnId] ?? ''}$text';
+    _userRawByTurn[turnId] = nextRaw;
+    final shown = nextRaw.trim();
+    final hasWords = shown.isNotEmpty;
+    final isLatePastTurn =
+        (_openUserLineTurn != null && turnId < _openUserLineTurn!) ||
+        (_maxSeenUserTurnId != null && turnId < _maxSeenUserTurnId!) ||
+        _lineTurnById.values.any((seen) => seen > turnId);
+    _maxSeenUserTurnId = math.max(_maxSeenUserTurnId ?? turnId, turnId);
+    final turnHasReply =
+        _modelLineIdByTurn.containsKey(turnId) ||
+        _completedProviderTurns.contains(turnId);
+    final affectsLiveTurnState = !isLatePastTurn && !turnHasReply;
+    final missedLocally =
+        affectsLiveTurnState &&
+        hasWords &&
+        _speechDetectedMs == null &&
+        !_localSpeech &&
+        _eosAtMs == null;
+
+    if (affectsLiveTurnState) {
+      if (hasWords) {
+        final belongsToCurrent =
+            _speechOnsetMs != null || _localSpeech || _utteranceId > 0;
+        if (!_localSpeech &&
+            (!belongsToCurrent ||
+                (_replySinceUserLine && !_speaking && _held.isEmpty))) {
+          _beginUtterance(null, known: false);
+        }
+      }
+      if (finished) {
+        _providerEosAtMs ??= now;
+        if (_localSpeech && _speechDetectedMs == null) {
+          _finishLocalUtterance(now);
+        }
+      }
+    }
+
+    final existingId = _userLineIdByTurn[turnId];
+    final existingIdx = existingId == null
+        ? -1
+        : _lines.indexWhere((line) => line.id == existingId);
+    if (existingIdx >= 0) {
+      if (shown.isEmpty && finished) {
+        _removeLineAt(existingIdx);
+        _userLineIdByTurn.remove(turnId);
+      } else {
+        _linesVersion++;
+        _lines[existingIdx] = _lines[existingIdx].copyWith(
+          text: shown,
+          interim: !finished,
+        );
+        if (existingIdx == _openUserLine) {
+          _utteranceText = shown;
+          if (hasWords) _waitingForFirstWords = false;
+          _caption.seed(shown);
+          if (finished) _finalizeUserLine();
+        }
+      }
+    } else if (hasWords) {
+      if (!isLatePastTurn &&
+          _openUserLine != null &&
+          _openUserLineTurn != null &&
+          _openUserLineTurn != turnId) {
+        _finalizeUserLine();
+      }
+      var at = _lines.length;
+      final modelLineId = _modelLineIdByTurn[turnId];
+      if (modelLineId != null) {
+        final modelIdx = _lines.indexWhere((line) => line.id == modelLineId);
+        if (modelIdx >= 0) at = modelIdx;
+      } else {
+        for (var i = 0; i < _lines.length; i++) {
+          final seenTurn = _lineTurnById[_lines[i].id];
+          if (seenTurn != null && seenTurn > turnId) {
+            at = i;
+            break;
+          }
+        }
+        if (at == _lines.length &&
+            !isLatePastTurn &&
+            _openModelLine != null &&
+            (_replySinceUserLine || _speaking)) {
+          at = _openModelLine!;
+        }
+      }
+      final lineId = ++_lineIds;
+      _linesVersion++;
+      _lines.insert(
+        at,
+        LiveCallLine(
+          fromUser: true,
+          text: shown,
+          interim: !finished,
+          id: lineId,
+        ),
+      );
+      _userLineIdByTurn[turnId] = lineId;
+      _lineTurnById[lineId] = turnId;
+      if (_openUserLine != null && _openUserLine! >= at) {
+        _openUserLine = _openUserLine! + 1;
+      }
+      if (_openModelLine != null && _openModelLine! >= at) {
+        _openModelLine = _openModelLine! + 1;
+      }
+      if (_lastUserLineIndex != null && _lastUserLineIndex! >= at) {
+        _lastUserLineIndex = _lastUserLineIndex! + 1;
+      }
+      if (affectsLiveTurnState) {
+        _utteranceText = shown;
+        _waitingForFirstWords = false;
+        _closeLineOnNextUtterance = false;
+        _replySinceUserLine = false;
+        if (!finished) {
+          _openUserLine = at;
+          _openUserLineTurn = turnId;
+          _caption.seed(shown);
+        } else {
+          _lastUserLineIndex = at;
+          _lastUserLineText = shown;
+          _lastUserLineUtteranceId = _utteranceId;
+          _lastUserLineFinalizedAtMs = now;
+        }
+      }
+    }
+
+    if (hasWords && _safety.isCrisis(shown)) {
+      unawaited(_endForCrisis(shown));
+    }
+
+    if (affectsLiveTurnState) {
+      if (hasWords) {
+        _lastTranscriptAtMs = now;
+        _captionUpdates++;
+        _touchCaptionLinger(now);
+        if (missedLocally) {
+          _localMisses++;
+          _logEventTiming('local_detect_missed', <String, int>{
+            'utterance_id': _utteranceId,
+            'interim': interim ? 1 : 0,
+          });
+        }
+        if (!_localSpeech &&
+            !_speaking &&
+            _eosAtMs == null &&
+            _speechDetectedMs == null &&
+            !finished) {
+          _providerHeard();
+        }
+        if (interim) {
+          _firstInterimFieldAtMs ??= now;
+        } else {
+          _firstFinalTranscriptAtMs ??= now;
+        }
+        _firstInterimAtMs ??= now;
+        if (finished &&
+            !_speaking &&
+            !_paused &&
+            !_blocked &&
+            isActive &&
+            _speechDetectedMs == null) {
+          _thinking = true;
+          _submittedAtMs ??= now;
+          _armStallTimer();
+        }
+      }
+      _maybeApplyCommand();
+      _resolveHeld();
+    }
+    _notify();
+  }
+
   void _appendModelSpeech(
     String text, {
     bool finished = false,
     int? turnId,
     String? verifiedCitation,
     String? spokenLeadText,
+    bool replace = false,
   }) {
     if (text.trim().isNotEmpty) _firstModelTextAtMs ??= _nowMs();
+    if (turnId != null &&
+        _modelLineIdByTurn.containsKey(turnId) &&
+        (_openModelLine == null || _openModelLineTurn != turnId)) {
+      final existingIdx = _lines.indexWhere(
+        (line) => line.id == _modelLineIdByTurn[turnId],
+      );
+      if (existingIdx >= 0) {
+        final nextRaw = replace
+            ? text.trim()
+            : '${_modelRawByTurn[turnId] ?? ''}$text';
+        _modelRawByTurn[turnId] = nextRaw;
+        final shownText = verifiedCitation == null
+            ? nextRaw
+            : '$verifiedCitation. $nextRaw';
+        _linesVersion++;
+        _lines[existingIdx] = _lines[existingIdx].copyWith(
+          text: shownText,
+          interim: !finished,
+        );
+        if (_syncLineId == _lines[existingIdx].id) {
+          if (_syncRevealedChars > shownText.length) {
+            _syncRevealedChars = shownText.length;
+          }
+          _updateSyncReveal();
+        }
+        _notify();
+        if (_safety.isUnsafeSpokenText(nextRaw)) {
+          unawaited(_endForUnverifiableSpeech());
+        }
+        return;
+      }
+    }
     if (_openModelLine != null &&
         turnId != null &&
         _openModelLineTurn != null &&
@@ -3943,6 +4301,11 @@ class LiveCallController extends ChangeNotifier {
       _lines.add(
         LiveCallLine(fromUser: false, text: '', interim: true, id: lineId),
       );
+      if (turnId != null) {
+        _modelLineIdByTurn[turnId] = lineId;
+        _lineTurnById[lineId] = turnId;
+        _modelRawByTurn[turnId] = '';
+      }
       _openModelLine = _lines.length - 1;
       _lastModelLineId = lineId;
       _lastModelLineTurn = turnId;
@@ -3979,10 +4342,18 @@ class LiveCallController extends ChangeNotifier {
         _syncLeadDisplayLength = '$verifiedCitation. '.length;
       }
     }
-    _spokenTurn += text;
+    if (replace) {
+      _spokenTurn = text.trim();
+    } else {
+      _spokenTurn += text;
+    }
+    if (turnId != null) _modelRawByTurn[turnId] = _spokenTurn;
     final shownText = verifiedCitation == null
         ? _spokenTurn
         : '$verifiedCitation. $_spokenTurn';
+    if (_syncRevealedChars > shownText.length) {
+      _syncRevealedChars = shownText.length;
+    }
     _syncCheckpoints.add((chars: shownText.length, audioMs: _syncTurnBytes / 48.0));
     _linesVersion++;
     _lines[_openModelLine!] = _lines[_openModelLine!].copyWith(
@@ -4006,16 +4377,13 @@ class LiveCallController extends ChangeNotifier {
   void _finalizeUserLine() {
     final index = _openUserLine;
     _openUserLine = null;
+    _openUserLineTurn = null;
     _lateUserLineOpen = false;
     _lateLineTimer?.cancel();
     if (index == null || index >= _lines.length) return;
     final line = _lines[index];
     if (line.text.trim().isEmpty) {
-      _linesVersion++;
-      _lines.removeAt(index);
-      if (_openModelLine != null && _openModelLine! > index) {
-        _openModelLine = _openModelLine! - 1;
-      }
+      _removeLineAt(index);
       return;
     }
     _linesVersion++;
