@@ -1,5 +1,30 @@
 # Project handoff
 
+## 2026-11-28 — Rename Android & iOS app identifiers to `com.niyatway.biblecompanion`
+
+- **Snapshot**: Branch `package-rename` off `main` (`120314c`, where `companion-plus` was fast-forward merged) in worktree `Companion Christian Code-package-rename` (leaving `Companion Christian Code` on `ai-fallback` undisturbed); commits `5676a0a` (Android), `21f8d93` (iOS), `3095cff` (Dart/tooling/docs) prior to this continuity commit; no push, deploy, or console changes.
+- **Changes**:
+  - **Android (`5676a0a`)**:
+    - `mobile/android/app/build.gradle.kts`: Set `namespace` and `applicationId` to `"com.niyatway.biblecompanion"`; added `android/key.properties` release signing loader (validating required properties & keystore path when present, falling back to debug signing when absent so local verification builds without creating a keystore).
+    - Moved `MainActivity.kt`, `LiveReviewedSpeech.kt`, `ReplyStartTracker.kt`, `LiveAudioPlugin.kt` (main) and `ReplyStartTrackerTest.kt` (test) from `.../kotlin/com/example/christian_companion_app/` to `.../kotlin/com/niyatway/biblecompanion/`, updated `package` declarations, and deleted empty `com/example/...` directories.
+    - Verified `AndroidManifest.xml` (`main`, `debug`, `profile`) uses relative `.MainActivity` with no FileProvider, deep links, or ProGuard rules; `google-services.json` and `key.properties` remain gitignored.
+  - **iOS (`21f8d93`)**:
+    - `mobile/ios/Runner.xcodeproj/project.pbxproj`: Updated `PRODUCT_BUNDLE_IDENTIFIER` across `Debug`, `Profile`, and `Release` to `com.niyatway.biblecompanion` (`Runner`) and `com.niyatway.biblecompanion.RunnerTests` (`RunnerTests`). Verified `Info.plist` uses `$(PRODUCT_BUNDLE_IDENTIFIER)` and `$(GOOGLE_REVERSED_CLIENT_ID)` with no `.entitlements`, associated domains, or keychain groups.
+  - **Dart, Setup Tooling & Docs (`3095cff`)**:
+    - `mobile/lib/core/auth_gate.dart`: Updated `FIREBASE_IOS_BUNDLE_ID` `defaultValue` to `'com.niyatway.biblecompanion'`.
+    - `mobile/tool/configure_firebase_beta.py`: Updated `ANDROID_ID` and `IOS_ID` to `"com.niyatway.biblecompanion"`, defaulting `--android` to `android/app/google-services.json` and `--ios` (when passed without a path) to `ios/Runner/GoogleService-Info.plist`.
+    - `mobile/README.md`, `docs/05_API_SPEC.md`, `docs/08_NEXT_BATCH_PLAN.md`, `docs/16_COMPANION_PLUS_STORE_CHECKLIST.md`: Updated app IDs, replaced `~/Downloads` paths with project-local `android/app/google-services.json` and `ios/Runner/GoogleService-Info.plist`, and documented pending Android/iOS Firebase app registration (`GoogleService-Info.plist` still needed since iOS Firebase was never set up).
+    - Preserved Dart package `name: christian_companion_app` (`pubspec.yaml`), `backend/` (zero package/bundle ID checks; verifies Firebase project ID `christiancompanion-erp` and RevenueCat entitlement `companion_plus`), MethodChannels (`christian_companion/*`), and Worker/D1 identifiers.
+- **Verified (after final code/docs edit)**:
+  - `cd "Companion Christian Code-package-rename/backend" && npm run typecheck && npm test`: `tsc --noEmit` clean; **47/47** passed (`0` failed, `0` skipped).
+  - `cd "Companion Christian Code-package-rename/mobile" && ./.tooling/flutter/bin/flutter clean && ./.tooling/flutter/bin/flutter pub get && ./.tooling/flutter/bin/flutter analyze --no-pub && ./.tooling/flutter/bin/flutter test --no-pub --reporter compact`: `No issues found!`; **439/439** passed (`0` failed, `0` skipped; mocked/widget tests).
+  - `cd "Companion Christian Code-package-rename/mobile" && ./.tooling/flutter/bin/flutter build apk --release`: Built `build/app/outputs/flutter-apk/app-release.apk` (`61.2MB`, debug-key fallback since `key.properties` is absent); `aapt dump badging` confirmed `package: name='com.niyatway.biblecompanion'`, `application-label:'Faith With'`, and `launchable-activity: name='com.niyatway.biblecompanion.MainActivity'`.
+  - `cd "Companion Christian Code-package-rename/mobile/android" && ./gradlew :app:testDebugUnitTest :app:compileDebugKotlin`: `BUILD SUCCESSFUL`; `com.niyatway.biblecompanion.ReplyStartTrackerTest` **5/5** passed (`0` failed, `0` skipped).
+  - `xcodebuild -project ios/Runner.xcodeproj -target Runner/RunnerTests -showBuildSettings`: Verified `PRODUCT_BUNDLE_IDENTIFIER` for `Debug`, `Profile`, and `Release` (`com.niyatway.biblecompanion` / `com.niyatway.biblecompanion.RunnerTests`).
+  - `flutter build ios --no-codesign`: Built `ios`/`ios-profile`/`ios-release` frameworks and printed `Building com.niyatway.biblecompanion for device (ios-release)...`, then exited `1` because `flutter_tts` does not support Swift Package Manager yet and `CocoaPods` is not installed on this machine.
+  - `plutil -lint mobile/ios/Runner/Info.plist` (`OK`), `xmllint --noout mobile/android/app/src/main/AndroidManifest.xml` (exit `0`), `python3 -m py_compile mobile/tool/configure_firebase_beta.py` + synthetic `com.niyatway.biblecompanion` fixture check (passed), `git check-ignore`, and `grep` (`ZERO_MATCHES` for `com.example`, `christianCompanionApp`, `com.example.christian_companion_app` outside `.git`, build caches, `HANDOFF.md`, and `MEMORY.md`).
+- **Pending manual console/signing steps**: Register Android and iOS apps for `com.niyatway.biblecompanion` in Firebase (`christiancompanion-erp`), add release/upload SHA-1 & SHA-256 fingerprints, download `google-services.json` and `GoogleService-Info.plist` into `mobile/android/app/` and `mobile/ios/Runner/`, create Play Console / App Store Connect / RevenueCat app entries, configure OAuth clients & App Check / Play Integrity, and create local `android/key.properties` + keystore.
+
 ## 2026-11-28 — Consolidate all local work into `main` for GitHub publish (`Pinjari/faithwith`)
 
 - **Snapshot**: Consolidating `companion-plus` (`ac65987`, 12 commits ahead of `main` `fd43352`) plus all reviewed local working-tree changes into a single `main` branch with remote `origin` (`git@github.com:Pinjari/faithwith.git`, SSH key `/Users/aminpinjari/.ssh/faithwith` via local `core.sshCommand`).
