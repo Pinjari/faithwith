@@ -6,7 +6,10 @@ import 'package:material_ui/material_ui.dart';
 import '../core/audio_focus.dart';
 import '../core/chat_time.dart';
 import '../core/live_call/live_call_controller.dart'
-    show liveCallEnabledProvider;
+    show
+        liveCallEnabledProvider,
+        liveCallTransportModeProvider,
+        liveCallTypedModeProvider;
 import '../core/live_call/live_call_haptics.dart';
 import '../core/live_call/live_call_voice.dart';
 import '../core/live_call/live_call_voice_preview.dart';
@@ -323,6 +326,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         );
                       },
                     ),
+                    if (ref.watch(liveCallTransportModeProvider) == 'server') ...[
+                      const Divider(height: 1),
+                      SwitchListTile(
+                        key: const Key('settings-live-call-typing'),
+                        secondary: const Icon(Icons.keyboard_rounded),
+                        title: const Text('Type messages in Live Talk'),
+                        subtitle: const Text(
+                          'Use a direct session so you can type during a call. '
+                          'Applies from your next call.',
+                        ),
+                        value: ref.watch(liveCallTypedModeProvider),
+                        onChanged: (value) => ref
+                            .read(liveCallTypedModeProvider.notifier)
+                            .state = value,
+                      ),
+                    ],
                   ],
                 );
               },

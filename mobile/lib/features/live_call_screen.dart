@@ -115,6 +115,7 @@ class _LiveCallScreenState extends ConsumerState<LiveCallScreen>
     _wasActive = active;
     if (enteredCall) {
       _userWokeControls = false;
+      if (!_controller.supportsTypedMessages) _typing = false;
       if (talking && !_keepControlsVisible) {
         _controlsTimer?.cancel();
         _controlsVisible = false;
@@ -124,6 +125,7 @@ class _LiveCallScreenState extends ConsumerState<LiveCallScreen>
       }
       if (mounted) setState(() {});
     } else if (becameActive) {
+      if (!_controller.supportsTypedMessages) _typing = false;
       if (talking && !_userWokeControls && !_keepControlsVisible) {
         _controlsTimer?.cancel();
         if (_controlsVisible) {
@@ -136,6 +138,7 @@ class _LiveCallScreenState extends ConsumerState<LiveCallScreen>
     } else if (leftCall) {
       _controlsTimer?.cancel();
       _userWokeControls = false;
+      _typing = false;
       if (!_controlsVisible) {
         _controlsVisible = true;
         if (mounted) setState(() {});
@@ -171,6 +174,7 @@ class _LiveCallScreenState extends ConsumerState<LiveCallScreen>
   }
 
   void _toggleTyping() {
+    if (!_controller.supportsTypedMessages) return;
     setState(() {
       _typing = !_typing;
       _controlsVisible = true;
@@ -367,11 +371,12 @@ class _LiveCallScreenState extends ConsumerState<LiveCallScreen>
             (!continuity.enabled ||
                 (continuity.offer == null && !continuity.loadFailed));
         final inCall = live || connecting || startingDirectly;
-        final showComposer = live && (_typing || keyboardOpen);
+        final canType = live && _controller.supportsTypedMessages;
+        final showComposer = canType && (_typing || keyboardOpen);
         final chromeVisible =
             !inCall ||
             _controlsVisible ||
-            _typing ||
+            showComposer ||
             keyboardOpen ||
             _sheetOpen ||
             MediaQuery.accessibleNavigationOf(context);
@@ -384,6 +389,7 @@ class _LiveCallScreenState extends ConsumerState<LiveCallScreen>
           route: live ? _controller.outputRoute : null,
           inputRoute: _controller.inputRoute,
           typing: showComposer,
+          canType: canType,
           echoLimited: _controller.echoLimited,
           hapticsAvailable: _controller.hapticsAvailable,
           hapticsEnabled: _controller.hapticsEnabled,
@@ -549,6 +555,29 @@ class _LiveCallScreenState extends ConsumerState<LiveCallScreen>
                           unawaited(_startCall(resume: offer)),
                       onStartNew: () => unawaited(_startCall()),
                       onRetryLoad: () => unawaited(continuity.refreshOffer()),
+                    ),
+                  if (!inCall &&
+                      crisis == null &&
+                      ref.watch(liveCallTransportModeProvider) == 'server')
+                    Consumer(
+                      builder: (context, ref, _) {
+                        final typedMode = ref.watch(liveCallTypedModeProvider);
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: FilterChip(
+                            key: const Key('live-call-typed-mode'),
+                            label: const Text('Type messages'),
+                            tooltip:
+                                'Use a direct session so you can type during this call',
+                            selected: typedMode,
+                            onSelected: (value) => ref
+                                .read(liveCallTypedModeProvider.notifier)
+                                .state = value,
+                            avatar:
+                                const Icon(Icons.keyboard_rounded, size: 18),
+                          ),
+                        );
+                      },
                     ),
                   AnimatedSwitcher(
                     duration: MediaQuery.disableAnimationsOf(context)
@@ -2038,6 +2067,7 @@ class _Controls extends StatelessWidget {
     required this.route,
     required this.inputRoute,
     required this.typing,
+    required this.canType,
     required this.echoLimited,
     required this.hapticsAvailable,
     required this.hapticsEnabled,
@@ -2056,6 +2086,7 @@ class _Controls extends StatelessWidget {
   final String? route;
   final String inputRoute;
   final bool typing;
+  final bool canType;
   final bool echoLimited;
   final bool hapticsAvailable;
   final bool hapticsEnabled;
@@ -2145,16 +2176,19 @@ class _Controls extends StatelessWidget {
             foreground: colors.onError,
             onPressed: () => unawaited(onEnd()),
           ),
-          IconButton(
-            key: const Key('live-call-keyboard'),
-            tooltip: typing ? 'Hide keyboard' : 'Type a message',
-            isSelected: typing,
-            style: quiet,
-            onPressed: live ? onToggleTyping : null,
-            icon: Icon(
-              typing ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded,
-            ),
-          ),
+          if (canType)
+            IconButton(
+              key: const Key('live-call-keyboard'),
+              tooltip: typing ? 'Hide keyboard' : 'Type a message',
+              isSelected: typing,
+              style: quiet,
+              onPressed: live ? onToggleTyping : null,
+              icon: Icon(
+                typing ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded,
+              ),
+            )
+          else
+            const SizedBox(width: 48),
           if (hapticsAvailable)
             Semantics(
               toggled: hapticsEnabled,

@@ -481,6 +481,9 @@ class LiveCallRelayTransport implements LiveCallTransport {
   bool get manualActivity => _client.isReady;
 
   @override
+  bool get supportsTypedMessages => false;
+
+  @override
   void Function(String signal)? get onActivityWrite => _client.onActivityWrite;
 
   @override

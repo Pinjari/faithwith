@@ -224,6 +224,11 @@ abstract class LiveCallTransport {
   /// Known after [connect]; false on every automatic session.
   bool get manualActivity;
 
+  /// Whether this transport supports typed user messages via [sendText].
+  /// Known after [connect]. Relay transports return false because
+  /// protocol 1 accepts only audio and voice controls.
+  bool get supportsTypedMessages;
+
   /// `realtimeInput.activityStart`. Only meaningful when [manualActivity].
   Future<void> sendActivityStart();
 
@@ -474,6 +479,9 @@ class FirebaseLiveCallTransport implements LiveCallTransport {
   /// The Firebase prototype always uses the provider's automatic detection.
   @override
   bool get manualActivity => false;
+
+  @override
+  bool get supportsTypedMessages => true;
 
   @override
   Future<void> sendActivityStart() async {}

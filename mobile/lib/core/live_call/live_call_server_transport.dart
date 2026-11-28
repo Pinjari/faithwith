@@ -87,6 +87,9 @@ class ServerLiveCallTransport implements LiveCallTransport {
   /// in the locked setup or protocol 1 relay). Anything else keeps the automatic path.
   @override
   bool get manualActivity => _manualActivity;
+
+  @override
+  bool get supportsTypedMessages => !useRelay;
   final LiveCallTurnTagger _turns = LiveCallTurnTagger();
 
   void Function(String signal)? _onActivityWrite;

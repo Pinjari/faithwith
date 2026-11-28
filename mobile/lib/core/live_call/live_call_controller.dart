@@ -88,6 +88,11 @@ final liveCallTransportModeProvider = Provider<String>(
   ),
 );
 
+/// Pre-call preference: when true and transport mode is 'server', the next
+/// call uses a direct Gemini session instead of the relay, enabling typed
+/// messages. Read once per call start; changing it never restarts a live call.
+final liveCallTypedModeProvider = StateProvider<bool>((ref) => false);
+
 LiveCallTransport createLiveCallTransport({
   required String mode,
   required String model,
@@ -811,9 +816,17 @@ class LiveCallController extends ChangeNotifier {
       _status == LiveCallStatus.active || _status == LiveCallStatus.muted;
   bool get isConnecting => _status == LiveCallStatus.connecting;
   bool get muted => _muted;
+
+  /// Whether the active transport accepts typed user messages.
+  bool get supportsTypedMessages =>
+      isActive && (_transport?.supportsTypedMessages ?? false);
+
   bool get speaking => _speaking;
   @visibleForTesting
   int get debugPlaybackTurnId => _playbackTurnId;
+
+  @visibleForTesting
+  LiveCallTransport Function() get debugTransportFactory => _transportFactory;
 
   /// Speaking *and* actually audible on the device. The call screen uses this
   /// for the glow so the orb cannot celebrate a queued chunk that has not been
@@ -990,6 +1003,7 @@ class LiveCallController extends ChangeNotifier {
     if (_disposed || !isActive || message.isEmpty || _blocked) return false;
     final transport = _transport;
     if (transport == null) return false;
+    if (!transport.supportsTypedMessages) return false;
     if (_safety.isCrisis(message)) {
       _addTypedLine(message);
       unawaited(_endForCrisis(message));
@@ -4828,8 +4842,11 @@ final liveCallControllerProvider = ChangeNotifierProvider<LiveCallController>(
         controller._captureId = null;
         final resumeId = ref.read(liveCallResumeIdProvider);
         ref.read(liveCallResumeIdProvider.notifier).state = null;
+        final typedMode = ref.read(liveCallTypedModeProvider);
+        final effectiveMode =
+            typedMode && transportMode == 'server' ? 'session' : transportMode;
         return createLiveCallTransport(
-          mode: transportMode,
+          mode: effectiveMode,
           model: model,
           // The direct Firebase prototype applies the choice itself.
           voiceName: transportMode == 'firebase' ? chosen : voice,
@@ -4871,6 +4888,7 @@ final liveCallControllerProvider = ChangeNotifierProvider<LiveCallController>(
   dependencies: [
     voiceContinuitySettingsProvider,
     liveCallResumeIdProvider,
+    liveCallTypedModeProvider,
     workerApiProvider,
     liveCallModelProvider,
     liveCallVoiceProvider,

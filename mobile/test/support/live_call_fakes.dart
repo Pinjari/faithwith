@@ -40,6 +40,9 @@ class FakeLiveCallTransport implements LiveCallTransport {
   @override
   bool manualActivity = false;
 
+  @override
+  bool supportsTypedMessages = true;
+
   /// Every outbound message in wire order: `start`, `end`, `audio`, `text:…`.
   final List<String> wire = [];
 
