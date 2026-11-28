@@ -505,16 +505,15 @@ Opted-in sessions include `continuity.capture: true` and receive an account-scop
 
 ---
 
-## 6. Temporary beta identifiers
+## 6. App & Firebase identifiers
 
-These values are in use for the free beta only. They are **temporary and must be finalized before any store
-registration**, including matching Firebase app registrations.
+Register matching Firebase apps under `christiancompanion-erp` and place the downloaded configs at `mobile/android/app/google-services.json` and `mobile/ios/Runner/GoogleService-Info.plist` (both gitignored).
 
-| Item | Temporary value |
+| Item | Value |
 | --- | --- |
 | Firebase project | `christiancompanion-erp` |
-| Android `namespace` / `applicationId` | `com.example.christian_companion_app` |
-| iOS bundle identifier | `com.example.christianCompanionApp` |
+| Android `namespace` / `applicationId` | `com.niyatway.biblecompanion` |
+| iOS bundle identifier | `com.niyatway.biblecompanion` |
 
 Client setup steps live in `mobile/README.md`. No keys, service-account files or Firebase config JSON are committed or
 documented here.

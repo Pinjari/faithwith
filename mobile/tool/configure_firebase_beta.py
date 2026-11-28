@@ -7,9 +7,11 @@ import plistlib
 import re
 
 PROJECT = "christiancompanion-erp"
-ANDROID_ID = "com.example.christian_companion_app"
-IOS_ID = "com.example.christianCompanionApp"
+ANDROID_ID = "com.niyatway.biblecompanion"
+IOS_ID = "com.niyatway.biblecompanion"
 ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_ANDROID = ROOT / "android/app/google-services.json"
+DEFAULT_IOS = ROOT / "ios/Runner/GoogleService-Info.plist"
 
 
 def store(path, contents):
@@ -20,12 +22,28 @@ def store(path, contents):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--android", required=True, type=Path)
-    parser.add_argument("--ios", type=Path)
+    parser.add_argument(
+        "--android",
+        type=Path,
+        default=DEFAULT_ANDROID,
+        help="Path to google-services.json (default: android/app/google-services.json)",
+    )
+    parser.add_argument(
+        "--ios",
+        nargs="?",
+        const=DEFAULT_IOS,
+        type=Path,
+        help="Path to GoogleService-Info.plist (defaults to ios/Runner/GoogleService-Info.plist when omitted)",
+    )
     parser.add_argument("--apple", action="store_true", help="Show Apple sign-in on iOS after console and signing setup")
     args = parser.parse_args()
     if args.apple and not args.ios:
         parser.error("--apple requires --ios")
+    if not args.android.is_file():
+        parser.error(
+            f"Android config not found at {args.android}. "
+            "Place google-services.json at android/app/google-services.json or pass --android."
+        )
     android = json.loads(args.android.read_text())
     info = android["project_info"]
     if info["project_id"] != PROJECT:
@@ -44,7 +62,12 @@ def main():
         "FIREBASE_ANDROID_API_KEY": app["api_key"][0]["current_key"],
         "GOOGLE_WEB_CLIENT_ID": web_client,
     }
-    if args.ios:
+    if args.ios is not None:
+        if not args.ios.is_file():
+            parser.error(
+                f"iOS config not found at {args.ios}. "
+                "Place GoogleService-Info.plist at ios/Runner/GoogleService-Info.plist or pass --ios <path>."
+            )
         with args.ios.open("rb") as config:
             ios = plistlib.load(config)
         if ios.get("PROJECT_ID") != PROJECT or ios.get("BUNDLE_ID") != IOS_ID:

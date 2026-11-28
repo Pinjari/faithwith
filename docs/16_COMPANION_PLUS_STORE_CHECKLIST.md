@@ -8,7 +8,7 @@
 
 | Item | Status | Notes |
 | --- | --- | --- |
-| Final Android `applicationId` & iOS `bundleId` | **Pending console confirmation** | Replace temporary `com.example.*` identifiers (`docs/05_API_SPEC.md` §6) and register matching Firebase apps before store submission. |
+| Final Android `applicationId` & iOS `bundleId` | `com.niyatway.biblecompanion` (**Firebase registration pending**) | Configured in Gradle & Xcode (`docs/05_API_SPEC.md` §6); register matching Firebase Android/iOS apps and store records before submission. |
 | RevenueCat Entitlement ID | Configured in code: `companion_plus` | Create matching entitlement in RevenueCat dashboard. |
 | RevenueCat Offerings & Monthly Package | Default current offering (`$rc_monthly`) | Map both Apple monthly product ID and Google Play monthly subscription + base plan to `companion_plus`. |
 | RevenueCat Public SDK Keys (`REVENUECAT_IOS_API_KEY`, `REVENUECAT_ANDROID_API_KEY`) | **Pending console confirmation** | Pass via Flutter `--dart-define` / `.env.firebase-beta.json` at build time; never hardcode in repo. |

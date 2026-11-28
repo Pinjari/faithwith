@@ -40,7 +40,7 @@ FirebaseOptions betaFirebaseOptions() {
     iosBundleId: Platform.isIOS
         ? const String.fromEnvironment(
             'FIREBASE_IOS_BUNDLE_ID',
-            defaultValue: 'com.example.christianCompanionApp',
+            defaultValue: 'com.niyatway.biblecompanion',
           )
         : null,
   );
