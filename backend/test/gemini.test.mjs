@@ -17,6 +17,7 @@ const candidate = draft => Response.json({candidates: [{finishReason: 'STOP', co
 test('model cost estimates use standard rates and include reported reasoning and cache tokens', () => {
   const sample = { inputTokens: 2000, outputTokens: 300, cachedTokens: 0, thoughtsTokens: 0, stage: 'chat' };
   assert.equal(estimateCostMicros({ ...sample, model: 'claude-haiku-5-5' }), 350);
+  assert.equal(estimateCostMicros({ ...sample, model: 'gpt-5.4-mini' }), 2850);
   assert.equal(estimateCostMicros({ ...sample, model: 'claude-haiku-5-5', cachedTokens: 1000, cacheWriteTokens: 400 }), 270);
   assert.equal(estimateCostMicros({ ...sample, model: 'gemini-4-hydrogen', thoughtsTokens: 100 }), 6000);
   assert.equal(estimateCostMicros({ ...sample, model: 'gemini-3.8-flash' }, new Date('2026-11-28')), 2625);

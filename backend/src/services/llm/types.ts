@@ -1,6 +1,6 @@
 import type { Passage } from '../rag';
 
-export type ProviderName = 'gemini' | 'anthropic';
+export type ProviderName = 'gemini' | 'anthropic' | 'openai';
 
 export type LlmImage = { mimeType: 'image/jpeg' | 'image/webp'; data: string };
 

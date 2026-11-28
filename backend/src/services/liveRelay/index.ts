@@ -1,0 +1,225 @@
+import { Buffer } from 'node:buffer';
+import { z } from 'zod';
+import type { Env } from '../../index';
+import { liveCallInstruction, liveCallVoice } from '../liveCall';
+import { geminiVoice } from './gemini';
+import { openAiVoice } from './openai';
+import { clientControl, readEvent, type Relay, type Turn, type VoiceProvider } from './protocol';
+
+const sessionMs = 300_000;
+const frameBytes = 32_000;
+const policy = z.array(z.object({
+  provider: z.enum(['gemini', 'openai']),
+  model: z.string().regex(/^[\w.-]{1,128}$/).optional(),
+}).strict()).min(1).max(2).refine(items => new Set(items.map(item => item.provider)).size === items.length);
+
+async function selectProviders(env: Env, voice: z.output<typeof liveCallVoice>, language?: string) {
+  const defaultPolicy = [{ provider: 'gemini' }] as const;
+  let order: ReadonlyArray<z.infer<typeof policy>[number]> = defaultPolicy;
+  try {
+    const stored = await env.DB.prepare('SELECT targets_json FROM live_routing_policy WHERE id=1')
+      .first<string>('targets_json');
+    if (stored !== null) {
+      const parsed = policy.safeParse(JSON.parse(stored));
+      if (parsed.success) order = parsed.data;
+      else console.warn(JSON.stringify({ event: 'live_relay_policy_invalid' }));
+    }
+  } catch {
+    console.warn(JSON.stringify({ event: 'live_relay_policy_unavailable' }));
+  }
+  const instructions = liveCallInstruction(language);
+  const providers: VoiceProvider[] = [];
+  for (const target of order) {
+    if (target.provider === 'gemini') {
+      const model = target.model ?? env.LIVE_CALL_MODEL;
+      if (model && /^gemini-[\w.-]+$/.test(model) && env.GEMINI_API_KEY?.trim())
+        providers.push(geminiVoice(env.GEMINI_API_KEY.trim(), model, instructions, voice));
+    } else if (env.OPENAI_API_KEY?.trim()) {
+      const model = target.model ?? 'gpt-realtime-2.1-mini';
+      providers.push(openAiVoice(env.OPENAI_API_KEY.trim(), model, instructions));
+    }
+  }
+  return providers;
+}
+
+function close(socket: WebSocket, code: number, reason: string) {
+  if (socket.readyState < WebSocket.CLOSING) socket.close(code, reason);
+}
+
+async function openProvider(provider: VoiceProvider, requestSignal: AbortSignal) {
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), 8000);
+  const signal = AbortSignal.any([requestSignal, deadline.signal]);
+  try {
+    const response = await fetch(provider.url, {
+      headers: { ...provider.headers, Upgrade: 'websocket' }, redirect: 'manual', signal,
+    });
+    const peer = response.webSocket;
+    if (response.status !== 101 || !peer) {
+      void response.body?.cancel().catch(() => {});
+      throw new Error('Voice upgrade failed');
+    }
+    const socket = peer;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        function settle(ok: boolean) {
+          signal.removeEventListener('abort', fail);
+          socket.removeEventListener('message', receive);
+          socket.removeEventListener('close', fail);
+          socket.removeEventListener('error', fail);
+          if (ok) resolve();
+          else reject(new Error('Voice setup failed'));
+        }
+        function fail() { settle(false); }
+        function receive(event: MessageEvent) {
+          try {
+            const message = readEvent(event.data);
+            if (message.type === 'error' || message.error || message.goAway) fail();
+            else if (provider.ready(message)) settle(true);
+          } catch {
+            fail();
+          }
+        }
+        socket.addEventListener('message', receive);
+        socket.addEventListener('close', fail);
+        socket.addEventListener('error', fail);
+        signal.addEventListener('abort', fail, { once: true });
+        try {
+          socket.binaryType = 'arraybuffer';
+          socket.accept();
+          if (signal.aborted) fail();
+          else socket.send(JSON.stringify(provider.setup));
+        } catch {
+          fail();
+        }
+      });
+      if (socket.readyState !== WebSocket.OPEN) throw new Error('Voice socket closed during setup');
+      return socket;
+    } catch (error) {
+      close(socket, 1011, 'Voice setup failed');
+      throw error;
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function liveRelay(env: Env, signal: AbortSignal, voice: z.output<typeof liveCallVoice>, language?: string) {
+  for (const provider of await selectProviders(env, voice, language)) {
+    signal.throwIfAborted();
+    let upstream: WebSocket;
+    try {
+      upstream = await openProvider(provider, signal);
+    } catch {
+      signal.throwIfAborted();
+      continue;
+    }
+
+    const { 0: client, 1: server } = new WebSocketPair();
+    server.binaryType = 'arraybuffer';
+    server.accept();
+    let closed = false;
+    let receivedBytes = 0;
+    let controls = 0;
+    const timer = setTimeout(() => finish(1000, 'session_expired', 'Start a new call to keep talking.'), sessionMs);
+    const send = (event: object) => { if (!closed) server.send(JSON.stringify(event)); };
+    function finish(code: number, error?: string, message?: string) {
+      if (closed) return;
+      if (error && server.readyState === WebSocket.OPEN) {
+        try { send({ type: 'error', code: error, message }); } catch { /* The peer disconnected. */ }
+      }
+      closed = true;
+      clearTimeout(timer);
+      close(server, code, 'Live Talk ended');
+      close(upstream, 1000, 'Live Talk ended');
+    }
+    const finishCaption = (turn: Turn, role: 'user' | 'assistant') => {
+      const caption = turn.captions[role];
+      if (caption) send({ type: 'transcript', turnId: turn.id, role, text: caption, final: true });
+      delete turn.captions[role];
+    };
+    const relay: Relay = {
+      begin() {
+        const turn: Turn = {
+          id: crypto.randomUUID(), audioBytes: 0, playingBytes: 0, completed: false, interrupted: false, captions: {},
+        };
+        send({ type: 'turn.started', turnId: turn.id });
+        return turn;
+      },
+      transcript(turn, role, text, final = false) {
+        if (role === 'assistant' && (turn.interrupted || turn.completed)) return;
+        if (text.length > 16_000) throw new Error('Provider transcript too large');
+        if (final) {
+          if (text) turn.captions[role] = text;
+          finishCaption(turn, role);
+          return;
+        }
+        if (!text) return;
+        turn.captions[role] = ((turn.captions[role] ?? '') + text).slice(-16_000);
+        send({ type: 'transcript', turnId: turn.id, role, text, final: false });
+      },
+      audio(turn, data) {
+        if (closed || turn.interrupted || turn.completed) return;
+        if (data.length > 1_024_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data))
+          throw new Error('Invalid provider audio');
+        const bytes = Buffer.from(data, 'base64');
+        if (!bytes.length || bytes.length % 2) throw new Error('Invalid provider audio');
+        turn.playingBytes += bytes.length;
+        server.send(new Uint8Array(bytes));
+      },
+      complete(turn) {
+        if (turn.completed || turn.interrupted) return;
+        turn.completed = true;
+        finishCaption(turn, 'assistant');
+        send({ type: 'turn.completed', turnId: turn.id });
+      },
+      interrupt(turn) {
+        if (turn.interrupted) return;
+        turn.interrupted = true;
+        delete turn.captions.assistant;
+        send({ type: 'turn.interrupted', turnId: turn.id });
+      },
+    };
+    const adapter = provider.attach(event => upstream.send(JSON.stringify(event)), relay);
+    server.addEventListener('message', event => {
+      if (closed) return;
+      try {
+        if (event.data instanceof ArrayBuffer) {
+          receivedBytes += event.data.byteLength;
+          if (!event.data.byteLength || event.data.byteLength % 2 ||
+              event.data.byteLength > frameBytes || receivedBytes > 32_000 * sessionMs / 1000) {
+            finish(1008, 'invalid_audio', 'The microphone audio could not be processed.');
+            return;
+          }
+          adapter.audio(event.data);
+          return;
+        }
+        const command = typeof event.data === 'string' && event.data.length <= 1024 && ++controls <= 2000
+          ? clientControl.safeParse(readEvent(event.data)) : undefined;
+        if (!command?.success) {
+          finish(1008, 'invalid_event', 'The call received an unsupported message.');
+          return;
+        }
+        const data = command.data;
+        if (data.type === 'activity.start') adapter.start();
+        else if (data.type === 'activity.end') adapter.end();
+        else adapter.interrupt(data.turnId, data.playedMs);
+      } catch {
+        finish(1011, 'relay_error', 'The call was interrupted. Please reconnect.');
+      }
+    });
+    upstream.addEventListener('message', event => {
+      if (closed) return;
+      try { adapter.receive(readEvent(event.data)); }
+      catch { finish(1011, 'provider_unavailable', 'The voice service disconnected. Please reconnect.'); }
+    });
+    const providerClosed = () => finish(1011, 'provider_unavailable', 'The voice service disconnected. Please reconnect.');
+    upstream.addEventListener('close', providerClosed);
+    upstream.addEventListener('error', providerClosed);
+    server.addEventListener('close', () => finish(1000));
+    server.addEventListener('error', () => finish(1011));
+    send({ type: 'ready', protocol: 1, activityDetection: 'manual' });
+    return new Response(null, { status: 101, webSocket: client, headers: { 'Cache-Control': 'no-store' } });
+  }
+  return Response.json({ error: 'Live Talk unavailable' }, { status: 503, headers: { 'Cache-Control': 'no-store' } });
+}

@@ -9,12 +9,14 @@ import {
   generateReply, medicalEmergencyReply, readStudyImage, safetyReply, screenOverQuotaSafety, transcribeVoice,
 } from './services/gemini';
 import { localScripturePassages, retrievePassages } from './services/rag';
+import { loadRoutingPolicy } from './services/llm/policy';
 import type { LlmImage } from './services/llm/types';
 import { dailyDevotional } from './services/devotional';
 import { passageCandidates, resolvePassage } from './services/bsb';
 import { reviewedLiveCallStarter, reviewedStarterById, reviewedStarterIdForText, reviewedStarterVariants, reviewedSuggestion, starterSuggestions } from './services/chatSuggestions';
 import { completeReviewedSend, reviewedFeedback, reviewedRequestHash, writeReviewedVariant } from './services/reviewedChat';
 import { createLiveCallSession, liveCallVoice } from './services/liveCall';
+import { liveRelay } from './services/liveRelay/index';
 import {
   buildUsageSnapshot, isSafetySuppressed, isVerifiedPlus, normalizeIanaTimeZone,
   normalizePlusStorefront, parseDbTimestampMs, plusLimitsForStorefront, readServerConfig,
@@ -35,6 +37,7 @@ export type Env = {
   [K in keyof CompanionBindings]: CompanionBindings[K] extends string ? string : CompanionBindings[K]
 } & {
   FIREBASE_PROJECT_ID?: string; GEMINI_API_KEY: string; CF_AIG_TOKEN?: string; ANTHROPIC_API_KEY?: string;
+  OPENAI_API_KEY?: string;
   MODEL_FAST?: string; MODEL_DEEP?: string;
   LIVE_CALL_MODEL?: string; LIVE_CALL_TEST_UID?: string; LIVE_CALL_MANUAL_ACTIVITY?: string;
   FREE_DAILY_TEXT_LIMIT?: string; FREE_MONTHLY_TEXT_LIMIT?: string;
@@ -768,6 +771,20 @@ app.post('/v1/live-call/reviewed-starter', async c => {
   return starter ? c.json(starter) : c.body(null, 204);
 });
 
+app.get('/v1/live-call/relay', async c => {
+  if (!c.env.LIVE_CALL_TEST_UID || c.get('uid') !== c.env.LIVE_CALL_TEST_UID)
+    throw new HTTPException(404, { message: 'Live Call unavailable' });
+  if (c.req.header('Upgrade')?.toLowerCase() !== 'websocket')
+    throw new HTTPException(426, { message: 'WebSocket upgrade required' });
+  const voices = c.req.queries('voice');
+  const voice = liveCallVoice.safeParse(voices?.[0]);
+  if ((voices?.length ?? 0) > 1 || !voice.success)
+    throw new HTTPException(400, { message: 'Unsupported Live Call voice' });
+  const profile = await c.env.DB.prepare('SELECT preferred_language FROM users WHERE id=?')
+    .bind(c.get('uid')).first<{ preferred_language: string }>();
+  return liveRelay(c.env, c.get('requestSignal'), voice.data, profile?.preferred_language);
+});
+
 app.post('/v1/live-call/session', async c => {
   const { GEMINI_API_KEY, LIVE_CALL_MANUAL_ACTIVITY, DB } = c.env;
   const LIVE_CALL_MODEL = requireLiveCallPilot(c);
@@ -1241,8 +1258,9 @@ async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
       throw new HTTPException(409, { message: 'Chat safety state changed' });
     const voice = typeof input !== 'string' && input.modality === 'voice'
       ? await transcribeVoice(env, input.file, input.mimeType, { signal, onUsage }) : null;
+    const studyRouting = modality === 'vision' ? await loadRoutingPolicy(env) : undefined;
     const study = typeof input !== 'string' && input.modality === 'vision'
-      ? await readStudyImage(env, input.file, input.mimeType, { signal, onUsage }).catch(error => {
+      ? await readStudyImage(env, input.file, input.mimeType, { routing: studyRouting, signal, onUsage }).catch(error => {
         if (failureReason(error) === 'safety_block') return null;
         throw error;
       }) : undefined;
@@ -1295,7 +1313,7 @@ async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
           previousReviewedReplies: reviewedRepeat.previousReviewedReplies,
           askedForDifferentExplanation: reviewedRepeat.askedForDifferentExplanation,
         } : {}) },
-        { voice: modality === 'voice', stream: !!progress, signal, onUsage,
+        { voice: modality === 'voice', stream: !!progress, routing: studyRouting, signal, onUsage,
           onStage: stage => { if (stage !== 'validating') progress?.generating(); } });
       if (!generated.crisis && reviewedRepeat?.previousReviewedReplies.includes(generated.reply.trim())) {
         return { ...generated, reply: 'Which part would you like me to explain in a different way?',

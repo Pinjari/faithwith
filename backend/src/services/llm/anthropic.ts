@@ -36,8 +36,8 @@ const streamErrorStatuses: Record<string, number> = {
   overloaded_error: 529,
 };
 
-export function anthropicProvider(env: Env, deep: boolean): LlmProvider {
-  const model = env.ANTHROPIC_MODEL?.trim() || haikuModel;
+export function anthropicProvider(env: Env, deep: boolean, override?: string): LlmProvider {
+  const model = override ?? (env.ANTHROPIC_MODEL?.trim() || haikuModel);
   const apiKey = env.ANTHROPIC_API_KEY?.trim();
   async function run(request: LlmRequest, options: LlmOptions, stream: boolean): Promise<LlmResult> {
     if (!apiKey) throw new ModelFailure('provider_unconfigured', 'Anthropic secret is missing');

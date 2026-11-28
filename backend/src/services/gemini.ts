@@ -9,7 +9,8 @@ import type { ModelUsageSample } from './telemetry';
 import { failureContext, ModelFailure, tagFailure } from './llm/errors';
 import { deepModel, fallbackModel, fastModel, structured } from './llm/gemini';
 import { parseProviderJson } from './llm/response';
-import { providerRoutingEnabled, runProvider } from './llm/router';
+import { loadRoutingPolicy, type RoutingPolicy } from './llm/policy';
+import { runProvider } from './llm/router';
 import type { LlmImage } from './llm/types';
 
 export { deepModel, fastModel, gatewayPost } from './llm/gemini';
@@ -92,13 +93,14 @@ const imagePrompt =
   'if no reference is readable, set suggestedReference to null. Never invent a reference.';
 
 export async function readStudyImage(env: Env, file: File, mimeType: LlmImage['mimeType'],
-  options?: { signal?: AbortSignal; onUsage?: (sample: ModelUsageSample) => void }) {
+  options?: { routing?: RoutingPolicy | null; signal?: AbortSignal; onUsage?: (sample: ModelUsageSample) => void }) {
   const image = { mimeType, data: Buffer.from(await file.arrayBuffer()).toString('base64') };
   const input = 'Read the visible text.';
+  const routing = options?.routing === undefined ? await loadRoutingPolicy(env) : options.routing;
   try {
-    const raw = providerRoutingEnabled(env)
+    const raw = routing
       ? (await runProvider(env, { systemPrompt: imagePrompt, input, image, schema: imageJson },
-        { ...options, model: fastModel(env), stage: 'vision_ocr' }, parseProviderJson)).data
+        { ...options, routing, model: fastModel(env), stage: 'vision_ocr' }, parseProviderJson)).data
       : await withFallback('vision', fastModel(env), false, (model, deep) =>
         structured(env, model, imagePrompt, input, imageJson, deep, image, options?.signal,
           { stage: 'vision', onUsage: options?.onUsage }));
@@ -499,7 +501,7 @@ function prayerDuringOutage(input: ChatInput): Reply | null {
 }
 
 export async function generateReply(env: Env, input: ChatInput,
-  options?: { voice?: boolean; stream?: boolean; signal?: AbortSignal;
+  options?: { voice?: boolean; stream?: boolean; routing?: RoutingPolicy | null; signal?: AbortSignal;
     onStage?: (stage: ReplyStage) => void; onUsage?: (sample: ModelUsageSample) => void }): Promise<Reply> {
   options?.signal?.throwIfAborted();
   const immediate = crisisReply(input.message, input.language) ?? medicalEmergencyReply(input.message, input.language);
@@ -520,18 +522,18 @@ export async function generateReply(env: Env, input: ChatInput,
   const payload = {...context, includePrayer, RETRIEVED_SCRIPTURE: passages};
   const fast = fastModel(env);
   const deepRoute = deepModel(env);
-  const routed = !options?.voice && providerRoutingEnabled(env);
+  const routing = options?.voice ? null : options?.routing === undefined ? await loadRoutingPolicy(env) : options.routing;
   let usedModel = fast;
   const stage: FallbackStage = options?.voice ? 'voice_reply' : input.photoText === undefined ? 'chat' : 'vision';
   async function draft(useDeep: boolean) {
     const model = useDeep ? deepRoute : fast;
     options?.onStage?.(useDeep ? 'escalating' : 'generating');
     let raw: unknown;
-    if (routed) {
+    if (routing) {
       const generated = await runProvider(env, {
         systemPrompt: prompt, input: { ...context, includePrayer }, history: input.history,
         scripture: passages, schema: chatJson,
-      }, { ...options, model, stage, deep: useDeep }, text => {
+      }, { ...options, routing, model, stage, deep: useDeep }, text => {
         const reply = parseProviderJson(text) as { crisis?: unknown; reply?: unknown } | null;
         if (reply?.crisis === true)
           throw new ModelFailure('safety_block', 'Model flagged this turn for safety');
@@ -556,13 +558,13 @@ export async function generateReply(env: Env, input: ChatInput,
   let result: z.infer<typeof chatSchema>;
   try {
     result = await draft(deep);
-    if (!routed && !deep && result.needsPastoralCare && !result.crisis && deepRoute !== fast) {
+    if (!routing && !deep && result.needsPastoralCare && !result.crisis && deepRoute !== fast) {
       result = await draft(true);
     }
   } catch (error) {
     options?.signal?.throwIfAborted();
-    if (routed && error instanceof ModelFailure && error.code === 'safety_block') return safetyReply(input.language);
-    if (!routed && stage === 'chat' && error instanceof ModelFailure && ['timeout', 'upstream_503'].includes(error.code)) {
+    if (routing && error instanceof ModelFailure && error.code === 'safety_block') return safetyReply(input.language);
+    if (!routing && stage === 'chat' && error instanceof ModelFailure && ['timeout', 'upstream_503'].includes(error.code)) {
       const prayer = prayerDuringOutage(input);
       if (prayer) {
         console.warn(JSON.stringify({event: 'prayer_outage_reply', reason: error.code, stage}));

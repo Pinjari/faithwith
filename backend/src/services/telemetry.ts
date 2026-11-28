@@ -18,6 +18,7 @@ const MODEL_RATES_PER_M: Record<string, Rate> = {
   'gemini-4-hydrogen': { input: 1.50, cachedInput: 0.075, output: 7.50 },
   'gemini-3.5-flash-lite': { input: 0.30, cachedInput: 0.03, output: 2.50 },
   'gemini-embedding-001': { input: 0.15, cachedInput: 0.15, output: 0.0 },
+  'gpt-5.4-mini': { input: 0.75, cachedInput: 0.075, output: 4.50 },
 };
 
 export function estimateCostMicros(sample: ModelUsageSample, now = new Date()): number | undefined {

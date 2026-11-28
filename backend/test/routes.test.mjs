@@ -1341,7 +1341,7 @@ function routedChatFixture(t, overrides = {}) {
     const url = new URL(target);
     if (url.hostname === 'www.googleapis.com') return Response.json({ keys: [localJwk] });
     calls.push({
-      url, provider: url.hostname === 'api.anthropic.com' ? 'anthropic' : 'gemini',
+      url, provider: url.hostname === 'api.anthropic.com' ? 'anthropic' : url.hostname === 'api.openai.com' ? 'openai' : 'gemini',
       headers: new Headers(init.headers), body: JSON.parse(init.body),
     });
     const respond = queued.shift();
@@ -1645,6 +1645,112 @@ test('Photo Study uses Haiku for image OCR and explanation under one media reser
   assert.equal(JSON.parse(calls[3].body.messages[0].content[0].text).photoText, text);
   assert.deepEqual(attempts().filter(sample => sample.provider === 'anthropic')
     .map(sample => [sample.stage, sample.fallback_reason]), [['vision_ocr', 'upstream_503'], ['vision', 'upstream_502']]);
+});
+
+function setRouting(sqlite, targets) {
+  sqlite.prepare(`INSERT INTO llm_routing_policy(id, targets_json) VALUES (1, ?)
+    ON CONFLICT(id) DO UPDATE SET targets_json=excluded.targets_json`).run(JSON.stringify(targets));
+}
+
+function openAiEnvelope(draft) {
+  return {
+    status: 'completed', output: [{ content: [{ type: 'output_text', text: JSON.stringify(draft) }] }],
+    usage: { input_tokens: 200, output_tokens: 30, input_tokens_details: { cached_tokens: 10 } },
+  };
+}
+
+test('Photo Study keeps one D1 policy while later turns see a remote model change', async t => {
+  const { sqlite, vision, chat, calls, queued, counts, attempts } = routedChatFixture(t, {
+    OPENAI_API_KEY: 'synthetic-openai-key',
+  });
+  setRouting(sqlite, [{ provider: 'openai', model: 'gpt-5.4-mini' }]);
+  const note = 'Patience makes room for growth.';
+  queued.push(() => {
+    setRouting(sqlite, [{ provider: 'gemini', model: 'gemini-test-override' }]);
+    return Response.json(openAiEnvelope({ extractedText: note, suggestedReference: null }));
+  }, Response.json(openAiEnvelope(routedDraft())), geminiDraft());
+
+  const photo = await vision();
+  assert.equal(photo.status, 200);
+  assert.equal(photo.result.extractedText, note);
+  assert.equal(photo.result.reply, routedDraft().reply);
+  assert.deepEqual(counts('media_count'), [1, 1]);
+  assert.deepEqual(counts(), [0, 0]);
+  assert.equal((await chat()).status, 200);
+  assert.deepEqual(calls.map(call => call.provider), ['openai', 'openai', 'gemini']);
+  const ocr = calls[0];
+  assert.equal(ocr.url.href, 'https://api.openai.com/v1/responses');
+  assert.equal(ocr.headers.get('authorization'), 'Bearer synthetic-openai-key');
+  assert.equal(ocr.body.store, false);
+  assert.equal(ocr.body.model, 'gpt-5.4-mini');
+  assert.equal(ocr.body.text.format.strict, true);
+  assert.deepEqual(ocr.body.input[0].content[1], {
+    type: 'input_image', detail: 'auto', image_url: 'data:image/jpeg;base64,/9j/4A==',
+  });
+  assert.equal(JSON.parse(calls[1].body.input[0].content[0].text).photoText, note);
+  assert.match(calls[2].url.pathname, /gemini-test-override:generateContent$/);
+  assert.equal(attempts()[0].output_tokens, 30);
+});
+
+test('ordered three-provider routing treats Haiku overload as retryable under one quota charge', async t => {
+  const { sqlite, chat, calls, queued, counts, attempts } = routedChatFixture(t, {
+    OPENAI_API_KEY: 'synthetic-openai-key',
+  });
+  setRouting(sqlite, [{ provider: 'anthropic' }, { provider: 'openai' }, { provider: 'gemini' }]);
+  queued.push(unavailable(529), unavailable(503), geminiDraft());
+  assert.equal((await chat()).status, 200);
+  assert.deepEqual(calls.map(call => call.provider), ['anthropic', 'openai', 'gemini']);
+  assert.deepEqual(attempts().map(row => row.fallback_reason), [null, 'upstream_529', 'upstream_503']);
+  assert.deepEqual(counts(), [1, 1]);
+});
+
+test('three provider failures refund the reservation without saving a turn', async t => {
+  const { sqlite, chat, calls, queued, counts } = routedChatFixture(t, {
+    OPENAI_API_KEY: 'synthetic-openai-key',
+  });
+  setRouting(sqlite, [{ provider: 'gemini' }, { provider: 'anthropic' }, { provider: 'openai' }]);
+  queued.push(geminiDraft(), unavailable(503), unavailable(503), unavailable(503));
+  assert.equal((await chat()).status, 200);
+  assert.equal((await chat()).status, 503);
+  assert.deepEqual(calls.map(call => call.provider), ['gemini', 'gemini', 'anthropic', 'openai']);
+  assert.deepEqual(counts(), [1, 1]);
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM messages').get().n, 2);
+});
+
+test('OpenAI SSE carries a validated reply and a refusal never crosses providers', async t => {
+  const { sqlite, chat, calls, queued, counts } = routedChatFixture(t, {
+    OPENAI_API_KEY: 'synthetic-openai-key',
+  });
+  setRouting(sqlite, [{ provider: 'openai' }, { provider: 'gemini' }]);
+  queued.push(
+    modelEvents({ type: 'response.output_text.delta', delta: '{"reply":' },
+      { type: 'response.completed', response: openAiEnvelope(routedDraft()) }),
+    modelEvents({ type: 'response.refusal.delta', delta: 'refused' }),
+    Response.json({ error: { code: 'content_policy_violation' } }, { status: 400 }),
+    modelEvents({ type: 'response.output_text.delta', delta: '{"reply":"unfinished' }),
+  );
+  assert.match((await chat(undefined, true)).result, /event: complete/);
+  const refusal = (await chat(undefined, true)).result;
+  assert.match(refusal, /"crisis":true/);
+  assert.doesNotMatch(refusal, /event: error|refused/);
+  assert.equal((await chat()).result.crisis, true);
+  const interrupted = (await chat(undefined, true)).result;
+  assert.match(interrupted, /event: error/);
+  assert.doesNotMatch(interrupted, /event: complete|unfinished/);
+  assert.deepEqual(calls.map(call => call.provider), ['openai', 'openai', 'openai', 'openai']);
+  assert.deepEqual(counts(), [1, 1]);
+});
+
+test('an invalid or uncredentialed remote routing policy uses environment defaults', async t => {
+  const { sqlite, chat, calls, queued, counts } = routedChatFixture(t);
+  setRouting(sqlite, [{ provider: 'openai' }]);
+  queued.push(geminiDraft());
+  assert.equal((await chat()).status, 200);
+  setRouting(sqlite, [{ provider: 'anthropic' }, { provider: 'anthropic' }]);
+  queued.push(geminiDraft());
+  assert.equal((await chat()).status, 200);
+  assert.deepEqual(calls.map(call => call.provider), ['gemini', 'gemini']);
+  assert.deepEqual(counts(), [2, 2]);
 });
 
 if (process.env.LIVE_ANTHROPIC_SMOKE === '1') {
