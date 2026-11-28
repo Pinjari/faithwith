@@ -13,6 +13,14 @@
 
   // Runtime flags & Companion Plus server-configured limits
   "vars": {
+    "AI_PRIMARY": "gemini",
+    "AI_FALLBACK": "anthropic",
+    "AI_FALLBACK_ENABLED": "true",
+    "ANTHROPIC_MODEL": "claude-haiku-5-5",
+    "AI_GEMINI_FIRST_TOKEN_TIMEOUT_MS": "8000",
+    "AI_GEMINI_TIMEOUT_MS": "25000",
+    "AI_ANTHROPIC_FIRST_TOKEN_TIMEOUT_MS": "8000",
+    "AI_ANTHROPIC_TIMEOUT_MS": "25000",
     "USE_RAG": "false",
     "AI_GATEWAY_BASE_URL": "https://gateway.ai.cloudflare.com/v1/6acbb4ceaec48a3a0908da488bd7313b/christian-companion/google-ai-studio",
     "EMBEDDING_MODEL": "gemini-embedding-001",

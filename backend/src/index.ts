@@ -9,6 +9,7 @@ import {
   generateReply, medicalEmergencyReply, readStudyImage, safetyReply, screenOverQuotaSafety, transcribeVoice,
 } from './services/gemini';
 import { localScripturePassages, retrievePassages } from './services/rag';
+import type { LlmImage } from './services/llm/types';
 import { dailyDevotional } from './services/devotional';
 import { passageCandidates, resolvePassage } from './services/bsb';
 import { reviewedLiveCallStarter, reviewedStarterById, reviewedStarterIdForText, reviewedStarterVariants, reviewedSuggestion, starterSuggestions } from './services/chatSuggestions';
@@ -33,7 +34,7 @@ import {
 export type Env = {
   [K in keyof CompanionBindings]: CompanionBindings[K] extends string ? string : CompanionBindings[K]
 } & {
-  FIREBASE_PROJECT_ID?: string; GEMINI_API_KEY: string; CF_AIG_TOKEN?: string;
+  FIREBASE_PROJECT_ID?: string; GEMINI_API_KEY: string; CF_AIG_TOKEN?: string; ANTHROPIC_API_KEY?: string;
   MODEL_FAST?: string; MODEL_DEEP?: string;
   LIVE_CALL_MODEL?: string; LIVE_CALL_TEST_UID?: string; LIVE_CALL_MANUAL_ACTIVITY?: string;
   FREE_DAILY_TEXT_LIMIT?: string; FREE_MONTHLY_TEXT_LIMIT?: string;
@@ -54,7 +55,7 @@ export type Env = {
   ALLOW_SANDBOX_PURCHASES?: string;
   REVENUECAT_SECRET_API_KEY?: string; REVENUECAT_WEBHOOK_SECRET?: string;
 };
-export type AppEnv = { Bindings: Env; Variables: { uid: string } };
+export type AppEnv = { Bindings: Env; Variables: { uid: string; requestSignal: AbortSignal } };
 type Ctx = Context<AppEnv>;
 const app = new Hono<AppEnv>();
 
@@ -150,7 +151,12 @@ function ensureUser(db: D1Database, uid: string) {
   return db.prepare('INSERT INTO users(id) VALUES (?) ON CONFLICT(id) DO NOTHING').bind(uid);
 }
 app.use('*', cors());
-app.use('/v1/*', async (c, next) => { c.header('Cache-Control', 'no-store'); await next(); });
+app.use('/v1/*', async (c, next) => {
+  c.header('Cache-Control', 'no-store');
+  // Hono can replace the request while buffering a size-limited body.
+  c.set('requestSignal', c.req.raw.signal);
+  await next();
+});
 app.use('/v1/*', firebaseAuth);
 const maxVoiceBytes = 5_000_000;
 const maxVisionBytes = 2_000_000;
@@ -809,7 +815,7 @@ function streamErrorBody(error: unknown) {
 
 function streamChat(c: Ctx, run: (progress: ChatProgress) => ReturnType<typeof respond>) {
   const cancelled = new AbortController();
-  const signal = AbortSignal.any([c.req.raw.signal, cancelled.signal]);
+  const signal = AbortSignal.any([c.get('requestSignal'), cancelled.signal]);
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -866,7 +872,10 @@ app.post('/v1/scripture/resolve', async c => {
 const mediaFields = chat.pick({ conversationId: true, language: true });
 const visionFields = mediaFields.extend({ prompt: text(1000).optional() });
 type Modality = 'voice' | 'vision';
-type Upload = { file: File; mimeType: string; modality: Modality; prompt?: string };
+type Upload = { file: File } & (
+  { modality: 'voice'; mimeType: string } |
+  { modality: 'vision'; mimeType: LlmImage['mimeType']; prompt: string }
+);
 
 async function mediaForm<T extends z.ZodTypeAny>(c: Ctx, field: 'audio' | 'image', maxBytes: number, schema: T) {
   if (!/^multipart\/form-data\s*;/i.test(c.req.header('content-type') ?? ''))
@@ -896,7 +905,7 @@ app.post('/v1/voice', async c => {
 app.post('/v1/vision', async c => {
   const { file, fields } = await mediaForm(c, 'image', maxVisionBytes, visionFields);
   const prefix = new Uint8Array(await file.slice(0, 12).arrayBuffer());
-  let mimeType: string;
+  let mimeType: LlmImage['mimeType'];
   if (prefix[0] === 0xff && prefix[1] === 0xd8 && prefix[2] === 0xff) mimeType = 'image/jpeg';
   else if (String.fromCharCode(...prefix.slice(0, 4)) === 'RIFF' &&
     String.fromCharCode(...prefix.slice(8, 12)) === 'WEBP') mimeType = 'image/webp';
@@ -919,21 +928,24 @@ async function respond(c: Ctx, p: ChatParams, input: string | Upload, progress?:
   const parsed = header === undefined ? undefined : clientTurnId.safeParse(header);
   if (parsed && !parsed.success) throw new HTTPException(400, { message: 'Invalid chat turn ID' });
   const send = parsed ? { id: parsed.data, claimed: false } : undefined;
-  try {
-    return await respondToTurn(c, p, input, progress, send);
-  } finally {
+  const turn = respondToTurn(c, p, input, progress, send).finally(async () => {
     if (send?.claimed) {
       await c.env.DB.prepare(`DELETE FROM reviewed_chat_sends
         WHERE user_id=? AND send_id=? AND response_json IS NULL`).bind(c.get('uid'), send.id).run();
     }
+  });
+  if (!progress && (typeof input === 'string' || input.modality === 'vision')) {
+    // Keep a reserved turn alive long enough to refund after the client disconnects.
+    c.executionCtx.waitUntil(turn.catch(() => {}));
   }
+  return turn;
 }
 
 async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
   progress?: ChatProgress, send?: ReviewedSend): Promise<ChatResult> {
-  const signal = progress?.signal;
-  signal?.throwIfAborted();
   const modality = typeof input === 'string' ? 'text' : input.modality;
+  const signal = progress?.signal ?? (modality === 'voice' ? undefined : c.get('requestSignal'));
+  signal?.throwIfAborted();
   const isMedia = modality !== 'text';
   const env = c.env, db = env.DB, uid = c.get('uid');
   const config = readServerConfig(env);
@@ -947,20 +959,19 @@ async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
   const onUsage = (sample: ModelUsageSample) => usageSamples.push(sample);
 
   const flushUsageTelemetry = async () => {
-    for (const sample of usageSamples) {
+    const aiTurnId = usageSamples.some(sample => sample.provider) ? crypto.randomUUID() : undefined;
+    for (const sample of usageSamples.splice(0)) {
       await recordTelemetry(db, {
+        ...sample,
         eventType: 'ai_turn',
         tier: window.plan,
         storefront: hints.storefront,
         platform: hints.platform,
         pricePhase: config.pricePhase,
-        model: sample.model,
-        stage: sample.stage,
-        inputTokens: sample.inputTokens,
-        outputTokens: sample.outputTokens,
-        cachedTokens: sample.cachedTokens,
-        thoughtsTokens: sample.thoughtsTokens,
+        aiTurnId,
         estimatedCostMicros: estimateCostMicros(sample),
+      }).catch(() => {
+        console.warn(JSON.stringify({ event: 'ai_telemetry_unavailable' }));
       });
     }
   };
@@ -1131,15 +1142,15 @@ async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
     }
   }
 
-  // Vision custom prompts can also be screened locally before ordinary quota refusal.
-  if (typeof input !== 'string' && input.modality === 'vision' && input.prompt) {
-    const promptCrisis = crisisReply(input.prompt, lang);
-    if (promptCrisis) {
+  // Screen photo prompts before OCR and quota, just as for text Chat.
+  if (typeof input !== 'string' && input.modality === 'vision') {
+    const promptSafety = crisisReply(input.prompt, lang) ?? medicalEmergencyReply(input.prompt, lang);
+    if (promptSafety) {
       await suppressSafety24h.run();
       const counts = await readUsageCounters(db, uid, window);
       return {
         conversationId: id,
-        ...promptCrisis,
+        ...promptSafety,
         extractedText: '',
         passageCandidates: [],
         audioUrl: null,
@@ -1220,10 +1231,9 @@ async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
     );
   }
 
-  const markSafety = db.prepare(`UPDATE conversations SET safety_until=datetime('now','+10 minutes') WHERE id=?1 AND user_id=?2
-    AND EXISTS(SELECT 1 FROM users WHERE id=?2 AND chat_epoch=?3)`).bind(id, uid, user.chat_epoch);
-
   try {
+    const markSafety = db.prepare(`UPDATE conversations SET safety_until=datetime('now','+10 minutes') WHERE id=?1 AND user_id=?2
+      AND EXISTS(SELECT 1 FROM users WHERE id=?2 AND chat_epoch=?3)`).bind(id, uid, user.chat_epoch);
     signal?.throwIfAborted();
     const owned = await ensureConversation();
     if (!owned) throw new HTTPException(404, { message: 'Conversation not found' });
@@ -1232,18 +1242,20 @@ async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
     const voice = typeof input !== 'string' && input.modality === 'voice'
       ? await transcribeVoice(env, input.file, input.mimeType, { signal, onUsage }) : null;
     const study = typeof input !== 'string' && input.modality === 'vision'
-      ? await readStudyImage(env, input.file, input.mimeType, { signal, onUsage }) : null;
+      ? await readStudyImage(env, input.file, input.mimeType, { signal, onUsage }).catch(error => {
+        if (failureReason(error) === 'safety_block') return null;
+        throw error;
+      }) : undefined;
     const photoText = study?.extractedText;
     if (voice?.transcript === '') throw new HTTPException(422, { message: 'No intelligible speech detected' });
     if (photoText === '') throw new HTTPException(422, { message: 'No readable text detected' });
-    const message = typeof input === 'string' ? input : voice?.transcript ?? input.prompt ?? '';
+    const message = typeof input === 'string' ? input : input.modality === 'vision' ? input.prompt : voice?.transcript ?? '';
     const speechCrisis = voice ? crisisReply(message, lang) : null;
     const speechMedical = voice && !speechCrisis ? medicalEmergencyReply(message, lang) : null;
     if (speechCrisis || speechMedical) {
       if (speechCrisis) await markSafety.run();
       await suppressSafety24h.run();
       const released = await refundTurnAtomic(db, uid, window, isMedia);
-      await flushUsageTelemetry();
       return {
         conversationId: id,
         ...(speechCrisis ?? speechMedical!),
@@ -1257,7 +1269,7 @@ async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
     const reviewedHit = !reviewedRepeat && typeof input === 'string' && p.suggestion && !owned.safety_until
       ? reviewedSuggestion(p.suggestion.id, p.suggestion.catalogVersion, message, lang, user.translation) : undefined;
     const reviewed = reviewedHit ? (({ isStarter: _s, ...rest }) => rest)(reviewedHit) : undefined;
-    const result = reviewed ?? await (async () => {
+    const result = study === null ? safetyReply(lang) : reviewed ?? await (async () => {
       const [history, retrievedPassages, notes] = await Promise.all([
         db.prepare(`SELECT role, content FROM messages WHERE conversation_id=? AND user_id=?
           AND created_at >= ${chatRetentionCutoff}
@@ -1276,7 +1288,6 @@ async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
       const memories = notes.results.filter(note => [...keywords(note.content)].some(word =>
         currentWords.has(word) && !['please', 'about', 'would', 'could', 'should', 'remember', 'with', 'that', 'this', 'what', 'have'].includes(word)))
         .slice(0, 3).map(note => note.content);
-      // The deep-escalation retry reports `generating` again: it is a second, longer model call.
       const generated = await generateReply(env, { message, language: lang, denomination: user.denomination,
         preferredTranslation: user.translation, mood, photoText, includePrayer: p.includePrayer,
         history: history.results.reverse(), memories, prayers: [], passages,
@@ -1284,9 +1295,7 @@ async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
           previousReviewedReplies: reviewedRepeat.previousReviewedReplies,
           askedForDifferentExplanation: reviewedRepeat.askedForDifferentExplanation,
         } : {}) },
-        { voice: modality === 'voice', signal, onUsage,
-          // `generating` is emitted per model call, so a deep-escalation retry reports progress again.
-          // `validating` is deliberately not forwarded: the whole-reply guards take no measurable time.
+        { voice: modality === 'voice', stream: !!progress, signal, onUsage,
           onStage: stage => { if (stage !== 'validating') progress?.generating(); } });
       if (!generated.crisis && reviewedRepeat?.previousReviewedReplies.includes(generated.reply.trim())) {
         return { ...generated, reply: 'Which part would you like me to explain in a different way?',
@@ -1299,7 +1308,6 @@ async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
       await markSafety.run();
       await suppressSafety24h.run();
       const released = await refundTurnAtomic(db, uid, window, isMedia);
-      await flushUsageTelemetry();
       return {
         conversationId: id,
         ...result,
@@ -1328,11 +1336,12 @@ async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
       ...(reviewedRepeat && send ? [completeReviewedSend(db, uid, send.id, response, assistantId)] : []),
     ]);
     if (!written.results.length) throw new HTTPException(409, { message: 'Chat history was deleted' });
-    await flushUsageTelemetry();
     return response;
   } catch (err) {
     await refundTurnAtomic(db, uid, window, isMedia);
     throw err;
+  } finally {
+    await flushUsageTelemetry();
   }
 }
 

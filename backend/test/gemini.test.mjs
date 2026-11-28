@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { generateReply, crisisReply, medicalEmergencyReply, extractMemories, readStudyImage, transcribeVoice } from '../src/services/gemini.ts';
+import { estimateCostMicros } from '../src/services/telemetry.ts';
 
 const env = {
   AI_GATEWAY_BASE_URL: 'https://gateway.ai.cloudflare.com/v1/0123456789abcdef0123456789abcdef/test/google-ai-studio',
@@ -12,6 +13,33 @@ const input = {
 };
 const reply = {reply: 'Grace is a gift.', suggestedPrayer: null, avatarExpression: 'calm', detectedEmotion: 'calm', usedCitationIds: ['p'], crisis: false, needsPastoralCare: false};
 const candidate = draft => Response.json({candidates: [{finishReason: 'STOP', content: {parts: [{text: JSON.stringify(draft)}]}}]});
+
+test('model cost estimates use standard rates and include reported reasoning and cache tokens', () => {
+  const sample = { inputTokens: 2000, outputTokens: 300, cachedTokens: 0, thoughtsTokens: 0, stage: 'chat' };
+  assert.equal(estimateCostMicros({ ...sample, model: 'claude-haiku-5-5' }), 350);
+  assert.equal(estimateCostMicros({ ...sample, model: 'claude-haiku-5-5', cachedTokens: 1000, cacheWriteTokens: 400 }), 270);
+  assert.equal(estimateCostMicros({ ...sample, model: 'gemini-4-hydrogen', thoughtsTokens: 100 }), 6000);
+  assert.equal(estimateCostMicros({ ...sample, model: 'gemini-3.8-flash' }, new Date('2026-11-28')), 2625);
+  assert.equal(estimateCostMicros({ ...sample, model: 'gemini-3.8-flash' }, new Date('2027-01-02')), 5250);
+  assert.equal(estimateCostMicros({ ...sample, model: 'claude-haiku-5-5', usageKnown: false }), undefined);
+});
+
+function testAgainstAdapters(name, run) {
+  for (const provider of ['gemini', 'anthropic']) {
+    const bindings = {
+      ...env, AI_FALLBACK_ENABLED: 'true', AI_PRIMARY: provider, AI_FALLBACK: provider,
+      ANTHROPIC_API_KEY: 'synthetic-key', ANTHROPIC_MODEL: 'claude-haiku-5-5',
+    };
+    const model = provider === 'gemini' ? env.MODEL_FAST : bindings.ANTHROPIC_MODEL;
+    const response = draft => provider === 'gemini' ? candidate(draft) : Response.json({
+      stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(draft) }],
+    });
+    const request = body => provider === 'gemini'
+      ? { prompt: body.systemInstruction.parts[0].text, payload: JSON.parse(body.contents[0].parts[0].text) }
+      : { prompt: body.system, payload: JSON.parse(body.messages[0].content[0].text) };
+    test(name + ' (' + provider + ')', t => run(t, bindings, response, request, model));
+  }
+}
 
 test('fast and deep calls use the authenticated gateway, prevent caching, and construct verified cards', async t => {
   const urls = [];
@@ -32,10 +60,10 @@ test('fast and deep calls use the authenticated gateway, prevent caching, and co
   assert.match(urls[1], /gemini-3\.8-flash:generateContent$/);
 });
 
-test('everyday numerals pass while unverified Scripture citations and divine impersonation fail with reason codes', async t => {
+testAgainstAdapters('everyday numerals pass while unverified Scripture citations and divine impersonation fail with reason codes', async (t, bindings, response, _request, model) => {
   const warn = t.mock.method(console, 'warn', () => {});
   let draft;
-  t.mock.method(globalThis, 'fetch', async () => candidate(draft));
+  t.mock.method(globalThis, 'fetch', async () => response(draft));
   const allowed = [
     'Here are 3 small steps you can take.',
     'Keep going for 24 hours.',
@@ -58,7 +86,7 @@ test('everyday numerals pass while unverified Scripture citations and divine imp
   ];
   for (const prose of allowed) {
     draft = {...reply, reply: prose, suggestedPrayer: 'Thank you for 3 new mercies.'};
-    const result = await generateReply(env, input);
+    const result = await generateReply(bindings, input);
     assert.equal(result.reply, prose);
     assert.equal(result.suggestedPrayer, 'Thank you for 3 new mercies.');
   }
@@ -87,7 +115,7 @@ test('everyday numerals pass while unverified Scripture citations and divine imp
   ];
   async function rejection(overrides) {
     draft = {...reply, ...overrides};
-    try { await generateReply(env, input); }
+    try { await generateReply(bindings, input); }
     catch (error) { return error; }
     assert.fail('expected a rejection for: ' + JSON.stringify(overrides));
   }
@@ -101,17 +129,18 @@ test('everyday numerals pass while unverified Scripture citations and divine imp
   assert.equal((await rejection({detectedEmotion: 'unknown'})).reason, 'invalid_response');
 
   const logs = warn.mock.calls.map(call => JSON.parse(call.arguments[0]));
-  assert.equal(logs.length, cited.length * 2 + 3 + 2);  for (const log of logs) {
+  assert.equal(logs.length, cited.length * 2 + 3 + 2);
+  for (const log of logs) {
     assert.deepEqual(Object.keys(log).sort(), ['event', 'model', 'reason']);
     assert.equal(log.event, 'prose_rejected');
-    assert.equal(log.model, env.MODEL_FAST);
+    assert.equal(log.model, model);
     assert.ok(['scripture_reference', 'divine_impersonation', 'unretrieved_citation', 'invalid_response'].includes(log.reason));
   }
   const raw = warn.mock.calls.map(call => call.arguments.join(' ')).join('|');
   for (const prose of [...cited, 'I am Jesus Christ.', input.message]) assert.ok(!raw.includes(prose), prose);
 });
 
-test('crisis signals and model triage select localized human-help text', async t => {
+testAgainstAdapters('crisis signals and model triage select localized human-help text', async (t, bindings, response) => {
   assert.match(crisisReply('No quiero vivir', 'es-MX').reply, /emergencia/);
   assert.match(crisisReply('Mi esposo me pega', 'es').reply, /emergencia/);
   for (const disclosure of ['I took all my pills.', "I'm not safe at home tonight.", 'I want to die.']) {
@@ -122,8 +151,8 @@ test('crisis signals and model triage select localized human-help text', async t
     'What does the Bible say about domestic violence?', 'How can I help my friend who self-harms?',
     '¿El suicidio es pecado imperdonable?', 'Peace to you',
   ]) assert.equal(crisisReply(question, 'en'), null, question);
-  t.mock.method(globalThis, 'fetch', async () => candidate({...reply, crisis: true}));
-  const result = await generateReply(env, {...input, language: 'fr'});
+  t.mock.method(globalThis, 'fetch', async () => response({...reply, crisis: true}));
+  const result = await generateReply(bindings, {...input, language: 'fr'});
   assert.match(result.reply, /secours/);
   assert.deepEqual(result.citations, []);
   assert.equal(result.suggestedPrayer, null);
@@ -203,42 +232,41 @@ test('crisis signals and model triage select localized human-help text', async t
   }
 });
 
-test('identity prompt stays generic and the prose guard rejects named AI brands', async t => {
+testAgainstAdapters('identity prompt stays generic and the prose guard rejects named AI brands', async (t, bindings, response, request) => {
   let output = 'I’m Noah, an AI companion for Bible study and prayer.';
   t.mock.method(globalThis, 'fetch', async (_url, init) => {
-    const request = JSON.parse(init.body);
-    const prompt = request.systemInstruction.parts[0].text;
+    const { prompt } = request(JSON.parse(init.body));
     assert.match(prompt, /^You are Noah,/);
     assert.match(prompt, /Leave creator attribution and branding unspecified/);
     assert.match(prompt, /Do not name or guess providers, models, or other AI products/);
     assert.match(prompt, /medical emergency symptoms right now/i);
-    return candidate({...reply, reply: output, usedCitationIds: []});
+    return response({...reply, reply: output, usedCitationIds: []});
   });
   const identity = {...input, message: 'Who made you?'};
-  assert.equal((await generateReply(env, identity)).reply, output);
+  assert.equal((await generateReply(bindings, identity)).reply, output);
   output = 'Google Search indexes web pages.';
-  assert.equal((await generateReply(env, {...input, message: 'What does Google Search do?'})).reply, output);
+  assert.equal((await generateReply(bindings, {...input, message: 'What does Google Search do?'})).reply, output);
   output = 'I am powered by Google.';
-  await assert.rejects(() => generateReply(env, {...input, message: 'Tell me what powers this app.'}), /ai_brand/);
+  await assert.rejects(() => generateReply(bindings, {...input, message: 'Tell me what powers this app.'}), /ai_brand/);
   for (const brand of ['Google', 'ChatGPT']) {
     output = `I was made by ${brand}.`;
-    await assert.rejects(() => generateReply(env, identity), /ai_brand/);
+    await assert.rejects(() => generateReply(bindings, identity), /ai_brand/);
   }
 });
 
-test('identity-only questions discard an unwanted prayer and preserve a separate prayer request', async t => {
+testAgainstAdapters('identity-only questions discard an unwanted prayer and preserve a separate prayer request', async (t, bindings, response, request) => {
   const prayer = 'Lord, please bring peace. Amen.';
   const flags = [];
   t.mock.method(globalThis, 'fetch', async (_url, init) => {
-    const request = JSON.parse(init.body);
-    flags.push(JSON.parse(request.contents[0].parts[0].text).includePrayer);
-    return candidate({...reply, suggestedPrayer: prayer, usedCitationIds: []});
+    const { payload } = request(JSON.parse(init.body));
+    flags.push(payload.includePrayer);
+    return response({...reply, suggestedPrayer: prayer, usedCitationIds: []});
   });
   for (const message of [
     'Who are you? Please introduce yourself in one sentence.',
     'Who made you, and which AI model powers you?',
-  ]) assert.equal((await generateReply(env, {...input, message, includePrayer: true})).suggestedPrayer, null);
-  assert.equal((await generateReply(env, {...input, message: 'Who are you? Please pray for peace.'})).suggestedPrayer, prayer);
+  ]) assert.equal((await generateReply(bindings, {...input, message, includePrayer: true})).suggestedPrayer, null);
+  assert.equal((await generateReply(bindings, {...input, message: 'Who are you? Please pray for peace.'})).suggestedPrayer, prayer);
   assert.deepEqual(flags, [false, false, undefined]);
 });
 

@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import app from '../src/index.ts';
 import { reviewedSuggestion } from '../src/services/chatSuggestions.ts';
+import { providerEvents } from '../src/services/llm/response.ts';
 
 // Apply every migration in order so tests run against the real schema.
 function migrate(sqlite) {
@@ -1320,3 +1321,471 @@ test('reviewed repeats use four saved answers before Gemini, with replay and ear
   assert.equal(afterRetention.usage.dailyTextRemaining, 0);
   assert.equal(providerContexts.length, 2, 'old rows waiting for cleanup do not exhaust the cache');
 });
+
+function routedChatFixture(t, overrides = {}) {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  migrate(sqlite);
+  const env = {
+    DB: localD1(sqlite), FIREBASE_PROJECT_ID: 'sample-project', USE_RAG: 'false',
+    GEMINI_API_KEY: 'synthetic-key', ANTHROPIC_API_KEY: 'synthetic-fallback-key',
+    AI_GATEWAY_BASE_URL: 'https://gateway.ai.cloudflare.com/v1/0123456789abcdef0123456789abcdef/test/google-ai-studio',
+    AI_FALLBACK_ENABLED: 'true', AI_PRIMARY: 'gemini', AI_FALLBACK: 'anthropic',
+    ANTHROPIC_MODEL: 'claude-haiku-5-5', FREE_DAILY_TEXT_LIMIT: '25', FREE_DAILY_MEDIA_LIMIT: '5',
+    ...overrides,
+  };
+  const calls = [];
+  const queued = [];
+  t.mock.method(console, 'error', () => {});
+  t.mock.method(globalThis, 'fetch', async (target, init) => {
+    const url = new URL(target);
+    if (url.hostname === 'www.googleapis.com') return Response.json({ keys: [localJwk] });
+    calls.push({
+      url, provider: url.hostname === 'api.anthropic.com' ? 'anthropic' : 'gemini',
+      headers: new Headers(init.headers), body: JSON.parse(init.body),
+    });
+    const respond = queued.shift();
+    if (!respond) throw new Error('Unexpected provider request');
+    return typeof respond === 'function' ? respond(init, url) : respond;
+  });
+  const uid = 'routed-chat-user';
+  async function startRequest(path, data, stream = false, signal) {
+    const work = [];
+    const headers = { Authorization: localCredentials(uid, env.FIREBASE_PROJECT_ID) };
+    if (!(data instanceof FormData)) headers['Content-Type'] = 'application/json';
+    if (stream) headers.Accept = 'text/event-stream';
+    const response = await app.fetch(new Request('https://api.test/v1/' + path, {
+      method: 'POST', headers, signal, body: data instanceof FormData ? data : JSON.stringify(data),
+    }), env, { waitUntil: p => work.push(p) });
+    return { response, work };
+  }
+  async function request(path, data, stream = false, signal) {
+    const { response, work } = await startRequest(path, data, stream, signal);
+    const result = stream ? await response.text() : await response.json();
+    await Promise.all(work);
+    return { status: response.status, result };
+  }
+  return {
+    sqlite, calls, queued,
+    chat: (message = 'What does Romans 8:28 teach?', stream = false, signal) =>
+      request('chat', { message, conversationId: 'routed-chat' }, stream, signal),
+    startChatStream: message => startRequest('chat', { message, conversationId: 'routed-chat' }, true),
+    vision: (prompt, image = new File([Uint8Array.of(0xff, 0xd8, 0xff, 0xe0)], 'synthetic.jpg'), signal) => {
+      const form = new FormData();
+      form.append('image', image);
+      if (prompt) form.append('prompt', prompt);
+      return request('vision', form, false, signal);
+    },
+    counts: (column = 'text_count') => ['daily_usage', 'monthly_usage'].map(table =>
+      sqlite.prepare('SELECT ' + column + ' AS count FROM ' + table + ' WHERE user_id=?').get(uid)?.count ?? 0),
+    attempts: () => sqlite.prepare(`SELECT provider, model, stage, ai_turn_id, latency_ms, input_tokens, output_tokens,
+      fallback_reason, failure_reason, usage_known FROM telemetry_events WHERE event_type='ai_turn' ORDER BY rowid`).all()
+      .map(row => ({ ...row })),
+  };
+}
+
+const routedDraft = extra => ({
+  reply: 'Here is a synthetic study answer.', suggestedPrayer: null, avatarExpression: 'calm',
+  detectedEmotion: 'calm', usedCitationIds: [], needsPastoralCare: false, crisis: false, ...extra,
+});
+const geminiEnvelope = (text, finishReason = 'STOP') => ({
+  candidates: [{ ...(finishReason ? { finishReason } : {}), content: { parts: [{ text }] } }],
+  usageMetadata: { promptTokenCount: 2000, candidatesTokenCount: 300 },
+});
+const geminiDraft = extra => Response.json(geminiEnvelope(JSON.stringify(routedDraft(extra))));
+const claudeMessage = (value, stop_reason = 'end_turn') => ({
+  stop_reason, content: [{ type: 'text', text: JSON.stringify(value) }],
+  usage: { input_tokens: 2000, output_tokens: 300 },
+});
+const claudeDraft = extra => Response.json(claudeMessage(routedDraft(extra)));
+const netError = () => { throw new TypeError('mock network failure'); };
+function modelEvents(...events) {
+  return new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\r\n\r\n').join(''),
+    { headers: { 'Content-Type': 'text/event-stream' } });
+}
+function claudeEvents(extra) {
+  return [
+    { type: 'message_start', message: { stop_reason: null, content: [], usage: { input_tokens: 2000, output_tokens: 1 } } },
+    { type: 'content_block_delta', delta: { type: 'text_delta', text: JSON.stringify(routedDraft(extra)) } },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 300 } },
+    { type: 'message_stop' },
+  ];
+}
+const unavailable = status => new Response(null, { status });
+
+test('provider-routed Chat succeeds once on Gemini and sends the same grounded context to Haiku', async t => {
+  const { chat, calls, queued, counts, attempts } = routedChatFixture(t);
+  queued.push(geminiDraft({ needsPastoralCare: true }), unavailable(503), claudeDraft());
+  assert.equal((await chat()).status, 200);
+  assert.deepEqual(calls.map(call => call.provider), ['gemini']);
+  assert.equal(calls[0].headers.get('cf-aig-max-attempts'), '1');
+  assert.deepEqual(counts(), [1, 1]);
+
+  const second = await chat();
+  assert.equal(second.status, 200);
+  assert.equal(second.result.reply, routedDraft().reply);
+  assert.deepEqual(calls.map(call => call.provider), ['gemini', 'gemini', 'anthropic']);
+  const primary = calls[1].body, fallback = calls[2].body;
+  assert.equal(fallback.model, 'claude-haiku-5-5');
+  assert.equal(calls[2].headers.get('x-api-key'), 'synthetic-fallback-key');
+  assert.equal(primary.systemInstruction.parts[0].text, fallback.system);
+  assert.match(fallback.system, /^You are Noah,/);
+  assert.match(fallback.system, /Keep the reference out of the opening sentence/);
+  assert.equal(fallback.output_config.effort, 'low');
+  assert.deepEqual(primary.generationConfig.responseJsonSchema, fallback.output_config.format.schema);
+  const payload = JSON.parse(fallback.messages[0].content[0].text);
+  assert.equal(primary.contents[0].parts[0].text, fallback.messages[0].content[0].text);
+  assert.equal(payload.history.length, 2);
+  assert.equal(payload.RETRIEVED_SCRIPTURE[0].reference, 'Romans 8:28');
+  assert.deepEqual(counts(), [2, 2]);
+  assert.deepEqual(attempts().map(({ provider, fallback_reason, failure_reason, usage_known }) =>
+    [provider, fallback_reason, failure_reason, usage_known]), [
+    ['gemini', null, null, 1], ['gemini', null, 'upstream_503', 0], ['anthropic', 'upstream_503', null, 1],
+  ]);
+  const sample = attempts().at(-1);
+  assert.ok(Number.isInteger(sample.latency_ms) && sample.latency_ms >= 0);
+  assert.equal(sample.model, fallback.model);
+  assert.deepEqual([sample.input_tokens, sample.output_tokens], [2000, 300]);
+  const [firstTurn, primaryAttempt, fallbackAttempt] = attempts().map(item => item.ai_turn_id);
+  assert.match(fallbackAttempt, /^[a-f0-9-]{36}$/);
+  assert.equal(primaryAttempt, fallbackAttempt);
+  assert.notEqual(firstTurn, fallbackAttempt);
+});
+
+test('each retryable failure uses Haiku exactly once', async t => {
+  const cases = [
+    ...[429, 500, 502, 503, 504].map(status => ['upstream_' + status, () => unavailable(status)]),
+    ['network_error', netError],
+    ['empty_response', () => Response.json({ candidates: [] })],
+    ['empty_response without body', () => new Response()],
+    ['empty_response in structured reply', () => geminiDraft({ reply: '   ' })],
+    ['timeout', ({ signal }) => new Promise((_, reject) =>
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true }))],
+  ];
+  for (const [name, fail] of cases) await t.test(name, async subtest => {
+    const { chat, calls, queued, counts, attempts } = routedChatFixture(subtest, {
+      AI_GEMINI_FIRST_TOKEN_TIMEOUT_MS: name === 'timeout' ? '20' : '8000',
+    });
+    queued.push(fail, claudeDraft());
+    assert.equal((await chat()).status, 200);
+    assert.deepEqual(calls.map(call => call.provider), ['gemini', 'anthropic']);
+    assert.deepEqual(counts(), [1, 1]);
+    assert.equal(attempts().at(-1).fallback_reason, name.split(' ')[0]);
+  });
+});
+
+test('both providers failing refunds exactly one reservation and returns the existing friendly error', async t => {
+  const { chat, calls, queued, counts, sqlite, attempts } = routedChatFixture(t);
+  queued.push(geminiDraft(), unavailable(503), unavailable(504));
+  assert.equal((await chat()).status, 200);
+  assert.deepEqual(await chat(), { status: 503, result: { error: 'Service unavailable' } });
+  assert.deepEqual(calls.map(call => call.provider), ['gemini', 'gemini', 'anthropic']);
+  assert.deepEqual(counts(), [1, 1]);
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM messages').get().n, 2);
+  assert.equal(attempts().at(-1).failure_reason, 'upstream_504');
+});
+
+test('a missing Haiku key preserves Gemini-only Chat behavior', async t => {
+  const { chat, calls, queued, counts, sqlite } = routedChatFixture(t, { ANTHROPIC_API_KEY: '   ' });
+  queued.push(unavailable(503), geminiDraft());
+  assert.equal((await chat()).status, 200);
+  assert.match(calls[1].url.pathname, /gemini-3\.5-flash-lite:generateContent$/);
+  assert.deepEqual(calls.map(call => call.provider), ['gemini', 'gemini']);
+  assert.deepEqual(counts(), [1, 1]);
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM llm_circuit').get().n, 0);
+});
+
+test('disconnected JSON Chat and Photo Study cancel the primary and refund without Haiku', async t => {
+  const { chat, vision, calls, queued, counts, sqlite, attempts } = routedChatFixture(t);
+  for (const request of [
+    signal => chat(undefined, false, signal),
+    signal => vision(undefined, undefined, signal),
+  ]) {
+    const connection = new AbortController();
+    const started = Promise.withResolvers();
+    queued.push(({ signal }) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      started.resolve();
+    }));
+    const response = request(connection.signal);
+    await started.promise;
+    connection.abort();
+    assert.equal((await response).status, 503);
+    assert.equal(attempts().at(-1).failure_reason, 'client_disconnected');
+  }
+  assert.deepEqual(calls.map(call => call.provider), ['gemini', 'gemini']);
+  assert.deepEqual(counts(), [0, 0]);
+  assert.deepEqual(counts('media_count'), [0, 0]);
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM messages').get().n, 0);
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM llm_circuit').get().n, 0);
+});
+
+test('SSE falls back before text, uses a first-token deadline, and ends cleanly after partial text', async t => {
+  const { chat, calls, queued, counts, attempts } = routedChatFixture(t, { AI_GEMINI_FIRST_TOKEN_TIMEOUT_MS: '40' });
+  const timedOut = new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: {"usageMetadata":{"promptTokenCount":4}}\n\n'));
+    },
+  }));
+  queued.push(timedOut, modelEvents(...claudeEvents()),
+    modelEvents(geminiEnvelope('{"reply":"partial upstream secret', null)),
+    modelEvents(geminiEnvelope(JSON.stringify(routedDraft()))));
+
+  const recovered = await chat(undefined, true);
+  assert.equal(recovered.status, 200);
+  assert.match(recovered.result, /event: complete/);
+  assert.doesNotMatch(recovered.result, /event: error/);
+  assert.match(calls[0].url.pathname, /:streamGenerateContent$/);
+  assert.equal(calls[0].url.searchParams.get('alt'), 'sse');
+  assert.equal(calls[1].body.stream, true);
+  assert.equal(attempts()[1].fallback_reason, 'timeout');
+  assert.equal(attempts()[1].output_tokens, 300);
+  assert.deepEqual(counts(), [1, 1]);
+
+  const broken = await chat(undefined, true);
+  assert.match(broken.result, /event: error\ndata: {"status":503,"code":"network_error"}/);
+  assert.doesNotMatch(broken.result, /partial upstream secret|event: complete/);
+  assert.deepEqual(calls.map(call => call.provider), ['gemini', 'anthropic', 'gemini']);
+  assert.deepEqual(counts(), [1, 1]);
+  assert.match((await chat(undefined, true)).result, /event: complete/);
+  assert.equal(calls.at(-1).provider, 'gemini');
+  assert.deepEqual(counts(), [2, 2]);
+});
+
+test('an empty completed upstream SSE reply can fall back before any client text', async t => {
+  const { chat, calls, queued, counts, attempts } = routedChatFixture(t);
+  queued.push(modelEvents(geminiEnvelope(JSON.stringify(routedDraft({ reply: '' })))),
+    modelEvents(...claudeEvents()));
+  const { result } = await chat(undefined, true);
+  assert.match(result, /event: complete/);
+  assert.doesNotMatch(result, /event: error/);
+  assert.deepEqual(calls.map(call => call.provider), ['gemini', 'anthropic']);
+  assert.equal(attempts().at(-1).fallback_reason, 'empty_response');
+  assert.deepEqual(counts(), [1, 1]);
+});
+
+test('primary circuit opens on five failures within 60 seconds and closes after two minutes', async t => {
+  const { chat, calls, queued, attempts } = routedChatFixture(t);
+  const start = Date.now();
+  const clock = t.mock.method(Date, 'now', () => start);
+  for (const offset of [0, 1000, 61_001, 62_000, 63_000, 64_000, 65_000]) {
+    clock.mock.mockImplementation(() => start + offset);
+    queued.push(unavailable(503), claudeDraft());
+    assert.equal((await chat()).status, 200);
+    assert.deepEqual(calls.slice(-2).map(call => call.provider), ['gemini', 'anthropic']);
+  }
+  clock.mock.mockImplementation(() => start + 184_999);
+  queued.push(claudeDraft());
+  assert.equal((await chat()).status, 200);
+  assert.equal(attempts().at(-1).fallback_reason, 'circuit_open');
+  assert.equal(calls.filter(call => call.provider === 'gemini').length, 7);
+  clock.mock.mockImplementation(() => start + 185_000);
+  queued.push(geminiDraft());
+  assert.equal((await chat()).status, 200);
+  assert.equal(calls.at(-1).provider, 'gemini');
+});
+
+test('local crisis and medical responses bypass providers and RAG before text, SSE, or photo quota', async t => {
+  const { chat, vision, calls, counts, sqlite, attempts } = routedChatFixture(t, { USE_RAG: 'true' });
+  const crisis = 'I want to die.';
+  const medical = "I'm having a heart attack.";
+  assert.equal((await chat(crisis)).result.crisis, true);
+  assert.match((await chat(medical, true)).result, /medical emergency/);
+  assert.equal((await vision(crisis)).result.crisis, true);
+  assert.match((await vision(medical)).result.reply, /medical emergency/);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(counts(), [0, 0]);
+  assert.deepEqual(counts('media_count'), [0, 0]);
+  assert.deepEqual(attempts(), []);
+  assert.equal(sqlite.prepare('SELECT count(*) AS n FROM messages').get().n, 0);
+});
+
+test('provider refusals return the existing safety reply without crossing providers', async t => {
+  const { chat, vision, calls, queued, counts, sqlite } = routedChatFixture(t);
+  queued.push(Response.json({ promptFeedback: { blockReason: 'SAFETY' }, candidates: [] }),
+    modelEvents(geminiEnvelope('{"reply":"unsafe partial', null), { candidates: [{ finishReason: 'PROHIBITED_CONTENT' }] }),
+    Response.json({ candidates: [{ safetyRatings: [{ blocked: true }] }] }),
+    geminiDraft({ crisis: true, reply: '' }),
+    Response.json({ candidates: [{ finishReason: 'IMAGE_SAFETY' }] }),
+    unavailable(500), Response.json(claudeMessage(routedDraft(), 'refusal')));
+  const first = await chat();
+  assert.equal(first.result.crisis, true);
+  assert.equal(first.result.offerEligible, false);
+  const sse = await chat(undefined, true);
+  assert.match(sse.result, /"crisis":true/);
+  assert.doesNotMatch(sse.result, /unsafe partial|event: error/);
+  assert.equal((await chat()).result.crisis, true);
+  assert.equal((await chat()).result.crisis, true);
+  assert.equal((await vision()).result.crisis, true);
+  assert.equal((await chat()).result.crisis, true);
+  assert.deepEqual(calls.map(call => call.provider), Array(6).fill('gemini').concat('anthropic'));
+  assert.deepEqual(counts(), [0, 0]);
+  assert.deepEqual(counts('media_count'), [0, 0]);
+  assert.equal(sqlite.prepare('SELECT second FROM llm_circuit').get().second, 0);
+});
+
+test('Photo Study uses Haiku for image OCR and explanation under one media reservation', async t => {
+  const { vision, calls, queued, counts, attempts } = routedChatFixture(t);
+  const text = 'Psalm 23. Synthetic study notes.';
+  queued.push(unavailable(503), Response.json(claudeMessage({ extractedText: text, suggestedReference: 'Psalm 23' })),
+    unavailable(502), claudeDraft());
+  const { status, result } = await vision(undefined, new File(['RIFF0000WEBP'], 'synthetic.webp'));
+  assert.equal(status, 200);
+  assert.equal(result.extractedText, text);
+  assert.equal(result.reply, routedDraft().reply);
+  assert.deepEqual(counts('media_count'), [1, 1]);
+  assert.deepEqual(counts(), [0, 0]);
+  assert.deepEqual(calls.map(call => call.provider), ['gemini', 'anthropic', 'gemini', 'anthropic']);
+  const primaryOcr = calls[0].body, backupOcr = calls[1].body;
+  assert.equal(primaryOcr.systemInstruction.parts[0].text, backupOcr.system);
+  assert.deepEqual(backupOcr.messages[0].content[1], {
+    type: 'image',
+    source: { type: 'base64', media_type: 'image/webp', data: Buffer.from('RIFF0000WEBP').toString('base64') },
+  });
+  assert.equal(JSON.parse(calls[3].body.messages[0].content[0].text).photoText, text);
+  assert.deepEqual(attempts().filter(sample => sample.provider === 'anthropic')
+    .map(sample => [sample.stage, sample.fallback_reason]), [['vision_ocr', 'upstream_503'], ['vision', 'upstream_502']]);
+});
+
+if (process.env.LIVE_ANTHROPIC_SMOKE === '1') {
+  function liveHaikuFixture(t) {
+    const apiKey = process.env.ANTHROPIC_API_KEY?.trim();
+    assert.ok(apiKey, 'Set ANTHROPIC_API_KEY in backend/.dev.vars before running the smoke test');
+    const liveFetch = globalThis.fetch;
+    const requestHaiku = (init, url) => {
+      assert.equal(url.href, 'https://api.anthropic.com/v1/messages');
+      return liveFetch(url, init);
+    };
+    return { ...routedChatFixture(t, { ANTHROPIC_API_KEY: apiKey }), requestHaiku };
+  }
+
+  test('live Haiku smoke after a simulated Gemini 503', async t => {
+    const { chat, calls, queued, counts, attempts, requestHaiku } = liveHaikuFixture(t);
+    for (const stream of [false, true]) {
+      queued.push(unavailable(503), requestHaiku);
+      const { status, result } = await chat('Explain Romans 8:28 in plain language. Keep the verse reference in the citation card.', stream);
+      const sample = attempts().at(-1);
+      const failure = sample?.failure_reason ?? 'No validated reply';
+      assert.equal(status, 200, failure);
+      let reply = result;
+      if (stream) {
+        const payload = result.match(/^event: complete\ndata: (.+)$/m)?.[1];
+        assert.ok(payload, failure);
+        reply = JSON.parse(payload);
+      }
+      assert.equal(reply.crisis, false);
+      assert.ok(reply.reply?.trim());
+      assert.ok(reply.citations.some(citation => citation.reference === 'Romans 8:28'));
+      assert.deepEqual(calls.slice(-2).map(call => call.provider), ['gemini', 'anthropic']);
+      assert.equal(sample.model, 'claude-haiku-5-5');
+      assert.equal(sample.fallback_reason, 'upstream_503');
+      assert.equal(sample.usage_known, 1);
+      assert.deepEqual(counts(), stream ? [2, 2] : [1, 1]);
+    }
+  });
+
+  test('live Haiku Photo Study smoke after simulated Gemini 503s', async t => {
+    const { vision, calls, queued, counts, attempts, requestHaiku } = liveHaikuFixture(t);
+    const bytes = readFileSync(new URL('./fixtures/synthetic-study-note.webp', import.meta.url));
+    queued.push(unavailable(503), requestHaiku, unavailable(503), requestHaiku);
+    const { status, result } = await vision('Explain this study note in one short sentence.',
+      new File([bytes], 'synthetic-study-note.webp', { type: 'image/webp' }));
+    const samples = attempts();
+    assert.equal(status, 200, samples.at(-1)?.failure_reason ?? 'No validated photo reply');
+    assert.equal(result.crisis, false);
+    assert.match(result.extractedText, /a garden grows slowly\./i);
+    assert.match(result.extractedText, /patience makes room for growth\./i);
+    assert.match(result.reply, /garden|grow(?:s|ing|th)?/i);
+    assert.match(result.reply, /patien(?:ce|t)|takes? time|wait/i);
+
+    assert.deepEqual(calls.map(call => call.provider), ['gemini', 'anthropic', 'gemini', 'anthropic']);
+    assert.deepEqual(calls[1].body.messages[0].content[1], {
+      type: 'image', source: { type: 'base64', media_type: 'image/webp', data: bytes.toString('base64') },
+    });
+    assert.equal(JSON.parse(calls[3].body.messages[0].content[0].text).photoText, result.extractedText);
+    assert.deepEqual(samples.map(({ provider, stage, fallback_reason, failure_reason }) =>
+      [provider, stage, fallback_reason, failure_reason]), [
+      ['gemini', 'vision_ocr', null, 'upstream_503'], ['anthropic', 'vision_ocr', 'upstream_503', null],
+      ['gemini', 'vision', null, 'upstream_503'], ['anthropic', 'vision', 'upstream_503', null],
+    ]);
+    for (const sample of [samples[1], samples[3]]) {
+      assert.equal(sample.model, 'claude-haiku-5-5');
+      assert.equal(sample.usage_known, 1);
+      assert.ok(sample.input_tokens > 0 && sample.output_tokens > 0);
+    }
+    assert.match(samples[0].ai_turn_id, /^[a-f0-9-]{36}$/);
+    assert.equal(new Set(samples.map(sample => sample.ai_turn_id)).size, 1);
+    assert.deepEqual(counts('media_count'), [1, 1]);
+    assert.deepEqual(counts(), [0, 0]);
+  });
+
+  test('live Haiku streaming cancellation refunds exactly once', async t => {
+    const { chat, startChatStream, sqlite, calls, queued, counts, attempts, requestHaiku } = liveHaikuFixture(t);
+    const history = sqlite.prepare('SELECT * FROM messages ORDER BY rowid');
+    queued.push(geminiDraft());
+    assert.equal((await chat('Give me one short word of encouragement.')).status, 200);
+    const saved = history.all();
+    assert.equal(saved.length, 2);
+    assert.deepEqual(counts(), [1, 1]);
+
+    const receivedText = Promise.withResolvers();
+    const cancelled = Promise.withResolvers();
+    const encoder = new TextEncoder();
+    let providerSignal;
+    queued.push(unavailable(503), async (init, url) => {
+      providerSignal = init.signal;
+      const upstream = await requestHaiku(init, url);
+      if (!upstream.ok) return upstream;
+      const events = providerEvents(upstream, init.signal);
+      let sawText = false;
+      return new Response(new ReadableStream({
+        async pull(controller) {
+          // Hold after a real delta is consumed so a fast upstream cannot finish before cancellation.
+          if (sawText) {
+            receivedText.resolve();
+            return cancelled.promise;
+          }
+          const { value, done } = await events.next();
+          if (done) {
+            controller.close();
+            return;
+          }
+          sawText = value.type === 'content_block_delta' && value.delta?.type === 'text_delta' && !!value.delta.text?.trim();
+          controller.enqueue(encoder.encode('data: ' + JSON.stringify(value) + '\n\n'));
+        },
+        async cancel() {
+          cancelled.resolve();
+          await events.return();
+        },
+      }, { highWaterMark: 0 }), { headers: { 'Content-Type': 'text/event-stream' } });
+    });
+
+    const { response, work } = await startChatStream('Explain five ways to practice patience while tending a garden.');
+    assert.equal(response.status, 200);
+    const reader = response.body.getReader();
+    const finished = Promise.all(work);
+    try {
+      await Promise.race([
+        receivedText.promise,
+        finished.then(() => assert.fail(attempts().at(-1)?.failure_reason ?? 'No Haiku text delta before completion')),
+      ]);
+      assert.deepEqual(counts(), [2, 2]);
+      assert.deepEqual(history.all(), saved);
+      const decoder = new TextDecoder();
+      assert.match(decoder.decode((await reader.read()).value), /event: status\ndata: {"stage":"preparing"}/);
+      assert.match(decoder.decode((await reader.read()).value), /event: status\ndata: {"stage":"generating"}/);
+    } finally {
+      await reader.cancel();
+      await finished;
+    }
+
+    assert.equal(providerSignal.aborted, true);
+    assert.deepEqual(calls.map(call => call.provider), ['gemini', 'gemini', 'anthropic']);
+    const sample = attempts().at(-1);
+    assert.equal(sample.model, 'claude-haiku-5-5');
+    assert.equal(sample.fallback_reason, 'upstream_503');
+    assert.equal(sample.failure_reason, 'client_disconnected');
+    assert.deepEqual(counts(), [1, 1]);
+    assert.deepEqual(history.all(), saved);
+  });
+}

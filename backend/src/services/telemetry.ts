@@ -1,34 +1,44 @@
 import type { Env } from '../index';
 import type { PlanTier, PricePhase } from './quota';
+import type { ProviderName, TokenUsage } from './llm/types';
 
-export interface ModelUsageSample {
+export interface ModelUsageSample extends TokenUsage {
   model: string;
   stage: string;
-  inputTokens: number;
-  outputTokens: number;
-  cachedTokens: number;
-  thoughtsTokens: number;
+  provider?: ProviderName;
+  latencyMs?: number;
+  fallbackReason?: string;
+  failure?: string;
+  usageKnown?: boolean;
 }
 
-// Published USD rates per 1M tokens (used for content-free cost estimates only;
-// production billing still comes from Google Cloud / AI Studio invoices).
-const MODEL_RATES_PER_M: Record<string, { input: number; cachedInput: number; output: number }> = {
-  'gemini-4-hydrogen': { input: 1.25, cachedInput: 0.3125, output: 10.0 },
-  'gemini-3.8-flash': { input: 0.30, cachedInput: 0.075, output: 2.50 },
-  'gemini-3.5-flash-lite': { input: 0.10, cachedInput: 0.025, output: 0.40 },
+// Standard USD rates per 1M tokens. Provider invoices remain authoritative.
+type Rate = { input: number; cachedInput: number; output: number; cacheWrite?: number };
+const MODEL_RATES_PER_M: Record<string, Rate> = {
+  'gemini-4-hydrogen': { input: 1.50, cachedInput: 0.075, output: 7.50 },
+  'gemini-3.5-flash-lite': { input: 0.30, cachedInput: 0.03, output: 2.50 },
   'gemini-embedding-001': { input: 0.15, cachedInput: 0.15, output: 0.0 },
 };
 
-export function estimateCostMicros(sample: ModelUsageSample): number {
-  const rate = MODEL_RATES_PER_M[sample.model] ?? MODEL_RATES_PER_M['gemini-4-hydrogen'];
-  const uncachedInput = Math.max(0, sample.inputTokens - sample.cachedTokens);
+export function estimateCostMicros(sample: ModelUsageSample, now = new Date()): number | undefined {
+  let rate: Rate | undefined;
+  if (sample.model === 'claude-haiku-5-5') {
+    rate = sample.inputTokens <= 100_000
+      ? { input: 0.10, cachedInput: 0.01, output: 0.50, cacheWrite: 0.125 }
+      : { input: 0.50, cachedInput: 0.05, output: 2.50, cacheWrite: 0.625 };
+  } else if (sample.model === 'gemini-3.8-flash') {
+    rate = now.getTime() < Date.UTC(2027, 0, 1)
+      ? { input: 0.75, cachedInput: 0.075, output: 3.75 }
+      : { input: 1.50, cachedInput: 0.15, output: 7.50 };
+  } else if (Object.hasOwn(MODEL_RATES_PER_M, sample.model)) {
+    rate = MODEL_RATES_PER_M[sample.model];
+  }
+  if (!rate || sample.usageKnown === false) return undefined;
+  const cacheWrite = sample.cacheWriteTokens ?? 0;
+  const uncachedInput = Math.max(0, sample.inputTokens - sample.cachedTokens - cacheWrite);
   const billableOutput = sample.outputTokens + sample.thoughtsTokens;
-  const usd =
-    (uncachedInput * rate.input +
-      sample.cachedTokens * rate.cachedInput +
-      billableOutput * rate.output) /
-    1_000_000;
-  return Math.max(0, Math.round(usd * 1_000_000));
+  return Math.round(uncachedInput * rate.input + sample.cachedTokens * rate.cachedInput +
+    cacheWrite * (rate.cacheWrite ?? rate.input) + billableOutput * rate.output);
 }
 
 export function normalizeStorefront(raw: string | null | undefined): 'IN' | 'US' | 'unknown' {
@@ -59,27 +69,27 @@ export async function recordTelemetry(
     storefront?: string | null;
     platform?: string | null;
     pricePhase: PricePhase;
-    model?: string;
-    stage?: string;
-    inputTokens?: number;
-    outputTokens?: number;
-    cachedTokens?: number;
-    thoughtsTokens?: number;
+    aiTurnId?: string;
     estimatedCostMicros?: number;
     proceedsUsdMicros?: number;
     currency?: string | null;
     amountMicros?: number;
     limitKind?: 'daily' | 'monthly' | 'prayer';
-  },
+  } & Partial<ModelUsageSample>,
 ): Promise<void> {
   const day = new Date().toISOString().slice(0, 10);
+  const attempt = entry.provider ? [
+    entry.provider, entry.aiTurnId ?? null, entry.latencyMs ?? null, entry.fallbackReason ?? null, entry.failure ?? null,
+    entry.usageKnown === undefined ? null : Number(entry.usageKnown), entry.cacheWriteTokens ?? 0,
+  ] : [];
   await db
     .prepare(
       `INSERT INTO telemetry_events (
         id, day, event_type, tier, storefront, platform, price_phase, model, stage,
         input_tokens, output_tokens, cached_tokens, thoughts_tokens, estimated_cost_micros,
         proceeds_usd_micros, currency, amount_micros, limit_kind
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ${attempt.length ? ', provider, ai_turn_id, latency_ms, fallback_reason, failure_reason, usage_known, cache_write_tokens' : ''}
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${attempt.length ? ', ?, ?, ?, ?, ?, ?, ?' : ''})`,
     )
     .bind(
       crypto.randomUUID(),
@@ -100,6 +110,7 @@ export async function recordTelemetry(
       entry.currency?.toUpperCase().slice(0, 8) ?? null,
       entry.amountMicros ?? 0,
       entry.limitKind ?? null,
+      ...attempt,
     )
     .run();
 }
