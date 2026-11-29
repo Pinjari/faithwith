@@ -52,7 +52,7 @@
     "PRICE_PHASE": "launch",
     "LAUNCH_PRICE_INR": "499",
     "LAUNCH_PRICE_USD": "15.00",
-    "ALLOW_SANDBOX_PURCHASES": "false"
+    "ALLOW_SANDBOX_PURCHASES": "true"
   },
 
   "d1_databases": [
