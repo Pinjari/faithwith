@@ -31,6 +31,68 @@ typedef Json = Map<String, dynamic>;
 
 enum ChatStage { preparing, generating }
 
+class CreditPlanDefaults {
+  static const int freeDailyCredits = 3;
+  static const int plusWeeklyCredits = 140;
+  static const int plusDailyCapCredits = 40;
+  static const int textCost = 1;
+  static const int mediaCost = 2;
+}
+
+class CreditBalance {
+  const CreditBalance({
+    required this.totalAvailable,
+    required this.planRemaining,
+    required this.planLimit,
+    this.dailyCapRemaining,
+    this.dailyCapLimit,
+    this.bonusRemaining = 0,
+    this.planResetAt,
+    this.dailyCapResetAt,
+  });
+
+  final int totalAvailable;
+  final int planRemaining;
+  final int planLimit;
+  final int? dailyCapRemaining;
+  final int? dailyCapLimit;
+  final int bonusRemaining;
+  final DateTime? planResetAt;
+  final DateTime? dailyCapResetAt;
+
+  factory CreditBalance.fromJson(Json json) => CreditBalance(
+    totalAvailable: (json['totalAvailable'] as num?)?.toInt() ?? 0,
+    planRemaining: (json['planRemaining'] as num?)?.toInt() ?? 0,
+    planLimit: (json['planLimit'] as num?)?.toInt() ?? 0,
+    dailyCapRemaining: (json['dailyCapRemaining'] as num?)?.toInt(),
+    dailyCapLimit: (json['dailyCapLimit'] as num?)?.toInt(),
+    bonusRemaining: (json['bonusRemaining'] as num?)?.toInt() ?? 0,
+    planResetAt: parseServerTimestamp(json['planResetAt'] ?? json['resetAt']),
+    dailyCapResetAt: parseServerTimestamp(json['dailyCapResetAt']),
+  );
+}
+
+class CreditPackInfo {
+  const CreditPackInfo({
+    required this.id,
+    required this.productId,
+    required this.freeCredits,
+    required this.plusCredits,
+  });
+
+  final String id;
+  final String productId;
+  final int freeCredits;
+  final int plusCredits;
+
+  factory CreditPackInfo.fromJson(Json json) => CreditPackInfo(
+    id: json['id'] as String? ?? '',
+    productId: json['productId'] as String? ?? '',
+    freeCredits: (json['freeCredits'] as num?)?.toInt() ?? 0,
+    plusCredits: (json['plusCredits'] as num?)?.toInt() ?? 0,
+  );
+}
+
 class TierLimits {
   const TierLimits({
     required this.dailyText,
@@ -93,6 +155,7 @@ class UsageSnapshot {
     this.activePrayersLimit = 10,
     this.dailyResetAt,
     this.monthlyResetAt,
+    this.credits,
   });
 
   final String plan;
@@ -109,6 +172,7 @@ class UsageSnapshot {
   final int activePrayersLimit;
   final DateTime? dailyResetAt;
   final DateTime? monthlyResetAt;
+  final CreditBalance? credits;
 
   int get effectiveTextRemaining => dailyTextRemaining < monthlyTextRemaining
       ? dailyTextRemaining
@@ -123,6 +187,7 @@ class UsageSnapshot {
     final defaults = isPlus ? TierLimits.defaultPlus : TierLimits.defaultFree;
     final remText = (json['remainingText'] as num?)?.toInt();
     final remMedia = (json['remainingMedia'] as num?)?.toInt();
+    final creditsJson = json['credits'];
     return UsageSnapshot(
       plan: isPlus ? 'plus' : 'free',
       isPro: isPlus,
@@ -156,6 +221,9 @@ class UsageSnapshot {
           defaults.activePrayers,
       dailyResetAt: parseServerTimestamp(json['dailyResetAt']),
       monthlyResetAt: parseServerTimestamp(json['monthlyResetAt']),
+      credits: creditsJson is Map<String, dynamic>
+          ? CreditBalance.fromJson(creditsJson)
+          : null,
     );
   }
 }
@@ -185,6 +253,11 @@ class BillingStatus {
     this.freeLimits = TierLimits.defaultFree,
     this.plusLimits = TierLimits.defaultPlus,
     this.usage,
+    this.creditsEnabled = false,
+    this.creditPacks = const [],
+    this.plusWeeklyCredits,
+    this.plusDailyCapCredits,
+    this.mediaCreditCost,
   });
 
   final bool sellingEnabled;
@@ -210,6 +283,49 @@ class BillingStatus {
   final TierLimits freeLimits;
   final TierLimits plusLimits;
   final UsageSnapshot? usage;
+  final bool creditsEnabled;
+  final List<CreditPackInfo> creditPacks;
+  final int? plusWeeklyCredits;
+  final int? plusDailyCapCredits;
+  final int? mediaCreditCost;
+
+  BillingStatus copyWith({
+    String? plan,
+    bool? isPro,
+    bool? paywallSeen,
+    bool? firstChatOfferEligible,
+    UsageSnapshot? usage,
+  }) => BillingStatus(
+    sellingEnabled: sellingEnabled,
+    pricePhase: pricePhase,
+    launchPrices: launchPrices,
+    plan: plan ?? this.plan,
+    isPro: isPro ?? this.isPro,
+    status: status,
+    store: store,
+    storefront: storefront,
+    proExpiresAt: proExpiresAt,
+    periodStart: periodStart,
+    periodEnd: periodEnd,
+    willRenew: willRenew,
+    timezone: timezone,
+    activeTimezone: activeTimezone,
+    safetySuppressed: safetySuppressed,
+    safetySuppressedUntil: safetySuppressedUntil,
+    paywallSeen: paywallSeen ?? this.paywallSeen,
+    offerEligible: offerEligible,
+    firstChatOfferEligible:
+        firstChatOfferEligible ?? this.firstChatOfferEligible,
+    verificationDegraded: verificationDegraded,
+    freeLimits: freeLimits,
+    plusLimits: plusLimits,
+    usage: usage ?? this.usage,
+    creditsEnabled: creditsEnabled,
+    creditPacks: creditPacks,
+    plusWeeklyCredits: plusWeeklyCredits,
+    plusDailyCapCredits: plusDailyCapCredits,
+    mediaCreditCost: mediaCreditCost,
+  );
 
   factory BillingStatus.fromJson(Json json) {
     final launchRaw = json['launchPrices'];
@@ -223,7 +339,17 @@ class BillingStatus {
       }
     }
     final limitsJson = json['limits'] as Map?;
+    final plusJson = limitsJson?['plus'] as Map?;
+    final creditConfig =
+        (json['creditConfig'] ?? json['creditsConfig']) as Map?;
     final usageJson = json['usage'];
+    final rawPacks = json['creditPacks'];
+    final creditPacks = rawPacks is List
+        ? List<CreditPackInfo>.unmodifiable([
+            for (final item in rawPacks)
+              if (item is Map<String, dynamic>) CreditPackInfo.fromJson(item),
+          ])
+        : const <CreditPackInfo>[];
     return BillingStatus(
       sellingEnabled: json['sellingEnabled'] == true,
       pricePhase: json['pricePhase'] == 'reduced' ? 'reduced' : 'launch',
@@ -258,6 +384,20 @@ class BillingStatus {
       usage: usageJson is Map<String, dynamic>
           ? UsageSnapshot.fromJson(usageJson)
           : null,
+      creditsEnabled: json['creditsEnabled'] == true,
+      creditPacks: creditPacks,
+      plusWeeklyCredits:
+          (creditConfig?['plusWeeklyCredits'] as num? ??
+                  plusJson?['weeklyCredits'] as num?)
+              ?.toInt(),
+      plusDailyCapCredits:
+          (creditConfig?['plusDailyCapCredits'] as num? ??
+                  plusJson?['dailyCapCredits'] as num?)
+              ?.toInt(),
+      mediaCreditCost:
+          (creditConfig?['mediaCost'] as num? ??
+                  creditConfig?['mediaCreditCost'] as num?)
+              ?.toInt(),
     );
   }
 }
@@ -268,31 +408,49 @@ class QuotaExceededException implements Exception {
     required this.plan,
     required this.offerEligible,
     required this.isMedia,
+    this.code,
+    this.packsAvailable = false,
     this.resetAt,
     this.usage,
     this.message,
   });
 
-  final String limitKind; // 'daily' | 'monthly'
+  final String limitKind; // 'daily' | 'monthly' | 'weekly' | 'daily_cap'
   final String plan; // 'free' | 'plus'
   final bool offerEligible;
   final bool isMedia;
+  final String? code;
+  final bool packsAvailable;
   final DateTime? resetAt;
   final UsageSnapshot? usage;
   final String? message;
+
+  static String normalizeLimitKind(String raw) => switch (raw) {
+    'monthly' => 'monthly',
+    'weekly' => 'weekly',
+    'daily_cap' => 'daily_cap',
+    _ => 'daily',
+  };
 
   static QuotaExceededException? maybeFromPayload(
     Object? data, {
     required bool isMedia,
   }) {
     if (data is! Map) return null;
-    final limitKind = data['limitKind'];
-    if (limitKind is! String) return null;
+    final code = data['code'] as String?;
+    final plan = data['plan'] == 'plus' ? 'plus' : 'free';
+    final limitKindRaw = data['limitKind'];
+    if (limitKindRaw is! String && code != 'credits_exhausted') return null;
+    final limitKind = limitKindRaw is String
+        ? normalizeLimitKind(limitKindRaw)
+        : (plan == 'plus' ? 'weekly' : 'daily');
     final usageRaw = data['usage'];
     return QuotaExceededException(
-      limitKind: limitKind == 'monthly' ? 'monthly' : 'daily',
-      plan: data['plan'] == 'plus' ? 'plus' : 'free',
+      code: code,
+      limitKind: limitKind,
+      plan: plan,
       offerEligible: data['offerEligible'] == true,
+      packsAvailable: data['packsAvailable'] == true,
       isMedia: isMedia,
       resetAt: parseServerTimestamp(data['resetAt']),
       usage: usageRaw is Map<String, dynamic>
@@ -333,6 +491,7 @@ class ChatStreamError implements Exception {
     this.resetAt,
     this.plan,
     this.offerEligible = false,
+    this.packsAvailable = false,
     this.usage,
     this.message,
   });
@@ -343,15 +502,23 @@ class ChatStreamError implements Exception {
   final DateTime? resetAt;
   final String? plan;
   final bool offerEligible;
+  final bool packsAvailable;
   final UsageSnapshot? usage;
   final String? message;
 
   QuotaExceededException? toQuotaExceeded({bool isMedia = false}) {
-    if (status != 429 || limitKind == null) return null;
+    if (status != 429) return null;
+    final rawKind = limitKind ??
+        (code == 'credits_exhausted'
+            ? (plan == 'plus' ? 'weekly' : 'daily')
+            : null);
+    if (rawKind == null) return null;
     return QuotaExceededException(
-      limitKind: limitKind!,
-      plan: plan ?? 'free',
+      code: code,
+      limitKind: QuotaExceededException.normalizeLimitKind(rawKind),
+      plan: plan == 'plus' ? 'plus' : 'free',
       offerEligible: offerEligible,
+      packsAvailable: packsAvailable,
       isMedia: isMedia,
       resetAt: resetAt,
       usage: usage,
@@ -637,6 +804,7 @@ class WorkerApi {
                 resetAt: parseServerTimestamp(payload['resetAt']),
                 plan: payload['plan'] as String?,
                 offerEligible: payload['offerEligible'] == true,
+                packsAvailable: payload['packsAvailable'] == true,
                 usage: usageRaw is Map<String, dynamic>
                     ? UsageSnapshot.fromJson(usageRaw)
                     : null,
@@ -844,6 +1012,9 @@ class WorkerApi {
     );
   }
 
+  Future<Json> syncCredits() async =>
+      (await _dio.post<Json>('/v1/billing/credits/sync')).data ?? const {};
+
   Future<Json> deleteAccount() async =>
       (await _dio.delete<Json>('/v1/account')).data ?? const {'deleted': true};
 
@@ -1007,9 +1178,24 @@ String quotaLimitMessage(
   QuotaExceededException error, {
   bool use24Hour = false,
 }) {
+  final when = formatResetTime(error.resetAt, use24Hour: use24Hour);
+  if (error.code == 'credits_exhausted') {
+    final credits = error.usage?.credits;
+    if (error.limitKind == 'daily_cap') {
+      final dailyCap =
+          credits?.dailyCapLimit ?? CreditPlanDefaults.plusDailyCapCredits;
+      return "You've reached today's limit of $dailyCap credits. More are available $when.";
+    }
+    if (error.limitKind == 'weekly' || error.plan == 'plus') {
+      final weeklyLimit =
+          credits?.planLimit ?? CreditPlanDefaults.plusWeeklyCredits;
+      return "You've used this week's $weeklyLimit credits. They refill $when.";
+    }
+    final freeLimit = credits?.planLimit ?? CreditPlanDefaults.freeDailyCredits;
+    return "You've used today's $freeLimit free credits. They refill $when.";
+  }
   final kind = error.limitKind == 'monthly' ? 'monthly' : 'daily';
   final mode = error.isMedia ? 'voice & photo' : 'text';
-  final when = formatResetTime(error.resetAt, use24Hour: use24Hour);
   return 'You reached your $kind $mode limit. Resets $when.';
 }
 
