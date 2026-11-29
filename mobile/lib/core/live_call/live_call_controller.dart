@@ -21,13 +21,33 @@ import 'live_call_voice.dart';
 import 'live_call_voice_commands.dart';
 import 'voice_continuity.dart';
 
-/// Opt-in flag for the Live Call prototype. Defaults off.
+/// Opt-in flag for Live Talk (`--dart-define=LIVE_CALL=true`). Defaults off.
 ///
-/// `--dart-define=LIVE_CALL=true` shows the entry point. It is a *local*
-/// development flag: the call is not authorized for beta users until the
-/// release blockers in `docs/10_LIVE_CALL_PROTOTYPE.md` are cleared.
+/// Supported Android builds (debug and release) enable Live Talk on the
+/// Worker-backed server path (`server`, `session`, `relay`). The legacy
+/// Firebase AI Logic prototype (`LIVE_CALL_TRANSPORT=firebase`) stays
+/// debug-only.
+bool resolveLiveCallEnabled({
+  bool flagEnabled = const bool.fromEnvironment('LIVE_CALL'),
+  String transportMode = 'server',
+  bool debugMode = kDebugMode,
+  bool isWeb = kIsWeb,
+  TargetPlatform? platform,
+}) {
+  if (!flagEnabled) return false;
+  if (isWeb || (platform ?? defaultTargetPlatform) != TargetPlatform.android) {
+    return false;
+  }
+  if (transportMode == 'firebase') return debugMode;
+  return transportMode == 'server' ||
+      transportMode == 'session' ||
+      transportMode == 'relay';
+}
+
 final liveCallEnabledProvider = Provider<bool>(
-  (ref) => kDebugMode && const bool.fromEnvironment('LIVE_CALL'),
+  (ref) => resolveLiveCallEnabled(
+    transportMode: ref.watch(liveCallTransportModeProvider),
+  ),
 );
 
 /// Live model id. Preview models are the only Live-capable ones today.
@@ -79,8 +99,8 @@ final liveCallInterruptAssistProvider = Provider<LiveCallInterruptAssist>(
   ),
 );
 
-/// Transport selector for local debug builds. The server-owned path is the
-/// default; the old Firebase prototype is retained only for explicit use.
+/// Transport selector for Live Talk. The Worker-backed server path is the
+/// default; the legacy Firebase prototype is retained for debug builds only.
 final liveCallTransportModeProvider = Provider<String>(
   (ref) => const String.fromEnvironment(
     'LIVE_CALL_TRANSPORT',
@@ -106,8 +126,12 @@ LiveCallTransport createLiveCallTransport({
   bool capture = false,
   void Function(String?)? onCapture,
   void Function(String appliedVoice)? onVoiceApplied,
+  bool debugMode = kDebugMode,
 }) {
   if (mode == 'firebase') {
+    if (!debugMode) {
+      throw const LiveCallException(LiveCallFailure.configuration);
+    }
     return FirebaseLiveCallTransport(model: model, voiceName: voiceName);
   }
   if (mode == 'relay') {

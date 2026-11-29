@@ -30,9 +30,10 @@ class LiveCallSetup {
   /// The prototype only plays audio through the Android channel, and streaming
   /// audio on another platform would connect and stay silent.
   static String? get platformProblem {
-    if (defaultTargetPlatform == TargetPlatform.android) return null;
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) return null;
+    final platform = kIsWeb ? 'web' : defaultTargetPlatform.name;
     return 'Live Call is an Android prototype. Spoken audio is not wired for '
-        '${defaultTargetPlatform.name} yet.';
+        '$platform yet.';
   }
 
   /// Activates the App Check debug provider only for explicit Firebase mode.
