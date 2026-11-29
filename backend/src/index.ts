@@ -3,6 +3,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
+import { privacyHtml, termsHtml } from './legal';
 import { firebaseAuth } from './middleware/firebaseAuth';
 import {
   crisisFollowUp, crisisReply, deepModel, failureLog, failureReason, fastModel,
@@ -211,6 +212,9 @@ app.get('/account-deletion', c => {
 <p><strong>Important:</strong> Deleting your app account does not automatically cancel an active Apple App Store or Google Play subscription. Cancel your subscription in your Apple Account or Google Play Store subscriptions settings to avoid future renewals. Content-free billing audit records and anonymized aggregate telemetry may be retained up to 90 days as required for financial reconciliation.</p>
 </body></html>`);
 });
+
+app.get('/privacy', c => c.html(privacyHtml));
+app.get('/terms', c => c.html(termsHtml));
 
 app.post('/webhooks/revenuecat', async c => {
   c.header('Cache-Control', 'no-store');

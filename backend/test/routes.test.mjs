@@ -7,6 +7,21 @@ import app from '../src/index.ts';
 import { reviewedSuggestion } from '../src/services/chatSuggestions.ts';
 import { providerEvents } from '../src/services/llm/response.ts';
 
+test('serves the public privacy policy and terms without authentication', async () => {
+  for (const [path, title] of [
+    ['/privacy', 'Faith With — Privacy Policy'],
+    ['/terms', 'Faith With — Terms of Use'],
+  ]) {
+    const response = await app.fetch(new Request('https://api.test' + path));
+    assert.equal(response.status, 200, path);
+    assert.match(response.headers.get('content-type'), /^text\/html(?:;|$)/i);
+    const html = await response.text();
+    assert.ok(html.includes(`<title>${title}</title>`), path);
+    assert.ok(html.includes('support@niyatway.com'), path);
+    assert.ok(!html.includes('{{'), path);
+  }
+});
+
 // Apply every migration in order so tests run against the real schema.
 function migrate(sqlite) {
   const dir = new URL('../migrations/', import.meta.url);
