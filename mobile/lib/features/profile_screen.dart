@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/subscription.dart';
 import '../core/theme.dart';
 import '../core/worker_api.dart';
+import 'companion_mark.dart';
 import 'paywall_sheet.dart';
 import 'settings_screen.dart' show profileDataProvider;
 
@@ -437,6 +438,21 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                 ],
               ],
             ),
+          ),
+          const SizedBox(height: CompanionTheme.space5),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const CompanionMark(size: 28, rounded: true),
+              const SizedBox(width: 10),
+              Text(
+                'Faith With',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: colors.onSurfaceVariant,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
           ),
         ],
       ),

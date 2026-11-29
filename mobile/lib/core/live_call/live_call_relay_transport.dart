@@ -339,6 +339,17 @@ class LiveCallRelayClient {
         if (_emittedInterrupted.add(id)) {
           emitEvent(LiveCallInterrupted(turnId: id));
         }
+      case 'safety.stop':
+        if (!_ready || _endedEmitted) return;
+        _endedEmitted = true;
+        final guidance = message['guidance'];
+        emitEvent(
+          LiveCallSafetyStop(
+            guidance is String && guidance.isNotEmpty && guidance.length <= 2000
+                ? guidance
+                : null,
+          ),
+        );
       case 'error':
         final failure = _classifyRelayErrorCode(message['code'] as String?);
         final ready = _readyCompleter;

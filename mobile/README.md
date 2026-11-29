@@ -19,6 +19,10 @@ The verified toolchain for this checkout is **Flutter 3.50.1 stable / Dart 3.14.
   unverified here; the lead owns those gates.
 - Do not run `flutter pub get` for documentation-only changes; run it (with network access) only after a dependency edit.
 
+## App icon and brand assets
+
+- The app's launcher icon (Android adaptive & legacy `mipmap-*/ic_launcher*`, `drawable-nodpi/launch_icon.png`, iOS `AppIcon.appiconset`, and `LaunchImage.imageset`) and shared in-app `CompanionMark` (`lib/features/companion_mark.dart`, used across sign-in, fallback setup, onboarding welcome/ready, Home empty landing, Settings About, and Profile) come from the golden dove over open Scripture artwork (`../Assets/Gemini_Generated_Image_nh3b9ynh3b9ynh3b.webp`, compressed `2048x2048` WebP copy of `Gemini_Generated_Image_nh3b9ynh3b9ynh3b.png`, with the bundled `512x512` UI asset at `assets/brand/faith_with_icon.webp`).
+
 ## Prayer Journal and Photo Study behavior
 
 - A prayer save keeps the dialog and both fields open until the Worker returns success. Network errors, timeouts and the
@@ -87,25 +91,19 @@ Sign in, send a message, and check that progress appears before the validated re
 while it is generating and verify the draft remains. The default app build still uses the JSON
 response. The progress stream is for typed chat and the current voice-note flow still uses explicit Send.
 
-### Try the Live Call prototype locally (debug only)
+### Try Live Talk
 
-The call is opt-in and off by default. It needs Firebase AI Logic and App Check enabled for the
-project, and an App Check **debug token** registered in the console (the debug provider prints it to
-logcat on first run, or pass `--dart-define=APP_CHECK_DEBUG_TOKEN=<token>`):
+Live Talk is off by default on Android and iOS. Build with the feature flag, sign in with the
+Worker's configured Live Talk pilot account, and tap the waveform button in Chat.
 
 ```sh
 flutter run --dart-define-from-file=.env.firebase-beta.json \
   --dart-define=LIVE_CALL=true
 ```
 
-Tap **Live call (prototype)** on the Companion screen; leaving the screen, backgrounding the app or
-signing out ends the call. `--dart-define=LIVE_CALL_MODEL=gemini-3.1-flash-live-preview` switches the
-model and `--dart-define=LIVE_CALL_VOICE=<voice>` the prebuilt voice. The prototype is Android-only:
-other platforms report that spoken audio is not wired yet instead of connecting silently. Without
-`LIVE_CALL` nothing changes: no entry card, no App Check activation, the audio channel registered but never used, and the
-existing text chat, streamed replies, voice notes, Photo Study and Prayer Journal behave exactly as
-before.
+iOS defaults to the Worker's direct session endpoint. Android defaults to the Worker relay.
+Leaving the screen, backgrounding the app or signing out ends the call.
 
-This is a developer-only prototype: the call path is not metered by the Worker and spoken answers
-cannot be verified before they play. Setup, the Android checklist and the release blockers are in
-`../docs/10_LIVE_CALL_PROTOTYPE.md`.
+The legacy Firebase transport (`--dart-define=LIVE_CALL_TRANSPORT=firebase`) is available on Android
+debug builds and requires Firebase AI Logic and a registered App Check debug token. See
+[the prototype notes](../docs/10_LIVE_CALL_PROTOTYPE.md) for that setup and the audio test checklist.

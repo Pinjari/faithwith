@@ -18,6 +18,7 @@ import '../core/motion.dart';
 import '../core/reply_language.dart';
 import '../core/theme.dart';
 import '../core/worker_api.dart';
+import 'companion_mark.dart';
 import 'companion_screen.dart' show chatHistoryClearedProvider;
 import 'noah_notes_screen.dart';
 
@@ -495,16 +496,28 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   leading: Icon(Icons.graphic_eq),
                   title: Text('How your voice is handled'),
                   subtitle: Text(
-                    'Microphone audio and typed call messages are sent to Google’s '
-                    'Gemini Live service via a short-lived token so the companion '
-                    'can answer. The app keeps no audio recordings, and the '
-                    'in-call transcript clears when you leave. If you turn on '
+                    'Live Talk sends microphone audio and call messages to its '
+                    'voice provider, Google Gemini Live or OpenAI where configured. '
+                    'Faith With keeps no call audio recordings. Your in-call '
+                    'transcript clears when you leave. We keep a daily usage '
+                    'count to enforce call limits. If you turn on '
                     'voice continuity above, only a single short text excerpt of '
                     'your latest exchange is stored for up to 30 days and is '
                     'deleted immediately when you turn continuity off or delete it.',
                   ),
                 ),
               ],
+            ],
+          ),
+          const SizedBox(height: CompanionTheme.space5),
+          const _SettingsSectionTitle('About'),
+          const _SettingsCard(
+            children: [
+              ListTile(
+                leading: CompanionMark(size: 40, rounded: true),
+                title: Text('Faith With'),
+                subtitle: Text('Scripture-grounded Christian companion'),
+              ),
             ],
           ),
         ],

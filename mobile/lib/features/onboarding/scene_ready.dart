@@ -48,7 +48,7 @@ class SceneReady extends StatelessWidget {
                 stops: const [0.35, 0.72, 1.0],
               ),
             ),
-            child: const Center(child: CompanionMark(size: 46)),
+            child: const Center(child: CompanionMark(size: 56)),
           ),
         ),
         const SizedBox(height: OnboardingSpace.gap4),

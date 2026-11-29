@@ -1,7 +1,6 @@
-import 'dart:math' as math;
-
 import 'package:material_ui/material_ui.dart';
 
+import '../companion_mark.dart';
 import 'onboarding_tokens.dart';
 import 'onboarding_widgets.dart';
 
@@ -92,10 +91,7 @@ class _ScenePauseState extends State<ScenePause> with TickerProviderStateMixin {
                     parent: _entrance,
                     curve: const Interval(0, 0.55, curve: Curves.easeOut),
                   ),
-                  child: CustomPaint(
-                    size: Size(visualSize * 0.54, visualSize * 0.68),
-                    painter: _OliveBranchPainter(palette: palette),
-                  ),
+                  child: CompanionMark(size: visualSize * 0.54),
                 ),
               ],
             ),
@@ -212,70 +208,6 @@ class _RingsPainter extends CustomPainter {
   @override
   bool shouldRepaint(_RingsPainter old) =>
       old.pulse != pulse || old.animate != animate || old.palette != palette;
-}
-
-class _OliveBranchPainter extends CustomPainter {
-  const _OliveBranchPainter({required this.palette});
-
-  final OnboardingPalette palette;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final w = size.width;
-    final h = size.height;
-    final stem = Path()
-      ..moveTo(w * 0.50, h * 0.98)
-      ..cubicTo(w * 0.33, h * 0.76, w * 0.67, h * 0.48, w * 0.50, h * 0.12)
-      ..cubicTo(w * 0.485, h * 0.08, w * 0.475, h * 0.05, w * 0.465, h * 0.02);
-
-    final stemPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.3
-      ..strokeCap = StrokeCap.round
-      ..color = palette.oliveInk.withValues(alpha: 0.65);
-    canvas.drawPath(stem, stemPaint);
-
-    final metric = stem.computeMetrics().isEmpty
-        ? null
-        : stem.computeMetrics().first;
-    if (metric == null) return;
-
-    final leafFill = Paint()
-      ..style = PaintingStyle.fill
-      ..color = palette.oliveInk.withValues(alpha: 0.11);
-    final leafStroke = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1
-      ..color = palette.oliveInk.withValues(alpha: 0.55);
-    final veinPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 0.8
-      ..color = palette.oliveInk.withValues(alpha: 0.38);
-    const leaves = 9;
-    for (var i = 0; i < leaves; i++) {
-      final t = 0.10 + i * 0.100;
-      final tangent = metric.getTangentForOffset(metric.length * t);
-      if (tangent == null) continue;
-      final side = i.isEven ? -1.0 : 1.0;
-      final taper = 1 - (i / leaves) * 0.4;
-      canvas.save();
-      canvas.translate(tangent.position.dx, tangent.position.dy);
-      canvas.rotate(tangent.angle + side * math.pi / 2.6);
-      canvas.scale(taper);
-      final leaf = Rect.fromCenter(
-        center: Offset(0, -h * 0.095),
-        width: w * 0.085,
-        height: h * 0.145,
-      );
-      canvas.drawOval(leaf, leafFill);
-      canvas.drawOval(leaf, leafStroke);
-      canvas.drawLine(Offset(0, -h * 0.030), Offset(0, -h * 0.160), veinPaint);
-      canvas.restore();
-    }
-  }
-
-  @override
-  bool shouldRepaint(_OliveBranchPainter old) => old.palette != palette;
 }
 
 /// Exposed for tests: the literal breathing range the rings use.

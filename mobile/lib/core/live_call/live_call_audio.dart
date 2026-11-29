@@ -143,7 +143,7 @@ abstract class LiveCallAudioSink {
   Future<LiveCallPlaybackHealth?> health();
 }
 
-/// Android `AudioTrack` sink over a small platform channel.
+/// Native streaming playback over a small platform channel.
 ///
 /// A channel is used instead of a plugin because the app needs exactly one
 /// thing: low-latency streaming playback of raw PCM with an immediate flush,
@@ -319,7 +319,7 @@ class PlatformLiveCallAudioSink implements LiveCallAudioSink {
     try {
       await _channel.invokeMethod<void>(method, arguments);
     } on MissingPluginException {
-      // Not running on Android (for example a widget test or iOS). The call
+      // The native channel can be absent, for example in a widget test. The call
       // screen reports that playback is unavailable before reaching this point.
     } on PlatformException {
       // Device refused the audio format. `playbackFailed` covers the rest.
@@ -390,8 +390,7 @@ class RecordLiveCallMicrophone implements LiveCallMicrophone {
           ) ??
           false;
     } on MissingPluginException {
-      // Not Android (a widget test, iOS): treat the echo canceller as absent so
-      // the guard is conservative rather than silently trusting an effect.
+      // The duplex guard stays conservative when the capability is unknown.
     } on PlatformException {
       // The device refused the query; same conservative answer.
     }
@@ -417,6 +416,8 @@ class RecordLiveCallMicrophone implements LiveCallMicrophone {
   Future<Stream<Uint8List>> start() async {
     final recorder = _instance;
     if (await recorder.isRecording()) await recorder.stop();
+    // The iOS playback plugin owns the full-duplex session across mic mutes.
+    await recorder.ios?.manageAudioSession(false);
     return recorder.startStream(
       const RecordConfig(
         encoder: AudioEncoder.pcm16bits,

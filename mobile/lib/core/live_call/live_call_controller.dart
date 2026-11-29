@@ -23,10 +23,10 @@ import 'voice_continuity.dart';
 
 /// Opt-in flag for Live Talk (`--dart-define=LIVE_CALL=true`). Defaults off.
 ///
-/// Supported Android builds (debug and release) enable Live Talk on the
+/// Supported Android and iOS builds enable Live Talk on the
 /// Worker-backed server path (`server`, `session`, `relay`). The legacy
 /// Firebase AI Logic prototype (`LIVE_CALL_TRANSPORT=firebase`) stays
-/// debug-only.
+/// Android debug-only.
 bool resolveLiveCallEnabled({
   bool flagEnabled = const bool.fromEnvironment('LIVE_CALL'),
   String transportMode = 'server',
@@ -35,10 +35,11 @@ bool resolveLiveCallEnabled({
   TargetPlatform? platform,
 }) {
   if (!flagEnabled) return false;
-  if (isWeb || (platform ?? defaultTargetPlatform) != TargetPlatform.android) {
-    return false;
+  final target = platform ?? defaultTargetPlatform;
+  if (isWeb || !LiveCallSetup.supportsPlayback(target)) return false;
+  if (transportMode == 'firebase') {
+    return debugMode && target == TargetPlatform.android;
   }
-  if (transportMode == 'firebase') return debugMode;
   return transportMode == 'server' ||
       transportMode == 'session' ||
       transportMode == 'relay';
@@ -99,14 +100,13 @@ final liveCallInterruptAssistProvider = Provider<LiveCallInterruptAssist>(
   ),
 );
 
-/// Transport selector for Live Talk. The Worker-backed server path is the
-/// default; the legacy Firebase prototype is retained for debug builds only.
-final liveCallTransportModeProvider = Provider<String>(
-  (ref) => const String.fromEnvironment(
-    'LIVE_CALL_TRANSPORT',
-    defaultValue: 'server',
-  ),
-);
+/// iOS defaults to the direct session supported by the hosted Worker.
+final liveCallTransportModeProvider = Provider<String>((ref) {
+  if (const bool.hasEnvironment('LIVE_CALL_TRANSPORT')) {
+    return const String.fromEnvironment('LIVE_CALL_TRANSPORT');
+  }
+  return defaultTargetPlatform == TargetPlatform.iOS ? 'session' : 'server';
+});
 
 /// Pre-call preference: when true and transport mode is 'server', the next
 /// call uses a direct Gemini session instead of the relay, enabling typed
@@ -3037,6 +3037,12 @@ class LiveCallController extends ChangeNotifier {
       return;
     }
     switch (event) {
+      case LiveCallSafetyStop(:final guidance):
+        if (guidance == null) {
+          unawaited(_endForUnverifiableSpeech());
+        } else {
+          unawaited(_endForCrisis('', relayGuidance: guidance));
+        }
       case LiveCallAudio(:final pcm, :final turnId):
         _onReplyAudio(pcm, turnId);
       case LiveCallInterrupted(:final turnId):
@@ -4609,12 +4615,13 @@ class LiveCallController extends ChangeNotifier {
   }
 
   /// Stop the pilot call and show local crisis guidance immediately.
-  Future<void> _endForCrisis(String transcript) async {
+  Future<void> _endForCrisis(String transcript, {String? relayGuidance}) async {
     if (_blocked) return;
     _blocked = true;
-    _crisisGuidance = LiveCallSafety.fallbackGuidance;
+    _crisisGuidance = relayGuidance ?? LiveCallSafety.fallbackGuidance;
     await _audio.clear();
     await end(status: LiveCallStatus.ended, message: _crisisEndCopy);
+    if (relayGuidance != null) return;
     final guidance = await _safety.guidanceFor(transcript);
     if (_disposed || guidance == null || guidance.trim().isEmpty) return;
     _crisisGuidance = guidance.trim();
@@ -4827,13 +4834,13 @@ const _crisisEndCopy =
     'The call ended. Your life matters — please read the guidance below.';
 const _spokenGuardCopy =
     'The call ended because a spoken answer could not be '
-    'verified before it played. Use text chat for verified Scripture.';
+    'verified. Use text chat for verified Scripture.';
 
 String _failureCopy(LiveCallFailure failure, {bool serverOwned = false}) =>
     serverOwned
     ? switch (failure) {
         LiveCallFailure.quota =>
-          'The private voice service is busy. Try again in a moment.',
+          'A Live Talk limit was reached. Try again later or use text chat.',
         LiveCallFailure.configuration => 'The private voice session could not be authorized. Check your sign-in and pilot access, then try again.',
         LiveCallFailure.network => 'The private voice connection failed. Check your connection and try again.',
         LiveCallFailure.closed =>

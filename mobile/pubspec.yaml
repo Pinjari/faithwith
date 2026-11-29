@@ -34,4 +34,5 @@ flutter:
   uses-material-design: true
   assets:
     - assets/audio/
+    - assets/brand/
     - assets/voices/

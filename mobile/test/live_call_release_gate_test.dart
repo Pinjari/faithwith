@@ -124,10 +124,21 @@ void main() {
     });
 
     test(
-      'preserves Android-only and non-web platform checks and fails closed on unknown mode',
+      'allows iOS Worker calls and keeps unsupported platforms and modes closed',
       () {
+        for (final mode in ['server', 'session', 'relay', 'firebase']) {
+          expect(
+            resolveLiveCallEnabled(
+              flagEnabled: true,
+              transportMode: mode,
+              debugMode: true,
+              isWeb: false,
+              platform: TargetPlatform.iOS,
+            ),
+            mode != 'firebase',
+          );
+        }
         for (final platform in [
-          TargetPlatform.iOS,
           TargetPlatform.macOS,
           TargetPlatform.linux,
           TargetPlatform.windows,
@@ -142,7 +153,7 @@ void main() {
               platform: platform,
             ),
             isFalse,
-            reason: '${platform.name} should not enable Android Live Talk',
+            reason: '${platform.name} should not enable Live Talk',
           );
         }
         expect(
@@ -198,21 +209,25 @@ void main() {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       final iosContainer = ProviderContainer();
       addTearDown(iosContainer.dispose);
-      expect(iosContainer.read(liveCallEnabledProvider), isFalse);
+      final iosMode = const bool.hasEnvironment('LIVE_CALL_TRANSPORT')
+          ? _liveCallTransportEnv
+          : 'session';
+      expect(iosContainer.read(liveCallTransportModeProvider), iosMode);
+      expect(
+        iosContainer.read(liveCallEnabledProvider),
+        _liveCallEnv && const {'server', 'session', 'relay'}.contains(iosMode),
+      );
     });
 
     test(
-      'LiveCallSetup preserves Android platform gate and avoids App Check on server mode',
+      'LiveCallSetup allows Android and iOS and avoids App Check on server mode',
       () async {
         debugDefaultTargetPlatformOverride = TargetPlatform.android;
         addTearDown(() => debugDefaultTargetPlatformOverride = null);
         expect(LiveCallSetup.platformProblem, isNull);
 
         debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-        expect(
-          LiveCallSetup.platformProblem,
-          'Live Call is an Android prototype. Spoken audio is not wired for iOS yet.',
-        );
+        expect(LiveCallSetup.platformProblem, isNull);
 
         await LiveCallSetup.activate();
         if (_liveCallEnv && _liveCallTransportEnv == 'firebase') {
@@ -224,11 +239,27 @@ void main() {
     );
 
     test(
-      'LiveCallController prepare gate blocks non-Android platforms and allows Android',
+      'LiveCallController prepare gate blocks unsupported platforms and allows iOS',
       () async {
-        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+        debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
         addTearDown(() => debugDefaultTargetPlatformOverride = null);
 
+        final unsupportedTransport = FakeLiveCallTransport();
+        final unsupportedController = LiveCallController(
+          serverOwnedTransport: true,
+          transportFactory: () => unsupportedTransport,
+          microphone: FakeLiveCallMicrophone(),
+          audio: FakeLiveCallAudioSink(),
+          prepare: () async => LiveCallSetup.platformProblem,
+        );
+        addTearDown(unsupportedController.dispose);
+
+        await unsupportedController.start();
+        expect(unsupportedController.status, LiveCallStatus.failed);
+        expect(unsupportedController.message, contains('macOS'));
+        expect(unsupportedTransport.connects, 0);
+
+        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
         final iosTransport = FakeLiveCallTransport();
         final iosController = LiveCallController(
           serverOwnedTransport: true,
@@ -240,25 +271,9 @@ void main() {
         addTearDown(iosController.dispose);
 
         await iosController.start();
-        expect(iosController.status, LiveCallStatus.failed);
-        expect(iosController.message, contains('Android prototype'));
-        expect(iosTransport.connects, 0);
-
-        debugDefaultTargetPlatformOverride = TargetPlatform.android;
-        final androidTransport = FakeLiveCallTransport();
-        final androidController = LiveCallController(
-          serverOwnedTransport: true,
-          transportFactory: () => androidTransport,
-          microphone: FakeLiveCallMicrophone(),
-          audio: FakeLiveCallAudioSink(),
-          prepare: () async => LiveCallSetup.platformProblem,
-        );
-        addTearDown(androidController.dispose);
-
-        await androidController.start();
-        expect(androidController.status, LiveCallStatus.active);
-        expect(androidTransport.connects, 1);
-        await androidController.end();
+        expect(iosController.status, LiveCallStatus.active);
+        expect(iosTransport.connects, 1);
+        await iosController.end();
       },
     );
   });

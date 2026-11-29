@@ -7,6 +7,7 @@ import 'app.dart';
 import 'core/auth_gate.dart';
 import 'core/live_call/live_call_setup.dart';
 import 'core/theme.dart';
+import 'features/companion_mark.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -38,8 +39,16 @@ Future<void> main() async {
         title: 'Faith With',
         home: Scaffold(
           body: Center(
-            child: Text(
-              'Firebase setup is required. See the beta setup guide.',
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CompanionMark(size: 72, rounded: true),
+                SizedBox(height: 16),
+                Text(
+                  'Firebase setup is required. See the beta setup guide.',
+                  textAlign: TextAlign.center,
+                ),
+              ],
             ),
           ),
         ),

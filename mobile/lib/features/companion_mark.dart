@@ -2,17 +2,24 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
-const _markGreen = Color(0xFF2C7A5A);
-const _markSoftGreen = Color(0xFF8FD3AE);
+const faithWithIconAsset = 'assets/brand/faith_with_icon.webp';
+const _markBorder = Color(0xFFD4B46A);
 
-/// The app's own small identity mark: a white field with three soft-green
-/// strokes that read as both a rising path and an open conversation. It is
-/// drawn rather than assembled from an icon font so it stays legible at 20 px
-/// and works on light and dark headers.
+/// The Faith With app emblem rendered from the bundled brand icon asset so
+/// onboarding, sign-in, Home, Settings, and Profile share the same golden dove
+/// and open Scripture mark as the Android and iOS launcher icons.
 class CompanionMark extends StatelessWidget {
-  const CompanionMark({this.size = 28, this.semanticLabel, super.key});
+  const CompanionMark({
+    this.size = 28,
+    this.rounded = false,
+    this.semanticLabel,
+    super.key,
+  });
 
   final double size;
+
+  /// Uses app-icon squircle corners when true and a circle when false.
+  final bool rounded;
 
   /// Set only where the mark stands alone. Beside a visible name it is
   /// decorative and stays out of the semantics tree.
@@ -20,55 +27,40 @@ class CompanionMark extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final shapeRadius = rounded ? size * 0.24 : size / 2;
     final mark = SizedBox.square(
       dimension: size,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: const Color(0xFFFFFEFA),
+          borderRadius: BorderRadius.circular(shapeRadius),
           border: Border.all(
-            color: _markSoftGreen.withValues(alpha: 0.55),
-            width: size * 0.045,
+            color: _markBorder.withValues(alpha: 0.45),
+            width: math.max(1, size * 0.025),
           ),
           boxShadow: [
             BoxShadow(
-              color: _markSoftGreen.withValues(alpha: 0.24),
-              blurRadius: size * 0.22,
+              color: _markBorder.withValues(alpha: 0.22),
+              blurRadius: size * 0.20,
               offset: Offset(0, size * 0.05),
             ),
           ],
         ),
-        child: Stack(
-          children: [
-            _stroke(size, 0.36, 0.20, _markSoftGreen),
-            _stroke(size, 0.50, 0.38, _markGreen),
-            _stroke(size, 0.64, 0.24, _markSoftGreen),
-          ],
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(shapeRadius),
+          child: Image.asset(
+            faithWithIconAsset,
+            width: size,
+            height: size,
+            fit: BoxFit.cover,
+            filterQuality: FilterQuality.medium,
+            excludeFromSemantics: true,
+          ),
         ),
       ),
     );
     final label = semanticLabel;
     if (label == null) return ExcludeSemantics(child: mark);
     return Semantics(image: true, label: label, child: mark);
-  }
-
-  /// One rising stroke, drawn as a rounded rectangle. This deliberately avoids
-  /// [Canvas.drawLine]: on some Android GPUs the line primitives in this widget
-  /// were stretched into vertical bars across the screen.
-  Widget _stroke(double unit, double x, double height, Color color) {
-    final width = unit * 0.105;
-    return Positioned(
-      left: unit * x - width / 2,
-      top: unit * (0.58 - height / 2),
-      width: width,
-      height: unit * height,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: color,
-          borderRadius: BorderRadius.circular(width / 2),
-        ),
-      ),
-    );
   }
 }
 

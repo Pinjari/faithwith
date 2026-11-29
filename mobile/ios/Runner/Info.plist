@@ -7,7 +7,7 @@
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Choose a Bible page photo for companion study.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Record a voice note for the companion to transcribe.</string>
+	<string>Use your microphone for Live Talk and for voice notes you send to the companion.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

@@ -1195,6 +1195,23 @@ void main() {
   });
 
   group('safety', () {
+    test('relay safety guidance stops audio without a transcript lookup', () async {
+      final controller = build(
+        safety: LiveCallSafety(crisisLookup: (_) async {
+          fail('Relay safety guidance must not look up the transcript');
+        }),
+      );
+      await controller.start();
+      transport().emit(const LiveCallSafetyStop('Contact local emergency services.'));
+      await pumpEventQueue();
+
+      expect(controller.status, LiveCallStatus.ended);
+      expect(controller.crisisGuidance, 'Contact local emergency services.');
+      expect(microphone.stops, 1);
+      expect(audio.clears, greaterThanOrEqualTo(1));
+      controller.dispose();
+    });
+
     test('crisis words end the call and attach Worker guidance', () async {
       var lookups = 0;
       final controller = build(

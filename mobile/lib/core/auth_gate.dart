@@ -7,6 +7,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app.dart';
+import '../features/companion_mark.dart';
 import 'first_use_notice.dart';
 import 'live_call/voice_continuity.dart';
 import 'reply_language.dart';
@@ -177,6 +178,8 @@ class _AuthGateState extends State<AuthGate> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                const CompanionMark(size: 88, rounded: true),
+                const SizedBox(height: 16),
                 Text(
                   'Faith With',
                   style: Theme.of(context).textTheme.headlineMedium,

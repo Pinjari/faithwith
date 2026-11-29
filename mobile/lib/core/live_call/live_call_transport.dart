@@ -49,6 +49,13 @@ sealed class LiveCallEvent {
   const LiveCallEvent();
 }
 
+/// The relay withheld an unverified reply or stopped for a crisis.
+class LiveCallSafetyStop extends LiveCallEvent {
+  const LiveCallSafetyStop(this.guidance);
+
+  final String? guidance;
+}
+
 /// Raw 24 kHz, 16-bit little-endian PCM from the model, ready for playback.
 class LiveCallAudio extends LiveCallEvent {
   const LiveCallAudio(this.pcm, {this.turnId});

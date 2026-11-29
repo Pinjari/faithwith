@@ -1227,6 +1227,10 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
                                         )
                                       : const SizedBox.shrink(),
                                 ),
+                                const Center(
+                                  child: CompanionMark(size: 56),
+                                ),
+                                const SizedBox(height: 16),
                                 Text(
                                   'What’s on your heart?',
                                   key: const Key('home-greeting'),
