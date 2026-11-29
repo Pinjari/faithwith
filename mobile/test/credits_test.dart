@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io' show Directory;
 
 import 'package:christian_companion_app/app.dart';
+import 'package:christian_companion_app/core/credits_intro.dart';
 import 'package:christian_companion_app/core/first_use_notice.dart';
 import 'package:christian_companion_app/core/onboarding.dart';
 import 'package:christian_companion_app/core/onboarding_preferences.dart';
@@ -10,6 +11,7 @@ import 'package:christian_companion_app/core/worker_api.dart';
 import 'package:christian_companion_app/features/credit_pack_sheet.dart';
 import 'package:christian_companion_app/features/voice_note_controller.dart';
 import 'package:dio/dio.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -118,9 +120,11 @@ void main() {
     required FakeStoreBillingClient store,
     Directory? tempDir,
     ManualTickScheduler? ticks,
+    CreditsIntroStore? creditsIntroStore,
   }) async {
     await tester.pumpWidget(
       ProviderScope(
+        key: UniqueKey(),
         overrides: [
           currentUidProvider.overrideWith((ref) => 'uid-credits'),
           workerApiProvider.overrideWith((ref) => api),
@@ -137,6 +141,9 @@ void main() {
           ),
           firstUseNoticeStoreProvider.overrideWith(
             (ref) => InMemoryFirstUseNoticeStore(seen: true),
+          ),
+          creditsIntroStoreProvider.overrideWith(
+            (ref) => creditsIntroStore ?? InMemoryCreditsIntroStore(seen: true),
           ),
           if (tempDir != null && ticks != null)
             voiceNoteControllerFactoryProvider.overrideWith(
@@ -890,6 +897,422 @@ void main() {
         );
       await pumpApp(tester, api: suppressedApi, store: store);
       expect(find.byKey(const Key('low-balance-credits-hint')), findsNothing);
+    });
+  });
+
+  group('Credits sync fixes', () {
+    testWidgets('429 from text and voice updates controller usage right away', (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('cc_credits_429_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+      final ticks = ManualTickScheduler();
+      const zeroUsage = UsageSnapshot(
+        plan: 'free',
+        isPro: false,
+        dailyTextRemaining: 0,
+        dailyTextLimit: 5,
+        monthlyTextRemaining: 0,
+        monthlyTextLimit: 100,
+        dailyMediaRemaining: 0,
+        dailyMediaLimit: 1,
+        monthlyMediaRemaining: 0,
+        monthlyMediaLimit: 20,
+        credits: CreditBalance(
+          totalAvailable: 0,
+          planRemaining: 0,
+          planLimit: 3,
+        ),
+      );
+      final api = FakeWorkerApi()
+        ..billingStatusResponse = _creditStatus(
+          creditsEnabled: true,
+          plan: 'free',
+          isPro: false,
+          offerEligible: true,
+          credits: const CreditBalance(
+            totalAvailable: 1,
+            planRemaining: 1,
+            planLimit: 3,
+          ),
+        )
+        ..chatFailure = QuotaExceededException(
+          code: 'credits_exhausted',
+          limitKind: 'daily',
+          plan: 'free',
+          offerEligible: true,
+          packsAvailable: true,
+          isMedia: false,
+          resetAt: DateTime.utc(2026, 12, 1),
+          usage: zeroUsage,
+        );
+      final store = FakeStoreBillingClient()
+        ..creditPacks = const [_smallStoreProduct, _largeStoreProduct];
+      await pumpApp(
+        tester,
+        api: api,
+        store: store,
+        tempDir: tempDir,
+        ticks: ticks,
+      );
+
+      // Text chat 429 clears low-balance hint and updates Profile to 0.
+      expect(find.byKey(const Key('low-balance-credits-hint')), findsOneWidget);
+      await tester.enterText(find.byType(TextField).first, 'Hello');
+      await tester.tap(find.byKey(const Key('composer-action')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('low-balance-credits-hint')), findsNothing);
+      await openProfile(tester);
+      expect(find.text('Credits: 0 available'), findsOneWidget);
+      await openHome(tester);
+
+      // Voice 429 also updates controller usage immediately.
+      final voiceApi = FakeWorkerApi()
+        ..billingStatusResponse = _creditStatus(
+          creditsEnabled: true,
+          plan: 'free',
+          isPro: false,
+          offerEligible: true,
+          credits: const CreditBalance(
+            totalAvailable: 1,
+            planRemaining: 1,
+            planLimit: 3,
+          ),
+        )
+        ..voiceFailure = QuotaExceededException(
+          code: 'credits_exhausted',
+          limitKind: 'daily',
+          plan: 'free',
+          offerEligible: true,
+          packsAvailable: true,
+          isMedia: true,
+          resetAt: DateTime.utc(2026, 12, 1),
+          usage: zeroUsage,
+        );
+      await pumpApp(
+        tester,
+        api: voiceApi,
+        store: store,
+        tempDir: tempDir,
+        ticks: ticks,
+      );
+      await tester.tap(find.byTooltip('Record voice note'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Stop recording'));
+      await tester.pump();
+      await tester.tap(find.text('Send'));
+      await tester.pumpAndSettle();
+
+      await openProfile(tester);
+      expect(find.text('Credits: 0 available'), findsOneWidget);
+    });
+
+    testWidgets('app resume triggers one refresh and throttles a second resume within 60s', (tester) async {
+      final api = FakeWorkerApi()
+        ..billingStatusResponse = _creditStatus(
+          creditsEnabled: true,
+          credits: const CreditBalance(
+            totalAvailable: 3,
+            planRemaining: 3,
+            planLimit: 3,
+          ),
+        );
+      await pumpApp(tester, api: api, store: FakeStoreBillingClient());
+      final initialCalls = api.billingStatusCalls;
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(api.billingStatusCalls, initialCalls + 1);
+      expect(find.byKey(const Key('companion-plus-paywall')), findsNothing);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(api.billingStatusCalls, initialCalls + 1);
+    });
+
+    test('reset timer fires refreshStatus 5s after earliest reset within 24h', () {
+      fakeAsync((async) {
+        final start = DateTime.utc(2026, 11, 30, 12, 0, 0);
+        final clock = async.getClock(start);
+        final api = FakeWorkerApi()
+          ..billingStatusResponse = BillingStatus(
+            sellingEnabled: true,
+            pricePhase: 'launch',
+            launchPrices: const {'INR': 499, 'USD': 15},
+            plan: 'plus',
+            isPro: true,
+            status: 'active',
+            timezone: 'UTC',
+            creditsEnabled: true,
+            usage: UsageSnapshot(
+              plan: 'plus',
+              isPro: true,
+              dailyTextRemaining: 25,
+              dailyTextLimit: 25,
+              monthlyTextRemaining: 500,
+              monthlyTextLimit: 500,
+              dailyMediaRemaining: 5,
+              dailyMediaLimit: 5,
+              monthlyMediaRemaining: 100,
+              monthlyMediaLimit: 100,
+              credits: CreditBalance(
+                totalAvailable: 40,
+                planRemaining: 140,
+                planLimit: 140,
+                dailyCapRemaining: 0,
+                dailyCapLimit: 40,
+                planResetAt: start.add(const Duration(minutes: 20)),
+                dailyCapResetAt: start.add(const Duration(minutes: 5)),
+              ),
+            ),
+          );
+        final sub = SubscriptionController(
+          api: api,
+          uid: 'uid-timer',
+          storeClient: FakeStoreBillingClient(),
+          launchPriceStore: InMemoryLaunchPriceStore(),
+          onboardingStore: InMemoryOnboardingStore(completed: true),
+          readTimezone: () async => 'UTC',
+          now: clock.now,
+        );
+
+        sub.initialize();
+        async.flushMicrotasks();
+        expect(api.billingStatusCalls, 1);
+
+        // Update server response so the scheduled refresh gets post-reset credits.
+        api.billingStatusResponse = BillingStatus(
+          sellingEnabled: true,
+          pricePhase: 'launch',
+          launchPrices: const {'INR': 499, 'USD': 15},
+          plan: 'plus',
+          isPro: true,
+          status: 'active',
+          timezone: 'UTC',
+          creditsEnabled: true,
+          usage: UsageSnapshot(
+            plan: 'plus',
+            isPro: true,
+            dailyTextRemaining: 25,
+            dailyTextLimit: 25,
+            monthlyTextRemaining: 500,
+            monthlyTextLimit: 500,
+            dailyMediaRemaining: 5,
+            dailyMediaLimit: 5,
+            monthlyMediaRemaining: 100,
+            monthlyMediaLimit: 100,
+            credits: CreditBalance(
+              totalAvailable: 40,
+              planRemaining: 100,
+              planLimit: 140,
+              dailyCapRemaining: 40,
+              dailyCapLimit: 40,
+              planResetAt: start.add(const Duration(days: 5)),
+              dailyCapResetAt: start.add(const Duration(days: 1, hours: 1)),
+            ),
+          ),
+        );
+
+        // 5m + 4s: has not fired yet.
+        async.elapse(const Duration(minutes: 5, seconds: 4));
+        expect(api.billingStatusCalls, 1);
+
+        // 5m + 5s: fires refreshStatus once.
+        async.elapse(const Duration(seconds: 1));
+        expect(api.billingStatusCalls, 2);
+        expect(sub.status?.usage?.credits?.dailyCapRemaining, 40);
+
+        // Resume throttling respects 60s window with fake clock too.
+        sub.handleAppResumed();
+        async.flushMicrotasks();
+        expect(api.billingStatusCalls, 3);
+        async.elapse(const Duration(seconds: 30));
+        sub.handleAppResumed();
+        async.flushMicrotasks();
+        expect(api.billingStatusCalls, 3);
+        async.elapse(const Duration(seconds: 31));
+        sub.handleAppResumed();
+        async.flushMicrotasks();
+        expect(api.billingStatusCalls, 4);
+
+        // Replacing timer and cancelling on dispose prevents late refreshes.
+        sub.updateUsageSnapshot(
+          UsageSnapshot(
+            plan: 'free',
+            isPro: false,
+            dailyTextRemaining: 0,
+            dailyTextLimit: 5,
+            monthlyTextRemaining: 0,
+            monthlyTextLimit: 100,
+            dailyMediaRemaining: 0,
+            dailyMediaLimit: 1,
+            monthlyMediaRemaining: 0,
+            monthlyMediaLimit: 20,
+            credits: CreditBalance(
+              totalAvailable: 0,
+              planRemaining: 0,
+              planLimit: 3,
+              planResetAt: clock.now().add(const Duration(minutes: 2)),
+            ),
+          ),
+        );
+        sub.dispose();
+        async.elapse(const Duration(minutes: 3));
+        expect(api.billingStatusCalls, 4);
+      });
+    });
+
+    testWidgets('intro card shows once for Free and Plus, hides after dismiss, during safety suppression, crisis, and when credits are null', (tester) async {
+      // 1. Free user sees Free copy once and dismiss persists.
+      final freeStore = InMemoryCreditsIntroStore(seen: false);
+      final freeApi = FakeWorkerApi()
+        ..billingStatusResponse = _creditStatus(
+          creditsEnabled: true,
+          plan: 'free',
+          isPro: false,
+          credits: const CreditBalance(
+            totalAvailable: 3,
+            planRemaining: 3,
+            planLimit: 3,
+          ),
+        );
+      await pumpApp(
+        tester,
+        api: freeApi,
+        store: FakeStoreBillingClient(),
+        creditsIntroStore: freeStore,
+      );
+      expect(find.byKey(const Key('credits-intro-card')), findsOneWidget);
+      expect(
+        find.text(
+          'You get 3 free credits every day. A message uses 1, a voice note or photo uses 2.',
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const Key('credits-intro-dismiss')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('credits-intro-card')), findsNothing);
+      expect(await freeStore.seen(), isTrue);
+
+      // Re-pumping with the same seen store keeps the card hidden.
+      await pumpApp(
+        tester,
+        api: freeApi,
+        store: FakeStoreBillingClient(),
+        creditsIntroStore: freeStore,
+      );
+      expect(find.byKey(const Key('credits-intro-card')), findsNothing);
+
+      // 2. Plus user sees Plus copy (and uses real numbers from usage.credits).
+      final plusStore = InMemoryCreditsIntroStore(seen: false);
+      final plusApi = FakeWorkerApi()
+        ..billingStatusResponse = _creditStatus(
+          creditsEnabled: true,
+          plan: 'plus',
+          isPro: true,
+          credits: const CreditBalance(
+            totalAvailable: 140,
+            planRemaining: 140,
+            planLimit: 140,
+            dailyCapRemaining: 40,
+            dailyCapLimit: 40,
+          ),
+        );
+      await pumpApp(
+        tester,
+        api: plusApi,
+        store: FakeStoreBillingClient(),
+        creditsIntroStore: plusStore,
+      );
+      expect(find.byKey(const Key('credits-intro-card')), findsOneWidget);
+      expect(
+        find.text(
+          'Companion Plus gives you 140 credits every week (up to 40 a day). A message uses 1, a voice note or photo uses 2.',
+        ),
+        findsOneWidget,
+      );
+
+      // 2b. Uses real numbers from usage.credits when present.
+      final customUsage = UsageSnapshot.fromJson({
+        'plan': 'plus',
+        'isPro': true,
+        'credits': {
+          'totalAvailable': 200,
+          'planRemaining': 200,
+          'planLimit': 200,
+          'dailyCapRemaining': 50,
+          'dailyCapLimit': 50,
+          'costText': 2,
+          'costMedia': 3,
+        },
+      });
+      final customApi = FakeWorkerApi()
+        ..billingStatusResponse = _creditStatus(
+          creditsEnabled: true,
+          plan: 'plus',
+          isPro: true,
+          usage: customUsage,
+        );
+      await pumpApp(
+        tester,
+        api: customApi,
+        store: FakeStoreBillingClient(),
+        creditsIntroStore: InMemoryCreditsIntroStore(seen: false),
+      );
+      expect(
+        find.text(
+          'Companion Plus gives you 200 credits every week (up to 50 a day). A message uses 2, a voice note or photo uses 3.',
+        ),
+        findsOneWidget,
+      );
+
+      // 3. Hidden when safetySuppressed is true.
+      final suppressedApi = FakeWorkerApi()
+        ..billingStatusResponse = _creditStatus(
+          creditsEnabled: true,
+          safetySuppressed: true,
+          credits: const CreditBalance(
+            totalAvailable: 3,
+            planRemaining: 3,
+            planLimit: 3,
+          ),
+        );
+      await pumpApp(
+        tester,
+        api: suppressedApi,
+        store: FakeStoreBillingClient(),
+        creditsIntroStore: InMemoryCreditsIntroStore(seen: false),
+      );
+      expect(find.byKey(const Key('credits-intro-card')), findsNothing);
+
+      // 4. Hidden when credits are null.
+      final nullCreditsApi = FakeWorkerApi()
+        ..billingStatusResponse = _creditStatus(
+          creditsEnabled: false,
+          credits: null,
+        );
+      await pumpApp(
+        tester,
+        api: nullCreditsApi,
+        store: FakeStoreBillingClient(),
+        creditsIntroStore: InMemoryCreditsIntroStore(seen: false),
+      );
+      expect(find.byKey(const Key('credits-intro-card')), findsNothing);
+
+      // 5. Hidden while a crisis reply is on screen.
+      await pumpApp(
+        tester,
+        api: freeApi,
+        store: FakeStoreBillingClient(),
+        creditsIntroStore: InMemoryCreditsIntroStore(seen: false),
+      );
+      expect(find.byKey(const Key('credits-intro-card')), findsOneWidget);
+      await tester.enterText(find.byType(TextField).first, 'crisis');
+      await tester.tap(find.byKey(const Key('composer-action')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('credits-intro-card')), findsNothing);
     });
   });
 }
