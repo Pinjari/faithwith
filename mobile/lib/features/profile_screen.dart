@@ -7,6 +7,7 @@ import '../core/subscription.dart';
 import '../core/theme.dart';
 import '../core/worker_api.dart';
 import 'companion_mark.dart';
+import 'credit_pack_sheet.dart';
 import 'paywall_sheet.dart';
 import 'settings_screen.dart' show profileDataProvider;
 
@@ -178,6 +179,45 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     _ => 'Manage subscription',
   };
 
+  String _creditsBreakdownLine(
+    CreditBalance credits, {
+    required bool isPlus,
+  }) {
+    final planPart = isPlus
+        ? '${credits.planRemaining} of ${credits.planLimit} this week · '
+              '${credits.dailyCapRemaining ?? 0} left today'
+        : '${credits.planRemaining} of ${credits.planLimit} today';
+    if (credits.bonusRemaining > 0) {
+      return '$planPart · + ${credits.bonusRemaining} bought credits';
+    }
+    return planPart;
+  }
+
+  String? _creditsResetLine(
+    CreditBalance credits,
+    UsageSnapshot usage, {
+    required bool use24Hour,
+  }) {
+    if (usage.isPro) {
+      final capReset = credits.dailyCapResetAt;
+      final weekReset = credits.planResetAt;
+      if (capReset != null && weekReset != null) {
+        return 'Daily cap resets ${formatResetTime(capReset, use24Hour: use24Hour)} · '
+            'Weekly resets ${formatResetTime(weekReset, use24Hour: use24Hour)}';
+      }
+      if (weekReset != null) {
+        return 'Weekly resets ${formatResetTime(weekReset, use24Hour: use24Hour)}';
+      }
+      if (capReset != null) {
+        return 'Daily cap resets ${formatResetTime(capReset, use24Hour: use24Hour)}';
+      }
+      return null;
+    }
+    final resetAt = credits.planResetAt ?? usage.dailyResetAt;
+    if (resetAt == null) return null;
+    return 'Resets ${formatResetTime(resetAt, use24Hour: use24Hour)}';
+  }
+
   @override
   Widget build(BuildContext context) {
     final api = ref.watch(workerApiProvider);
@@ -207,6 +247,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         billing.sellingEnabled &&
         !billing.isPro &&
         !billing.safetySuppressed;
+    final canBuyCredits = api != null && canShowCreditPackSheet(sub);
+    final credits = usage?.credits;
+    final showCreditsUsage =
+        usage != null && credits != null && !(billing?.safetySuppressed ?? false);
     final canManage =
         api != null &&
         billing != null &&
@@ -296,36 +340,95 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            'Text replies remaining: '
-                            '${usage.dailyTextRemaining} of ${usage.dailyTextLimit} today · '
-                            '${usage.monthlyTextRemaining} of ${usage.monthlyTextLimit} this month',
-                            style: theme.textTheme.bodyMedium,
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            'Voice & photo remaining: '
-                            '${usage.dailyMediaRemaining} of ${usage.dailyMediaLimit} today · '
-                            '${usage.monthlyMediaRemaining} of ${usage.monthlyMediaLimit} this month',
-                            style: theme.textTheme.bodyMedium,
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            'Active prayers: ${usage.activePrayersCount} of ${usage.activePrayersLimit}',
-                            style: theme.textTheme.bodyMedium,
-                          ),
-                          if (usage.dailyResetAt != null ||
-                              usage.monthlyResetAt != null) ...[
+                          if (showCreditsUsage) ...[
+                            Text(
+                              'Credits: ${credits.totalAvailable} available',
+                              key: const Key('profile-credits-available'),
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              _creditsBreakdownLine(
+                                credits,
+                                isPlus: usage.isPro,
+                              ),
+                              key: const Key('profile-credits-breakdown'),
+                              style: theme.textTheme.bodyMedium,
+                            ),
                             const SizedBox(height: 6),
                             Text(
-                              'Daily resets ${formatResetTime(usage.dailyResetAt, use24Hour: use24Hour)} · '
-                              'Monthly resets ${formatResetTime(usage.monthlyResetAt, use24Hour: use24Hour)}',
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: colors.onSurfaceVariant,
+                              'Active prayers: ${usage.activePrayersCount} of ${usage.activePrayersLimit}',
+                              style: theme.textTheme.bodyMedium,
+                            ),
+                            if (_creditsResetLine(
+                                  credits,
+                                  usage,
+                                  use24Hour: use24Hour,
+                                )
+                                case final resetLine?) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                resetLine,
+                                key: const Key('profile-credits-reset'),
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: colors.onSurfaceVariant,
+                                ),
                               ),
+                            ],
+                          ] else if (credits == null) ...[
+                            Text(
+                              'Text replies remaining: '
+                              '${usage.dailyTextRemaining} of ${usage.dailyTextLimit} today · '
+                              '${usage.monthlyTextRemaining} of ${usage.monthlyTextLimit} this month',
+                              style: theme.textTheme.bodyMedium,
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Voice & photo remaining: '
+                              '${usage.dailyMediaRemaining} of ${usage.dailyMediaLimit} today · '
+                              '${usage.monthlyMediaRemaining} of ${usage.monthlyMediaLimit} this month',
+                              style: theme.textTheme.bodyMedium,
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Active prayers: ${usage.activePrayersCount} of ${usage.activePrayersLimit}',
+                              style: theme.textTheme.bodyMedium,
+                            ),
+                            if (usage.dailyResetAt != null ||
+                                usage.monthlyResetAt != null) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                'Daily resets ${formatResetTime(usage.dailyResetAt, use24Hour: use24Hour)} · '
+                                'Monthly resets ${formatResetTime(usage.monthlyResetAt, use24Hour: use24Hour)}',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ] else ...[
+                            Text(
+                              'Active prayers: ${usage.activePrayersCount} of ${usage.activePrayersLimit}',
+                              style: theme.textTheme.bodyMedium,
                             ),
                           ],
                         ],
+                      ),
+                    ),
+                  ],
+                  if (canBuyCredits) ...[
+                    const Divider(height: 1),
+                    ListTile(
+                      key: const Key('profile-get-more-credits'),
+                      leading: Icon(
+                        Icons.add_circle_outline,
+                        color: colors.primary,
+                      ),
+                      title: const Text('Get more credits'),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => unawaited(
+                        showCreditPackSheet(context, source: 'profile'),
                       ),
                     ),
                   ],

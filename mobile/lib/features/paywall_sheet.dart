@@ -282,19 +282,33 @@ class _CompanionPlusPaywallState extends ConsumerState<CompanionPlusPaywall>
                     style: text.titleMedium?.copyWith(color: colors.error),
                   ),
                 const SizedBox(height: CompanionTheme.space3),
-                _AllowanceLine(
-                  icon: Icons.chat_bubble_outline,
-                  text:
-                      '${limits.dailyText} text replies per day · '
-                      '${limits.monthlyText} per month',
-                ),
-                const SizedBox(height: CompanionTheme.space2),
-                _AllowanceLine(
-                  icon: Icons.mic_none_rounded,
-                  text:
-                      '${limits.dailyMedia} voice or Bible photo turns per day · '
-                      '${limits.monthlyMedia} per month',
-                ),
+                if (sub.status?.creditsEnabled == true) ...[
+                  _AllowanceLine(
+                    icon: Icons.bolt_outlined,
+                    text:
+                        '${sub.status?.plusWeeklyCredits ?? (sub.isPlus ? sub.status?.usage?.credits?.planLimit : null) ?? CreditPlanDefaults.plusWeeklyCredits} credits every week',
+                  ),
+                  const SizedBox(height: CompanionTheme.space2),
+                  _AllowanceLine(
+                    icon: Icons.mic_none_rounded,
+                    text:
+                        'Up to ${sub.status?.plusDailyCapCredits ?? (sub.isPlus ? sub.status?.usage?.credits?.dailyCapLimit : null) ?? CreditPlanDefaults.plusDailyCapCredits} a day · voice and photos use ${sub.status?.mediaCreditCost ?? CreditPlanDefaults.mediaCost}',
+                  ),
+                ] else ...[
+                  _AllowanceLine(
+                    icon: Icons.chat_bubble_outline,
+                    text:
+                        '${limits.dailyText} text replies per day · '
+                        '${limits.monthlyText} per month',
+                  ),
+                  const SizedBox(height: CompanionTheme.space2),
+                  _AllowanceLine(
+                    icon: Icons.mic_none_rounded,
+                    text:
+                        '${limits.dailyMedia} voice or Bible photo turns per day · '
+                        '${limits.monthlyMedia} per month',
+                  ),
+                ],
                 const SizedBox(height: CompanionTheme.space2),
                 _AllowanceLine(
                   icon: Icons.auto_stories_outlined,

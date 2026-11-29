@@ -21,6 +21,7 @@ import '../core/reply_feedback.dart';
 import '../core/subscription.dart';
 import '../core/worker_api.dart';
 import 'companion_mark.dart';
+import 'credit_pack_sheet.dart';
 import 'crisis_reply_card.dart';
 import 'first_use_notice_card.dart';
 import 'live_call_screen.dart';
@@ -113,6 +114,7 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
   String? _conversationId;
   bool _busy = false;
   bool _noticeDismissed = false;
+  bool _lowBalanceHintActive = false;
   QuotaExceededException? _mediaQuotaNotice;
   CancelToken? _streamCancel;
   ChatStage? _chatStage;
@@ -1039,12 +1041,25 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
               onHelp: pending.quotaError != null
                   ? () => unawaited(showHelpAndResourcesDialog(context))
                   : null,
+              upgradeLabel: pending.quotaError?.code == 'credits_exhausted'
+                  ? 'Upgrade to Companion Plus'
+                  : 'Upgrade',
               onUpgrade:
                   pending.quotaError != null &&
                       pending.quotaError!.plan == 'free' &&
-                      pending.quotaError!.offerEligible
+                      pending.quotaError!.offerEligible &&
+                      ref.read(subscriptionControllerProvider).status?.safetySuppressed != true
                   ? () => unawaited(
                       showCompanionPlusPaywall(context, source: 'limit'),
+                    )
+                  : null,
+              onBuyCredits:
+                  pending.quotaError != null &&
+                      pending.quotaError!.code == 'credits_exhausted' &&
+                      pending.quotaError!.packsAvailable &&
+                      ref.read(subscriptionControllerProvider).status?.safetySuppressed != true
+                  ? () => unawaited(
+                      showCreditPackSheet(context, source: 'limit'),
                     )
                   : null,
             ),
@@ -1178,6 +1193,28 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
         );
         final reduceMotion = MediaQuery.disableAnimationsOf(context);
         final ambientMotion = ref.watch(ambientMotionProvider);
+        final sub = ref.watch(subscriptionControllerProvider);
+        final billingStatus = sub.status;
+        final safetySuppressed = billingStatus?.safetySuppressed == true;
+        final creditsBalance = billingStatus?.usage?.credits;
+        final isLowBalance =
+            api != null &&
+            billingStatus != null &&
+            billingStatus.creditsEnabled &&
+            !safetySuppressed &&
+            creditsBalance != null &&
+            ((billingStatus.isPro &&
+                    creditsBalance.totalAvailable > 0 &&
+                    creditsBalance.totalAvailable < 10) ||
+                (!billingStatus.isPro &&
+                    creditsBalance.totalAvailable >= 1 &&
+                    creditsBalance.totalAvailable <= 2));
+        if (!isLowBalance) {
+          _lowBalanceHintActive = false;
+        } else if (!_lowBalanceHintActive && !sub.lowBalanceHintShown) {
+          sub.markLowBalanceHintShown();
+          _lowBalanceHintActive = true;
+        }
 
         return Column(
           children: [
@@ -1440,11 +1477,28 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
                                 _mediaQuotaNotice!,
                                 use24Hour: use24Hour,
                               ),
+                              upgradeLabel:
+                                  _mediaQuotaNotice!.code == 'credits_exhausted'
+                                  ? 'Upgrade to Companion Plus'
+                                  : 'Upgrade',
                               onUpgrade:
                                   _mediaQuotaNotice!.plan == 'free' &&
-                                      _mediaQuotaNotice!.offerEligible
+                                      _mediaQuotaNotice!.offerEligible &&
+                                      !safetySuppressed
                                   ? () => unawaited(
                                       showCompanionPlusPaywall(
+                                        context,
+                                        source: 'limit',
+                                      ),
+                                    )
+                                  : null,
+                              onBuyCredits:
+                                  _mediaQuotaNotice!.code ==
+                                          'credits_exhausted' &&
+                                      _mediaQuotaNotice!.packsAvailable &&
+                                      !safetySuppressed
+                                  ? () => unawaited(
+                                      showCreditPackSheet(
                                         context,
                                         source: 'limit',
                                       ),
@@ -1454,6 +1508,71 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
                                   unawaited(showHelpAndResourcesDialog(context)),
                               onDismiss: () =>
                                   setState(() => _mediaQuotaNotice = null),
+                            ),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                  RevealTransition(
+                    visible: _lowBalanceHintActive && creditsBalance != null,
+                    child: _lowBalanceHintActive && creditsBalance != null
+                        ? Padding(
+                            key: const Key('low-balance-credits-hint'),
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.info_outline,
+                                  size: 16,
+                                  color: colors.onSurfaceVariant,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    '${creditsBalance.totalAvailable} '
+                                    '${creditsBalance.totalAvailable == 1 ? 'credit' : 'credits'} left',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: colors.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                                if (canShowCreditPackSheet(sub))
+                                  TextButton(
+                                    key: const Key('low-balance-buy-credits'),
+                                    onPressed: () {
+                                      setState(
+                                        () => _lowBalanceHintActive = false,
+                                      );
+                                      unawaited(
+                                        showCreditPackSheet(
+                                          context,
+                                          source: 'low_balance',
+                                        ),
+                                      );
+                                    },
+                                    style: TextButton.styleFrom(
+                                      minimumSize: const Size(0, 32),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                      ),
+                                    ),
+                                    child: const Text('Get more'),
+                                  ),
+                                IconButton(
+                                  key: const Key('low-balance-dismiss'),
+                                  tooltip: 'Dismiss hint',
+                                  onPressed: () => setState(
+                                    () => _lowBalanceHintActive = false,
+                                  ),
+                                  icon: const Icon(Icons.close, size: 16),
+                                  constraints: const BoxConstraints(
+                                    minWidth: 32,
+                                    minHeight: 32,
+                                  ),
+                                  padding: EdgeInsets.zero,
+                                ),
+                              ],
                             ),
                           )
                         : const SizedBox.shrink(),
@@ -1851,7 +1970,9 @@ class _SendFailedRow extends StatelessWidget {
     required this.onRemove,
     this.isQuotaError = false,
     this.onHelp,
+    this.upgradeLabel = 'Upgrade',
     this.onUpgrade,
+    this.onBuyCredits,
     super.key,
   });
 
@@ -1860,7 +1981,9 @@ class _SendFailedRow extends StatelessWidget {
   final VoidCallback? onRetry;
   final VoidCallback onRemove;
   final VoidCallback? onHelp;
+  final String upgradeLabel;
   final VoidCallback? onUpgrade;
+  final VoidCallback? onBuyCredits;
 
   @override
   Widget build(BuildContext context) {
@@ -1884,7 +2007,14 @@ class _SendFailedRow extends StatelessWidget {
             key: const Key('chat-limit-upgrade'),
             onPressed: onUpgrade,
             style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
-            child: const Text('Upgrade'),
+            child: Text(upgradeLabel),
+          ),
+        if (onBuyCredits != null)
+          TextButton(
+            key: const Key('chat-limit-buy-credits'),
+            onPressed: onBuyCredits,
+            style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+            child: const Text('Buy credits'),
           ),
         if (onHelp != null)
           TextButton(
@@ -1931,12 +2061,16 @@ class _MediaQuotaCard extends StatelessWidget {
     required this.message,
     required this.onHelp,
     required this.onDismiss,
+    this.upgradeLabel = 'Upgrade',
     this.onUpgrade,
+    this.onBuyCredits,
     super.key,
   });
 
   final String message;
+  final String upgradeLabel;
   final VoidCallback? onUpgrade;
+  final VoidCallback? onBuyCredits;
   final VoidCallback onHelp;
   final VoidCallback onDismiss;
 
@@ -2002,7 +2136,16 @@ class _MediaQuotaCard extends StatelessWidget {
                     style: TextButton.styleFrom(
                       minimumSize: const Size(48, 48),
                     ),
-                    child: const Text('Upgrade'),
+                    child: Text(upgradeLabel),
+                  ),
+                if (onBuyCredits != null)
+                  TextButton(
+                    key: const Key('media-limit-buy-credits'),
+                    onPressed: onBuyCredits,
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                    ),
+                    child: const Text('Buy credits'),
                   ),
                 TextButton(
                   key: const Key('media-limit-help'),
