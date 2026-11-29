@@ -1,11 +1,20 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+if (keystorePropertiesFile.exists()) {
+    FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+}
+
 android {
-    namespace = "com.example.christian_companion_app"
+    namespace = "com.niyatway.biblecompanion"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -15,8 +24,7 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.example.christian_companion_app"
+        applicationId = "com.niyatway.biblecompanion"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = maxOf(flutter.minSdkVersion, 24)
@@ -29,11 +37,44 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (keystorePropertiesFile.exists()) {
+            create("release") {
+                val alias = keystoreProperties.getProperty("keyAlias")?.trim()
+                val keyPass = keystoreProperties.getProperty("keyPassword")
+                val storePath = keystoreProperties.getProperty("storeFile")?.trim()
+                val storePass = keystoreProperties.getProperty("storePassword")
+                require(
+                    !alias.isNullOrEmpty() &&
+                        !keyPass.isNullOrEmpty() &&
+                        !storePath.isNullOrEmpty() &&
+                        !storePass.isNullOrEmpty(),
+                ) {
+                    "android/key.properties must define storeFile, storePassword, keyAlias, and keyPassword."
+                }
+                val resolvedStoreFile = rootProject.file(storePath).let {
+                    if (it.exists()) it else file(storePath)
+                }
+                require(resolvedStoreFile.exists()) {
+                    "Release keystore file not found at ${resolvedStoreFile.path}."
+                }
+                keyAlias = alias
+                keyPassword = keyPass
+                storeFile = resolvedStoreFile
+                storePassword = storePass
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // Uses android/key.properties when present; falls back to debug keys when absent
+            // so local unsigned verification builds work without creating a keystore.
+            signingConfig = if (keystorePropertiesFile.exists()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }

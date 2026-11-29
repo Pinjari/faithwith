@@ -1,4 +1,4 @@
-package com.example.christian_companion_app
+package com.niyatway.biblecompanion
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull

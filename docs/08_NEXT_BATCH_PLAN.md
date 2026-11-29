@@ -30,9 +30,9 @@
 | Media | Raw audio and image bytes never persisted; `audio_r2_key` always null; OCR text not stored, only the prompt + reply. | `index.ts`; `05_API_SPEC.md` §5–6 |
 | Client auth | Google via `GoogleSignIn` + `signInWithCredential`; Apple button behind `ENABLE_APPLE_SIGN_IN`, uses `signInWithProvider(AppleAuthProvider())`. | `auth_gate.dart` |
 | Deletion UX | Profile screen has preferences only — no privacy section, no delete, no policy link. A first-use safety notice and a distinct crisis card now exist, but account-deletion UI does not. | `profile_screen.dart`, `app.dart`, `main.dart`, `core/first_use_notice.dart` |
-| iOS | Bundle id `com.example.christianCompanionApp`; no `DEVELOPMENT_TEAM`; no Sign in with Apple capability; no ATS block; Google reversed-client-id URL scheme templated via `$(GOOGLE_REVERSED_CLIENT_ID)`; SPM (no Podfile). | `project.pbxproj`, `Info.plist`, `Flutter/*.xcconfig` |
+| iOS | Bundle id `com.niyatway.biblecompanion`; no `DEVELOPMENT_TEAM`; no Sign in with Apple capability; no ATS block; Google reversed-client-id URL scheme templated via `$(GOOGLE_REVERSED_CLIENT_ID)`; SPM (no Podfile). | `project.pbxproj`, `Info.plist`, `Flutter/*.xcconfig` |
 | Tests | 15 backend tests on `node:test` + `node:sqlite` with signed Firebase fixtures and a mocked global `fetch`; Flutter has 26 analyzer-clean tests (unit + widget) incl. crisis, first-use, voice-cap and BSB coverage. | `backend/test/`, `mobile/test/` |
-| Firebase ids | Temporary project `christiancompanion-erp`, ids `com.example.*`. | `mobile/README.md`, `configure_firebase_beta.py` |
+| Firebase ids | Project `christiancompanion-erp`, app id `com.niyatway.biblecompanion` (console registration pending). | `mobile/README.md`, `configure_firebase_beta.py` |
 
 **Coordination hazard.** The parallel local hardening handout has now landed **locally** (prose guard narrowed, one-shot 503 fallback for chat/voice/vision, Flutter safety UI). It is **not deployed**. Every backend step below still touches `index.ts` and `routes.test.mjs`, so sequence this batch after that work is reviewed and re-baseline the test count (currently 15 backend tests) before adding assertions.
 
@@ -156,7 +156,7 @@ idempotent, cascade semantics, no R2 today). Add a line to `docs/02` scope that 
 | L1.3 | Publish that URL and paste it into Play Console (Data safety → account deletion) and the App Store privacy answers | Local work cannot fill console forms |
 | L1.4 | Decide whether to keep an **orphan Firebase account** when the client dies between steps 2 and 3 of `run()` | Today the design favours "server data gone, Firebase sign-in record remains"; the alternative (Firebase first) risks an unusable token |
 | L1.5 | Decide whether deletion should notify/support-log anything beyond the event label | Affects whether any operational log retains a uid |
-| L1.6 | Remove `com.example.*` ids and re-register apps (see §5 "do not start until") | Nothing deletion-related should be finalized against temporary ids |
+| L1.6 | Register Firebase apps for `com.niyatway.biblecompanion` (see §5 "do not start until") | Nothing deletion-related should be finalized against temporary placeholder registrations |
 
 ### 1.3 RISKS / DEPENDENCIES / ORDERING
 
@@ -504,18 +504,17 @@ opinion.
 
 - Sign in with Apple capability must be enabled on the **App ID** in the Apple Developer portal and on the **Runner
   target** in Xcode (Signing & Capabilities). Automatic signing regenerates the profile; this needs a paid team.
-- The Firebase **Apple provider** needs: Service ID (`com.example...services` style, once a real bundle id is chosen),
+- The Firebase **Apple provider** needs: Service ID (`com.niyatway.biblecompanion.services` style),
   Apple Team ID, Key ID, and the `.p8` private key, plus the Service ID's return URL
   `https://<firebase-project>.firebaseapp.com/__/auth/handler` and its allowed domain — this is what makes
   `AppleAuthProvider`'s web flow work.
 - Firebase iOS app registration must use the **same** bundle id as `PRODUCT_BUNDLE_IDENTIFIER`
-  (currently `com.example.christianCompanionApp`), and the generated plist must be fed through the config helper, never
+  (`com.niyatway.biblecompanion`), and the generated plist (`mobile/ios/Runner/GoogleService-Info.plist`) must be fed through the config helper, never
   added to the target directly (the helper's docstring and README already say this).
 - Google on iOS: the plist's `CLIENT_ID` / `REVERSED_CLIENT_ID` become `GOOGLE_IOS_CLIENT_ID` / the URL scheme.
   `serverClientId` stays the **web** client id (`GOOGLE_WEB_CLIENT_ID`) because the Firebase ID token comes from the
   Web/Firebase client. Both are already passed in `auth_gate.dart`.
-- `com.example.*` is a development identifier. Apple requires a bundle id you control for distribution; do not register
-  the Apple provider or a TestFlight record against `com.example.*`.
+- Do not register the Apple provider or a TestFlight record against temporary development identifiers; use `com.niyatway.biblecompanion`.
 
 ### 4.2 LEAD DECISIONS (console / signing — out of local scope)
 
@@ -589,7 +588,7 @@ Parallel tracks: **(A)** backend items 1–2 (same files, one author at a time) 
 ## 6. Do not start until
 
 1. **Parallel hardening handout reviewed and deployed as needed** — it landed locally and owns `backend/src/index.ts`, `gemini.ts` and both route/gemini test files. Re-baseline before editing those files.
-2. **Final application ids** chosen (`com.example.*` replaced) for Android + iOS; otherwise Firebase registrations, Apple
+2. **Firebase apps registered** for `com.niyatway.biblecompanion` (Android + iOS); otherwise Firebase registrations, Apple
    Service IDs, URL schemes and store records all get done twice.
 3. **Apple Developer Program membership + Team ID** available (paid account required for Sign in with Apple capability and
    TestFlight).

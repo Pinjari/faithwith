@@ -1,4 +1,4 @@
-package com.example.christian_companion_app
+package com.niyatway.biblecompanion
 
 import android.content.Context
 import android.content.Intent

@@ -1,4 +1,4 @@
-package com.example.christian_companion_app
+package com.niyatway.biblecompanion
 
 /**
  * Decides when one reply's audio actually starts playing.

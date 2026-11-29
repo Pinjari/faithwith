@@ -1,6 +1,6 @@
 # Christian Companion Flutter beta
 
-The live app uses Firebase Authentication and the deployed Cloudflare Worker for chat, voice notes, Bible photo study, daily devotional, Prayer Journal, and preferences. RevenueCat and remote avatar/audio storage are deferred. The Android/iOS identifiers are temporary; replace them and register matching Firebase apps before release.
+The live app uses Firebase Authentication and the deployed Cloudflare Worker for chat, voice notes, Bible photo study, daily devotional, Prayer Journal, and preferences. RevenueCat and remote avatar/audio storage are deferred. Both Android and iOS use the production app identifier `com.niyatway.biblecompanion`.
 
 ## Toolchain
 
@@ -36,21 +36,22 @@ The verified toolchain for this checkout is **Flutter 3.50.1 stable / Dart 3.14.
 ## Firebase Console and device setup
 
 1. Open [Firebase Authentication](https://console.firebase.google.com/project/christiancompanion-erp/authentication/providers) and enable **Google** under **Sign-in method**. Choose a project support email and save. Leave Anonymous disabled.
-2. In [Project settings → General](https://console.firebase.google.com/project/christiancompanion-erp/settings/general), register Android as `com.example.christian_companion_app`. Add the SHA-1 and SHA-256 of the key used to sign your build. For this computer’s debug key, retrieve both fingerprints with:
+2. In [Project settings → General](https://console.firebase.google.com/project/christiancompanion-erp/settings/general), add a new Android app with package name `com.niyatway.biblecompanion`. Add the SHA-1 and SHA-256 of both your release/upload keystore and any local debug key used to sign builds. For this computer’s debug key, retrieve both fingerprints with:
 
    ```sh
    keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android
    ```
 
-   Download a fresh `google-services.json` after saving the fingerprints and enabling Google. If Google sign-in is restricted to test users in Google Auth Platform, add your tester there.
-3. For iOS, register `com.example.christianCompanionApp` in the same Firebase project and download its `GoogleService-Info.plist` after enabling Google. In Xcode, choose your development team for Runner if a device build needs signing. Apple sign-in uses the same Firebase project and remains hidden until the Apple provider and the Runner **Sign in with Apple** capability are configured. For Apple, use an eligible bundle identifier and match it in both Xcode and the configuration helper before release.
-4. Save the Android file as `mobile/android/app/google-services.json` (git ignores it, and the build does not read it because the Google Services Gradle plugin is not applied). From `mobile/`, build the local configuration from the downloaded files:
+   Download `google-services.json` after saving the fingerprints and enabling Google, and place it at `mobile/android/app/google-services.json` (git ignores it, and the build does not read it because the Google Services Gradle plugin is not applied). If Google sign-in is restricted to test users in Google Auth Platform, add your tester there.
+3. For iOS, add an iOS app with bundle ID `com.niyatway.biblecompanion` in the same Firebase project (`christiancompanion-erp` — iOS Firebase setup is still pending), enable Google sign-in, and download `GoogleService-Info.plist` to `mobile/ios/Runner/GoogleService-Info.plist` (gitignored). In Xcode, choose your development team for Runner if a device build needs signing. Apple sign-in uses the same Firebase project and remains hidden until the Apple provider and the Runner **Sign in with Apple** capability are configured.
+4. From `mobile/`, build the local configuration from the project-local config files (`android/app/google-services.json` and `ios/Runner/GoogleService-Info.plist`):
 
    ```sh
-   python3 tool/configure_firebase_beta.py --android android/app/google-services.json
-   # If testing iOS as well:
-   python3 tool/configure_firebase_beta.py --android android/app/google-services.json \
-     --ios "$HOME/Downloads/GoogleService-Info.plist"
+   python3 tool/configure_firebase_beta.py
+   # Or explicitly / with iOS once ios/Runner/GoogleService-Info.plist is downloaded:
+   python3 tool/configure_firebase_beta.py \
+     --android android/app/google-services.json \
+     --ios ios/Runner/GoogleService-Info.plist
    ```
 
    This writes ignored, local Dart defines and the iOS callback URL scheme. The app initializes Firebase with those options, so do not separately add the downloaded files to the app target. Pass `--apple` only after configuring Apple in Firebase and Xcode. Do not share sign-in credentials or tokens.
