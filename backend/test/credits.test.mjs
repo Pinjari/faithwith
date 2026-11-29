@@ -51,11 +51,12 @@ function localD1(sqlite) {
 
 const localKeys = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const localJwk = { ...localKeys.publicKey.export({ format: 'jwk' }), kid: 'local', use: 'sig', alg: 'RS256' };
-function tokenFor(uid, project = 'sample-project') {
+function tokenFor(uid, project = 'sample-project', provider = 'google.com') {
   const b64 = value => Buffer.from(JSON.stringify(value)).toString('base64url');
   const now = Math.floor(Date.now() / 1000);
   const data = b64({ alg: 'RS256', kid: 'local' }) + '.' + b64({
     sub: uid, iss: 'https://securetoken.google.com/' + project, aud: project, auth_time: now, iat: now, exp: now + 3600,
+    firebase: { sign_in_provider: provider },
   });
   return 'Bearer ' + data + '.' + sign('RSA-SHA256', Buffer.from(data), localKeys.privateKey).toString('base64url');
 }
@@ -186,6 +187,28 @@ function mockGeminiAndJwks(t, opts = {}) {
     });
   });
 }
+
+test('Email/password welcome credits are granted once even while credits are off', async t => {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  migrateAll(sqlite);
+  sqlite.exec("INSERT INTO credit_balances (user_id, bonus_credits) VALUES ('existing', 50)");
+  mockGeminiAndJwks(t);
+  const env = makeEnv(sqlite, { CREDITS_ENABLED: 'false' });
+  const status = (uid, provider) => req(env, 'GET', '/v1/billing/status', {
+    token: tokenFor(uid, env.FIREBASE_PROJECT_ID, provider),
+  });
+  const responses = await Promise.all([
+    status('existing', 'password'), status('existing', 'password'),
+    status('new', 'password'), status('google', 'google.com'),
+  ]);
+  for (const response of responses) {
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).creditsEnabled, false);
+  }
+  assert.deepEqual(sqlite.prepare('SELECT bonus_credits FROM credit_balances ORDER BY user_id').all()
+    .map(row => row.bonus_credits), [550, 500]);
+});
 
 test('Free credits: 3 text turns pass, 4th returns 429 credits_exhausted/daily, voice costs 2, resets next local day, legacy fields match', async t => {
   const sqlite = new DatabaseSync(':memory:');

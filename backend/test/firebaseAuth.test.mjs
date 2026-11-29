@@ -29,7 +29,13 @@ test('requires Firebase project claims and a signature from cached Google keys',
     await firebaseAuth({
       env: { FIREBASE_PROJECT_ID: 'test-project' },
       req: { header: () => credential ? 'Bearer ' + credential : undefined },
-      set: (key, value) => { assert.equal(key, 'uid'); uid = value; },
+      set: (key, value) => {
+        if (key === 'uid') uid = value;
+        else {
+          assert.equal(key, 'signedInWithPassword');
+          assert.equal(value, false);
+        }
+      },
       header() {},
       json: (_, code) => { status = code; }
     }, () => { status = 200; });

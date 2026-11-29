@@ -1,5 +1,28 @@
 # Project handoff
 
+## 2026-11-30 — Deployed additive Live Talk pilot access and prepared email welcome credits
+- Deployed Worker `f4fcc0b6-bb88-40b0-af08-a9f112005371` from `credits-v1.1` with a separate pilot secret. Verified all three pilot bindings by name, credits off and health 200. Typecheck, 86 tests and dry run passed before deployment. Live Talk relay events reached the Worker without the earlier 404. Audio confirmation pending.
+- The app started Live Talk and the tail showed session HTTP 200. The user reported no spoken reply. Tail closed. Audio response remains unresolved.
+- Applied `0015_email_welcome_credits.sql` and deployed Worker `e1c2a7c1-293d-4fee-984f-978488a17dfd`. Existing and future email/password users receive 500 bonus credits once on their next authenticated billing status request. Typecheck, 87 tests, dry run and diff check passed. Production health 200 and unauthenticated billing 401. Verified credits off and all pilot binding names retained. Authenticated production grant remains unverified. Source and notes uncommitted.
+
+## 2026-11-30 — Diagnosed Android Google Sign-In returning silently to sign-in screen
+- **Snapshot**: branch `credits-v1.1` (`ada09a6`, with prior uncommitted continuity notes in `HANDOFF.md` and `MEMORY.md`); no source edits, no push, no deploy.
+- **Root cause**: Reproduced live on connected `Pixel 9 Pro XL` (`com.niyatway.biblecompanion`, `1.0.0+3`). Tapping `Continue with Google` opens Android Credential Manager's account chooser (`Choose an account to continue to Faith With`), and selecting an account triggers Google Play Services `Auth.Api.Credentials` error `[GoogleSignInChimeraActivity] Activity finished with error. czss: [16] Account reauth failed.` -> `CredManProvService: GetCredentialResponse error returned from framework`. `androidx.credentials.playservices` maps `RESULT_CANCELED`/status `16` to `GetCredentialCancellationException("activity is cancelled by the user.")`, which `google_sign_in_android` converts to `GoogleSignInExceptionCode.canceled` and `mobile/lib/core/auth_gate.dart` ignores silently.
+- **Why GMS rejects the app**: Because `mobile/android/key.properties` is absent, `mobile/android/app/build.gradle.kts` signs both `debug` and `release` APKs with `~/.android/debug.keystore` (`SHA1: 78:E5:0B:22:F1:E5:1F:1F:31:3A:1F:5B:81:84:E8:F3:37:2D:24:08`, `SHA-256: 5B:6A:F4:70:A5:AE:03:D1:04:7C:ED:E1:04:EB:A3:2F:0A:E3:FC:32:EF:DF:A6:63:95:4C:A7:FC:43:32:5B:86`), whereas `faith-with-production` (`mobile/android/app/google-services.json`) only registers `certificate_hash: a5f4d0c162f6c3629ffd741f37d49d8dc0951789` for `com.niyatway.biblecompanion`.
+- **Blocked / Next steps**: `firebase login` is unauthenticated, `gcloud` is unavailable, and the keystore matching `a5f4d0c1...` is not on this machine. Add this machine's SHA-1/SHA-256 fingerprints to `com.niyatway.biblecompanion` in Firebase Console (`faith-with-production`) and refresh `mobile/android/app/google-services.json`, or configure `mobile/android/key.properties` with the registered keystore, then re-test Google Sign-In on `Pixel 9 Pro XL`.
+- **Verified**: `./.tooling/flutter/bin/flutter test --no-pub test/auth_gate_test.dart` (`17/17` passed), `./gradlew signingReport`, `adb shell dumpsys package com.niyatway.biblecompanion`, and live `adb logcat` reproduction on `Pixel 9 Pro XL`.
+
+## 2026-11-30 — Verified Android app icon on Pixel 9 Pro XL
+- **Snapshot**: branch `credits-v1.1` (`ada09a6` HEAD; uncommitted continuity edits in `HANDOFF.md` and `MEMORY.md`). No code, asset, or remote changes made.
+- **Finding**: Inspected `mobile/android/app/src/main/AndroidManifest.xml`, `res/mipmap-anydpi-v26/ic_launcher.xml`, `res/mipmap-*/ic_launcher*.png`, `mobile/build/app/outputs/apk/release/app-release.apk`, and the connected `Pixel 9 Pro XL` via `adb`.
+  - The current `Faith With` build (`com.niyatway.biblecompanion`, `versionCode=3`, `versionName=1.0.0`) matches `app-release.apk` (`dd59dbf7...`) and **already displays** the golden dove over open Scripture icon in Android App Info, the Pixel App Drawer (`Faith With`), and inside the app (`CompanionMark`).
+  - The icon visible in the Pixel home screen dock with the default blue Flutter emblem is a separate, older package still installed on the device: `com.example.christian_companion_app` (`christian_companion_app`, `versionCode=1`, `versionName=0.1.0`, `lastUpdateTime=2026-11-29 12:40:07`). A third app (`com.roguetrove.faithcompanion`, `Faith Comp...`) is also on the home screen.
+- **Next steps**: Uninstall the legacy `com.example.christian_companion_app` package (if no longer needed) and drag `Faith With` from the App Drawer onto the home screen/dock. (Minor optional polish: `ic_launcher_foreground.png` currently embeds a faint white box shadow edge and corner sparkle inside the adaptive foreground.)
+
+## 2026-11-30 — Diagnosed hosted Live Talk authorization failure
+- Pushed the prior text-chat verification notes as `ada09a6` to `origin/credits-v1.1`. During the voice retry window the production tail observed `/v1/live-call/relay` returning HTTP 404. The relay returns 404 when the signed-in Firebase UID does not pass its pilot allowlist. All four Live Talk binding names are present on the current and previous two Workers. Tail stopped.
+- Production settings and code were untouched. Live Talk verification needs a retry with an existing pilot account or separately authorized pilot access for the affected account. These diagnosis notes are local and uncommitted.
+
 ## 2026-11-30 — Rechecked production app chat
 - Wrangler tail observed two `POST /v1/chat` requests, both HTTP 200, during the requested app check. Closed both tail sessions. Credits stayed off.
 

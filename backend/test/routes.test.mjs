@@ -134,13 +134,15 @@ test('Live Call only provisions signed-in pilot sessions with server-owned instr
   assert.deepEqual(rest, {});
   assert.equal(voice, 'Sulafat');
   assert.equal(appliedVoice, 'Sulafat');
-  const expandedPilot = { ...env, LIVE_CALL_PILOT_UIDS: ', ios-tester , second-tester,' };
+  const expandedPilot = { ...env, LIVE_CALL_PILOT_UIDS: ', ios-tester , second-tester,',
+    LIVE_CALL_ADDITIONAL_PILOT_UID: 'additional-tester' };
   assert.equal((await request('pilot', expandedPilot)).status, 200);
   assert.equal((await request('ios-tester', expandedPilot)).status, 200);
   const relay = uid => app.fetch(new Request('https://api.test/v1/live-call/relay', {
     headers: { Authorization: localCredentials(uid, env.FIREBASE_PROJECT_ID) },
   }), expandedPilot);
   assert.equal((await relay('ios-tester')).status, 426);
+  assert.equal((await relay('additional-tester')).status, 426);
   assert.equal((await relay('other-user')).status, 404);
   const selected = await request('pilot', env, '?voice=Achernar');
   assert.equal((await selected.json()).voice, 'Achernar');

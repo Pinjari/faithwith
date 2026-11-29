@@ -63,23 +63,24 @@ async function verifiedUid(authorization: string, project: string) {
 
   const key = await signingKey(h.kid);
   if (key && await crypto.subtle.verify(rsa, key, decode(signature), encoder.encode(header + '.' + payload))) {
-    return p.sub as string;
+    return { uid: p.sub as string, signedInWithPassword: p.firebase?.sign_in_provider === 'password' };
   }
 }
 
 export const firebaseAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
   if (!c.env.FIREBASE_PROJECT_ID) return c.json({ error: 'Authentication unavailable' }, 503);
-  let uid: string | undefined;
+  let identity: Awaited<ReturnType<typeof verifiedUid>>;
   try {
-    uid = await verifiedUid(c.req.header('Authorization') ?? '', c.env.FIREBASE_PROJECT_ID);
+    identity = await verifiedUid(c.req.header('Authorization') ?? '', c.env.FIREBASE_PROJECT_ID);
   } catch (error) {
     if (error instanceof KeysUnavailable) return c.json({ error: 'Authentication unavailable' }, 503);
     // Malformed encodings, JSON or signatures are invalid credentials.
   }
-  if (!uid) {
+  if (!identity) {
     c.header('WWW-Authenticate', 'Bearer');
     return c.json({ error: 'Unauthorized' }, 401);
   }
-  c.set('uid', uid);
+  c.set('uid', identity.uid);
+  c.set('signedInWithPassword', identity.signedInWithPassword);
   await next();
 };

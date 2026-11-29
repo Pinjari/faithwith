@@ -46,6 +46,7 @@ export type Env = {
   OPENAI_API_KEY?: string;
   MODEL_FAST?: string; MODEL_DEEP?: string;
   LIVE_CALL_MODEL?: string; LIVE_CALL_TEST_UID?: string; LIVE_CALL_PILOT_UIDS?: string;
+  LIVE_CALL_ADDITIONAL_PILOT_UID?: string;
   LIVE_CALL_MANUAL_ACTIVITY?: string;
   FREE_DAILY_TEXT_LIMIT?: string; FREE_MONTHLY_TEXT_LIMIT?: string;
   FREE_DAILY_MEDIA_LIMIT?: string; FREE_MONTHLY_MEDIA_LIMIT?: string;
@@ -71,7 +72,9 @@ export type Env = {
   PACK_LARGE_FREE?: string; PACK_LARGE_PLUS?: string;
   PACK_SMALL_PRODUCT_ID?: string; PACK_LARGE_PRODUCT_ID?: string;
 };
-export type AppEnv = { Bindings: Env; Variables: { uid: string; requestSignal: AbortSignal } };
+export type AppEnv = { Bindings: Env; Variables: {
+  uid: string; requestSignal: AbortSignal; signedInWithPassword: boolean;
+} };
 type Ctx = Context<AppEnv>;
 const app = new Hono<AppEnv>();
 
@@ -393,7 +396,17 @@ async function buildBillingStatusPayload(c: Ctx, uid: string, extra: Record<stri
 }
 
 app.get('/v1/billing/status', async c => {
-  return c.json(await buildBillingStatusPayload(c, c.get('uid')));
+  const uid = c.get('uid');
+  if (c.get('signedInWithPassword')) {
+    await c.env.DB.prepare(`INSERT INTO credit_balances (user_id, bonus_credits, email_welcome_granted)
+      VALUES (?, 500, 1)
+      ON CONFLICT(user_id) DO UPDATE SET
+        bonus_credits = credit_balances.bonus_credits + excluded.bonus_credits,
+        email_welcome_granted = 1,
+        updated_at = datetime('now')
+      WHERE credit_balances.email_welcome_granted = 0`).bind(uid).run();
+  }
+  return c.json(await buildBillingStatusPayload(c, uid));
 });
 
 const billingRefreshBody = z.object({
@@ -781,8 +794,8 @@ const continuityRequest = z.object({
 
 function isLiveCallPilot(c: Ctx) {
   const uid = c.get('uid');
-  const { LIVE_CALL_TEST_UID, LIVE_CALL_PILOT_UIDS } = c.env;
-  return Boolean(uid) && (uid === LIVE_CALL_TEST_UID ||
+  const { LIVE_CALL_TEST_UID, LIVE_CALL_PILOT_UIDS, LIVE_CALL_ADDITIONAL_PILOT_UID } = c.env;
+  return Boolean(uid) && (uid === LIVE_CALL_TEST_UID || uid === LIVE_CALL_ADDITIONAL_PILOT_UID ||
     LIVE_CALL_PILOT_UIDS?.split(',').some(entry => entry.trim() === uid) === true);
 }
 

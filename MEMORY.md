@@ -1,5 +1,13 @@
 # Project memory
 
+- 2026-11-30: Production Worker `e1c2a7c1-293d-4fee-984f-978488a17dfd` retains all three Live Talk pilot bindings and adds a 500-credit one-time grant for email/password sessions on their next billing status request. Migration `0015_email_welcome_credits.sql` applied. Credits stay off. Live Talk starts, but spoken reply is unresolved. Source and notes are uncommitted.
+
+- 2026-11-30: Diagnosed Android Google Sign-In returning silently to the sign-in screen after selecting an account on `Pixel 9 Pro XL` (`com.niyatway.biblecompanion`). `mobile/android/key.properties` is absent so `mobile/android/app/build.gradle.kts` signs with `~/.android/debug.keystore` (`SHA1: 78:E5:0B:22:F1:E5:1F:1F:31:3A:1F:5B:81:84:E8:F3:37:2D:24:08`, `SHA-256: 5B:6A:F4:70:A5:AE:03:D1:04:7C:ED:E1:04:EB:A3:2F:0A:E3:FC:32:EF:DF:A6:63:95:4C:A7:FC:43:32:5B:86`), while `faith-with-production` (`mobile/android/app/google-services.json`) only registers `a5f4d0c162f6c3629ffd741f37d49d8dc0951789`. GMS rejects the token request with `czss: [16] Account reauth failed.`, which `androidx.credentials.playservices` maps to `GetCredentialCancellationException` -> `GoogleSignInExceptionCode.canceled` in `mobile/lib/core/auth_gate.dart`. Blocked from fixing remotely because `firebase` CLI is unauthenticated, `gcloud` is absent, and the `a5f4d0c1...` keystore is not on this machine.
+
+- 2026-11-30: Verified Android launcher icon on Pixel 9 Pro XL: `com.niyatway.biblecompanion` (`Faith With`, `versionCode=3`) already has the golden dove + open Scripture adaptive icon (`@mipmap/ic_launcher`) in `app-release.apk`, Android App Info, and the Pixel App Drawer. The blue Flutter icon pinned in the Pixel home screen dock belongs to the legacy `com.example.christian_companion_app` (`christian_companion_app`, `versionCode=1`) package still installed alongside `com.niyatway.biblecompanion`.
+
+- 2026-11-30: Production Live Talk relay requests returned 404 during the voice retry window. The authenticated relay emits 404 at the Firebase UID pilot gate. Presence of production Live Talk bindings was verified by name only. Existing pilot access and credits settings were preserved. Diagnosis notes are uncommitted.
+
 - 2026-11-30: Rechecked production app chat on the current deployment. Two `POST /v1/chat` events returned HTTP 200. Production settings were untouched.
 
 - 2026-11-30: Published `credits-v1.1` to GitHub and redeployed production with credits off. `dd7367be-c62d-4d70-ad50-3af89b1e1eae` supersedes the initial credits deployment. No D1 changes were needed. The preceding deployment and verification details are in HANDOFF.md.
