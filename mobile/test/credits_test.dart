@@ -1,0 +1,895 @@
+import 'dart:async';
+import 'dart:io' show Directory;
+
+import 'package:christian_companion_app/app.dart';
+import 'package:christian_companion_app/core/first_use_notice.dart';
+import 'package:christian_companion_app/core/onboarding.dart';
+import 'package:christian_companion_app/core/onboarding_preferences.dart';
+import 'package:christian_companion_app/core/subscription.dart';
+import 'package:christian_companion_app/core/worker_api.dart';
+import 'package:christian_companion_app/features/credit_pack_sheet.dart';
+import 'package:christian_companion_app/features/voice_note_controller.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'support/fakes.dart';
+import 'support/navigation_helpers.dart';
+
+class _NoopVoiceNotePlayer implements VoiceNotePlayer {
+  @override
+  set onComplete(void Function()? callback) {}
+
+  @override
+  Future<void> dispose() async {}
+
+  @override
+  Future<void> pause() async {}
+
+  @override
+  Future<void> play(String path) async {}
+
+  @override
+  Future<void> resume() async {}
+
+  @override
+  Future<void> stop() async {}
+}
+
+const _smallPackInfo = CreditPackInfo(
+  id: 'small',
+  productId: 'credits_pack_small',
+  freeCredits: 60,
+  plusCredits: 100,
+);
+
+const _largePackInfo = CreditPackInfo(
+  id: 'large',
+  productId: 'credits_pack_large',
+  freeCredits: 180,
+  plusCredits: 300,
+);
+
+const _smallStoreProduct = StoreOfferingProduct(
+  productId: 'credits_pack_small',
+  price: 149,
+  priceString: '₹149.00',
+  currencyCode: 'INR',
+  subscriptionPeriod: null,
+  packageIdentifier: 'small',
+);
+
+const _largeStoreProduct = StoreOfferingProduct(
+  productId: 'credits_pack_large',
+  price: 399,
+  priceString: '₹399.00',
+  currencyCode: 'INR',
+  subscriptionPeriod: null,
+  packageIdentifier: 'large',
+);
+
+BillingStatus _creditStatus({
+  bool sellingEnabled = true,
+  bool creditsEnabled = true,
+  String plan = 'free',
+  bool isPro = false,
+  bool safetySuppressed = false,
+  bool offerEligible = true,
+  List<CreditPackInfo> creditPacks = const [_smallPackInfo, _largePackInfo],
+  UsageSnapshot? usage,
+  CreditBalance? credits,
+}) => BillingStatus(
+  sellingEnabled: sellingEnabled,
+  pricePhase: 'launch',
+  launchPrices: const {'INR': 499, 'USD': 15},
+  plan: plan,
+  isPro: isPro,
+  status: isPro ? 'active' : 'none',
+  safetySuppressed: safetySuppressed,
+  offerEligible: offerEligible && !isPro && !safetySuppressed && sellingEnabled,
+  creditsEnabled: creditsEnabled,
+  creditPacks: creditPacks,
+  usage:
+      usage ??
+      UsageSnapshot(
+        plan: plan,
+        isPro: isPro,
+        dailyTextRemaining: isPro ? 25 : 5,
+        dailyTextLimit: isPro ? 25 : 5,
+        monthlyTextRemaining: isPro ? 500 : 100,
+        monthlyTextLimit: isPro ? 500 : 100,
+        dailyMediaRemaining: isPro ? 5 : 1,
+        dailyMediaLimit: isPro ? 5 : 1,
+        monthlyMediaRemaining: isPro ? 100 : 20,
+        monthlyMediaLimit: isPro ? 100 : 20,
+        activePrayersCount: 2,
+        activePrayersLimit: isPro ? 100 : 10,
+        dailyResetAt: DateTime.utc(2026, 11, 28, 0, 0),
+        monthlyResetAt: DateTime.utc(2026, 12, 1, 0, 0),
+        credits: credits,
+      ),
+);
+
+void main() {
+  Future<void> pumpApp(
+    WidgetTester tester, {
+    required FakeWorkerApi api,
+    required FakeStoreBillingClient store,
+    Directory? tempDir,
+    ManualTickScheduler? ticks,
+  }) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          currentUidProvider.overrideWith((ref) => 'uid-credits'),
+          workerApiProvider.overrideWith((ref) => api),
+          storeBillingClientProvider.overrideWith((ref) => store),
+          launchPriceStoreProvider.overrideWith(
+            (ref) => InMemoryLaunchPriceStore(),
+          ),
+          deviceTimezoneProvider.overrideWith((ref) => () async => 'UTC'),
+          onboardingStoreProvider.overrideWith(
+            (ref) => InMemoryOnboardingStore(completed: true),
+          ),
+          onboardingPreferencesStoreProvider.overrideWith(
+            (ref) => InMemoryOnboardingPreferencesStore(),
+          ),
+          firstUseNoticeStoreProvider.overrideWith(
+            (ref) => InMemoryFirstUseNoticeStore(seen: true),
+          ),
+          if (tempDir != null && ticks != null)
+            voiceNoteControllerFactoryProvider.overrideWith(
+              (ref) => () => VoiceNoteController(
+                recorder: FakeVoiceNoteRecorder(),
+                recordingDirectory: () async => tempDir,
+                fileSize: (_) async => 128,
+                scheduler: ticks.call,
+                player: _NoopVoiceNotePlayer(),
+              ),
+            ),
+        ],
+        child: const CompanionApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  group('Parsing', () {
+    test('parses UsageSnapshot with and without credits', () {
+      final withoutCredits = UsageSnapshot.fromJson({
+        'plan': 'free',
+        'dailyTextRemaining': 4,
+        'dailyTextLimit': 5,
+      });
+      expect(withoutCredits.credits, isNull);
+      expect(withoutCredits.dailyTextRemaining, 4);
+
+      final withCredits = UsageSnapshot.fromJson({
+        'plan': 'plus',
+        'isPro': true,
+        'credits': {
+          'totalAvailable': 190,
+          'planRemaining': 90,
+          'planLimit': 140,
+          'dailyCapRemaining': 32,
+          'dailyCapLimit': 40,
+          'bonusRemaining': 100,
+          'planResetAt': '2026-12-07T00:00:00Z',
+          'dailyCapResetAt': '2026-12-01T00:00:00Z',
+        },
+      });
+      final c = withCredits.credits!;
+      expect(c.totalAvailable, 190);
+      expect(c.planRemaining, 90);
+      expect(c.planLimit, 140);
+      expect(c.dailyCapRemaining, 32);
+      expect(c.dailyCapLimit, 40);
+      expect(c.bonusRemaining, 100);
+      expect(c.planResetAt?.toUtc(), DateTime.utc(2026, 12, 7));
+      expect(c.dailyCapResetAt?.toUtc(), DateTime.utc(2026, 12, 1));
+    });
+
+    test('parses BillingStatus creditsEnabled and creditPacks with safe defaults', () {
+      final legacy = BillingStatus.fromJson({
+        'sellingEnabled': true,
+        'plan': 'free',
+        'isPro': false,
+        'status': 'none',
+      });
+      expect(legacy.creditsEnabled, isFalse);
+      expect(legacy.creditPacks, isEmpty);
+
+      final enabled = BillingStatus.fromJson({
+        'sellingEnabled': true,
+        'plan': 'free',
+        'isPro': false,
+        'status': 'none',
+        'creditsEnabled': true,
+        'creditPacks': [
+          {
+            'id': 'small',
+            'productId': 'credits_pack_small',
+            'freeCredits': 60,
+            'plusCredits': 100,
+          },
+          {
+            'id': 'large',
+            'productId': 'credits_pack_large',
+            'freeCredits': 180,
+            'plusCredits': 300,
+          },
+        ],
+      });
+      expect(enabled.creditsEnabled, isTrue);
+      expect(enabled.creditPacks.length, 2);
+      expect(enabled.creditPacks[0].productId, 'credits_pack_small');
+      expect(enabled.creditPacks[0].freeCredits, 60);
+      expect(enabled.creditPacks[0].plusCredits, 100);
+      expect(enabled.creditPacks[1].productId, 'credits_pack_large');
+      expect(enabled.creditPacks[1].freeCredits, 180);
+      expect(enabled.creditPacks[1].plusCredits, 300);
+    });
+
+    test('parses daily, weekly, daily_cap, and monthly limitKinds in HTTP and SSE errors', () async {
+      for (final kind in const ['daily', 'weekly', 'daily_cap', 'monthly']) {
+        final exc = QuotaExceededException.maybeFromPayload({
+          'code': 'credits_exhausted',
+          'limitKind': kind,
+          'plan': kind == 'daily' ? 'free' : 'plus',
+          'offerEligible': kind == 'daily',
+          'packsAvailable': true,
+          'resetAt': '2026-12-01T00:00:00Z',
+        }, isMedia: false)!;
+        expect(exc.limitKind, kind);
+        expect(exc.code, 'credits_exhausted');
+        expect(exc.packsAvailable, isTrue);
+
+        final streamErr = ChatStreamError(
+          429,
+          code: 'credits_exhausted',
+          limitKind: kind,
+          plan: kind == 'daily' ? 'free' : 'plus',
+          offerEligible: kind == 'daily',
+          packsAvailable: true,
+          resetAt: DateTime.utc(2026, 12, 1),
+        );
+        final converted = streamErr.toQuotaExceeded()!;
+        expect(converted.limitKind, kind);
+        expect(converted.code, 'credits_exhausted');
+        expect(converted.packsAvailable, isTrue);
+      }
+
+      // Verify SSE _readChatStream parses packsAvailable + daily_cap.
+      final dio = WorkerApi.createClient();
+      final api = WorkerApi(dio, () async => 'test-token');
+      const ssePayload =
+          'event: status\ndata: {"stage":"preparing"}\n\n'
+          'event: error\ndata: {"status":429,"code":"credits_exhausted","limitKind":"daily_cap","plan":"plus","packsAvailable":true,"resetAt":"2026-12-01T00:00:00Z"}\n\n';
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (request, handler) {
+            const headers = {
+              'content-type': ['text/event-stream'],
+            };
+            handler.resolve(
+              Response<ResponseBody>(
+                requestOptions: request,
+                statusCode: 200,
+                headers: Headers.fromMap(headers),
+                data: ResponseBody.fromString(ssePayload, 200, headers: headers),
+              ),
+            );
+          },
+        ),
+      );
+      try {
+        await api.streamChat(
+          'Hi',
+          cancelToken: CancelToken(),
+          onStage: (_) {},
+        );
+        fail('Expected ChatStreamError');
+      } on ChatStreamError catch (err) {
+        final quota = err.toQuotaExceeded()!;
+        expect(quota.code, 'credits_exhausted');
+        expect(quota.limitKind, 'daily_cap');
+        expect(quota.plan, 'plus');
+        expect(quota.packsAvailable, isTrue);
+      }
+    });
+  });
+
+  group('Messages', () {
+    test('formats credits_exhausted messages and preserves legacy quota messages', () {
+      final resetAt = DateTime.now().add(const Duration(days: 10));
+      final when = formatResetTime(resetAt);
+
+      final freeDaily = QuotaExceededException(
+        code: 'credits_exhausted',
+        limitKind: 'daily',
+        plan: 'free',
+        offerEligible: true,
+        packsAvailable: true,
+        isMedia: false,
+        resetAt: resetAt,
+        usage: const UsageSnapshot(
+          plan: 'free',
+          isPro: false,
+          dailyTextRemaining: 0,
+          dailyTextLimit: 5,
+          monthlyTextRemaining: 0,
+          monthlyTextLimit: 100,
+          dailyMediaRemaining: 0,
+          dailyMediaLimit: 1,
+          monthlyMediaRemaining: 0,
+          monthlyMediaLimit: 20,
+          credits: CreditBalance(
+            totalAvailable: 0,
+            planRemaining: 0,
+            planLimit: 3,
+          ),
+        ),
+      );
+      expect(
+        quotaLimitMessage(freeDaily),
+        "You've used today's 3 free credits. They refill $when.",
+      );
+
+      final plusDailyCap = QuotaExceededException(
+        code: 'credits_exhausted',
+        limitKind: 'daily_cap',
+        plan: 'plus',
+        offerEligible: false,
+        packsAvailable: true,
+        isMedia: true,
+        resetAt: resetAt,
+        usage: const UsageSnapshot(
+          plan: 'plus',
+          isPro: true,
+          dailyTextRemaining: 0,
+          dailyTextLimit: 25,
+          monthlyTextRemaining: 0,
+          monthlyTextLimit: 500,
+          dailyMediaRemaining: 0,
+          dailyMediaLimit: 5,
+          monthlyMediaRemaining: 0,
+          monthlyMediaLimit: 100,
+          credits: CreditBalance(
+            totalAvailable: 100,
+            planRemaining: 100,
+            planLimit: 140,
+            dailyCapRemaining: 0,
+            dailyCapLimit: 40,
+          ),
+        ),
+      );
+      expect(
+        quotaLimitMessage(plusDailyCap),
+        "You've reached today's limit of 40 credits. More are available $when.",
+      );
+
+      final plusWeekly = QuotaExceededException(
+        code: 'credits_exhausted',
+        limitKind: 'weekly',
+        plan: 'plus',
+        offerEligible: false,
+        packsAvailable: true,
+        isMedia: false,
+        resetAt: resetAt,
+        usage: const UsageSnapshot(
+          plan: 'plus',
+          isPro: true,
+          dailyTextRemaining: 0,
+          dailyTextLimit: 25,
+          monthlyTextRemaining: 0,
+          monthlyTextLimit: 500,
+          dailyMediaRemaining: 0,
+          dailyMediaLimit: 5,
+          monthlyMediaRemaining: 0,
+          monthlyMediaLimit: 100,
+          credits: CreditBalance(
+            totalAvailable: 0,
+            planRemaining: 0,
+            planLimit: 140,
+            dailyCapRemaining: 40,
+            dailyCapLimit: 40,
+          ),
+        ),
+      );
+      expect(
+        quotaLimitMessage(plusWeekly),
+        "You've used this week's 140 credits. They refill $when.",
+      );
+
+      final legacy = QuotaExceededException(
+        code: 'quota_exceeded',
+        limitKind: 'daily',
+        plan: 'free',
+        offerEligible: true,
+        isMedia: false,
+        resetAt: resetAt,
+      );
+      expect(
+        quotaLimitMessage(legacy),
+        'You reached your daily text limit. Resets $when.',
+      );
+    });
+  });
+
+  group('Profile & Paywall', () {
+    testWidgets('Profile shows legacy rows when credits are null', (tester) async {
+      final api = FakeWorkerApi()
+        ..billingStatusResponse = _creditStatus(
+          creditsEnabled: false,
+          credits: null,
+        );
+      await pumpApp(tester, api: api, store: FakeStoreBillingClient());
+      await openProfile(tester);
+
+      expect(find.textContaining('Text replies remaining:'), findsOneWidget);
+      expect(find.textContaining('Voice & photo remaining:'), findsOneWidget);
+      expect(find.byKey(const Key('profile-credits-available')), findsNothing);
+      expect(find.byKey(const Key('profile-get-more-credits')), findsNothing);
+    });
+
+    testWidgets('Profile shows Free credits and Get more credits row', (tester) async {
+      final api = FakeWorkerApi()
+        ..billingStatusResponse = _creditStatus(
+          creditsEnabled: true,
+          plan: 'free',
+          isPro: false,
+          credits: CreditBalance(
+            totalAvailable: 3,
+            planRemaining: 3,
+            planLimit: 3,
+            bonusRemaining: 0,
+            planResetAt: DateTime.utc(2026, 12, 1, 0, 0),
+          ),
+        );
+      final store = FakeStoreBillingClient()
+        ..creditPacks = const [_smallStoreProduct, _largeStoreProduct];
+      await pumpApp(tester, api: api, store: store);
+      await openProfile(tester);
+
+      expect(find.text('Credits: 3 available'), findsOneWidget);
+      expect(find.text('3 of 3 today'), findsOneWidget);
+      expect(find.textContaining('bought credits'), findsNothing);
+      expect(find.byKey(const Key('profile-credits-reset')), findsOneWidget);
+      expect(find.byKey(const Key('profile-get-more-credits')), findsOneWidget);
+      expect(find.textContaining('Text replies remaining:'), findsNothing);
+    });
+
+    testWidgets('Profile shows Plus credits with bonus credits', (tester) async {
+      final api = FakeWorkerApi()
+        ..billingStatusResponse = _creditStatus(
+          creditsEnabled: true,
+          plan: 'plus',
+          isPro: true,
+          credits: CreditBalance(
+            totalAvailable: 140,
+            planRemaining: 40,
+            planLimit: 140,
+            dailyCapRemaining: 40,
+            dailyCapLimit: 40,
+            bonusRemaining: 100,
+            planResetAt: DateTime.utc(2026, 12, 7, 0, 0),
+            dailyCapResetAt: DateTime.utc(2026, 12, 1, 0, 0),
+          ),
+        );
+      final store = FakeStoreBillingClient()
+        ..creditPacks = const [_smallStoreProduct, _largeStoreProduct];
+      await pumpApp(tester, api: api, store: store);
+      await openProfile(tester);
+
+      expect(find.text('Credits: 140 available'), findsOneWidget);
+      expect(
+        find.text('40 of 140 this week · 40 left today · + 100 bought credits'),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('profile-get-more-credits')), findsOneWidget);
+    });
+
+    testWidgets('Paywall switches bullets when creditsEnabled is true', (tester) async {
+      final api = FakeWorkerApi()
+        ..billingStatusResponse = _creditStatus(
+          creditsEnabled: true,
+          credits: const CreditBalance(
+            totalAvailable: 3,
+            planRemaining: 3,
+            planLimit: 3,
+          ),
+        );
+      final store = FakeStoreBillingClient()
+        ..product = const StoreOfferingProduct(
+          productId: 'companion_plus_monthly',
+          price: 499,
+          priceString: '₹499.00',
+          currencyCode: 'INR',
+        );
+
+      await pumpApp(tester, api: api, store: store);
+      await openProfile(tester);
+      await tester.tap(find.byKey(const Key('profile-upgrade')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('140 credits every week'), findsOneWidget);
+      expect(
+        find.text('Up to 40 a day · voice and photos use 2'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('text replies per day'), findsNothing);
+    });
+  });
+
+  group('CreditPackSheet', () {
+    testWidgets('Free sees Plus card first then packs with Free amounts (60/180)', (tester) async {
+      final api = FakeWorkerApi()
+        ..billingStatusResponse = _creditStatus(
+          creditsEnabled: true,
+          plan: 'free',
+          isPro: false,
+          credits: const CreditBalance(
+            totalAvailable: 3,
+            planRemaining: 3,
+            planLimit: 3,
+          ),
+        );
+      final store = FakeStoreBillingClient()
+        ..creditPacks = const [_smallStoreProduct, _largeStoreProduct];
+      await pumpApp(tester, api: api, store: store);
+      await openProfile(tester);
+
+      await tester.ensureVisible(
+        find.byKey(const Key('profile-get-more-credits')),
+      );
+      await tester.tap(find.byKey(const Key('profile-get-more-credits')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('credit-pack-sheet')), findsOneWidget);
+      expect(find.text('Get more credits'), findsWidgets);
+      final plusFinder = find.byKey(const Key('credit-pack-plus-card'));
+      final smallFinder = find.byKey(const Key('credit-pack-row-small'));
+      expect(plusFinder, findsOneWidget);
+      expect(
+        find.text('Companion Plus: 140 credits every week'),
+        findsOneWidget,
+      );
+      expect(find.text('60 credits'), findsOneWidget);
+      expect(find.text('180 credits'), findsOneWidget);
+      expect(find.text('₹149.00'), findsOneWidget);
+      expect(find.text('₹399.00'), findsOneWidget);
+      expect(
+        tester.getTopLeft(plusFinder).dy < tester.getTopLeft(smallFinder).dy,
+        isTrue,
+      );
+    });
+
+    testWidgets('Plus sees packs with Plus amounts (100/300) and no Plus card', (tester) async {
+      final api = FakeWorkerApi()
+        ..billingStatusResponse = _creditStatus(
+          creditsEnabled: true,
+          plan: 'plus',
+          isPro: true,
+          credits: const CreditBalance(
+            totalAvailable: 140,
+            planRemaining: 140,
+            planLimit: 140,
+            dailyCapRemaining: 40,
+            dailyCapLimit: 40,
+          ),
+        );
+      final store = FakeStoreBillingClient()
+        ..creditPacks = const [_smallStoreProduct, _largeStoreProduct];
+      await pumpApp(tester, api: api, store: store);
+      await openProfile(tester);
+
+      await tester.ensureVisible(
+        find.byKey(const Key('profile-get-more-credits')),
+      );
+      await tester.tap(find.byKey(const Key('profile-get-more-credits')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('credit-pack-sheet')), findsOneWidget);
+      expect(find.byKey(const Key('credit-pack-plus-card')), findsNothing);
+      expect(find.text('100 credits'), findsOneWidget);
+      expect(find.text('300 credits'), findsOneWidget);
+    });
+
+    testWidgets('CreditPackSheet is hidden when creditsEnabled is false or safetySuppressed is true', (tester) async {
+      Future<void> pumpSheetWithStatus(BillingStatus status) async {
+        final api = FakeWorkerApi()..billingStatusResponse = status;
+        final store = FakeStoreBillingClient()
+          ..creditPacks = const [_smallStoreProduct, _largeStoreProduct];
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              currentUidProvider.overrideWith((ref) => 'uid-sheet'),
+              workerApiProvider.overrideWith((ref) => api),
+              storeBillingClientProvider.overrideWith((ref) => store),
+              launchPriceStoreProvider.overrideWith(
+                (ref) => InMemoryLaunchPriceStore(),
+              ),
+              deviceTimezoneProvider.overrideWith((ref) => () async => 'UTC'),
+              onboardingStoreProvider.overrideWith(
+                (ref) => InMemoryOnboardingStore(completed: true),
+              ),
+              onboardingPreferencesStoreProvider.overrideWith(
+                (ref) => InMemoryOnboardingPreferencesStore(),
+              ),
+            ],
+            child: const MaterialApp(
+              home: Scaffold(body: CreditPackSheet(source: 'test')),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await pumpSheetWithStatus(_creditStatus(creditsEnabled: false));
+      expect(find.byKey(const Key('credit-pack-sheet')), findsNothing);
+      expect(find.byKey(const Key('credit-pack-sheet-hidden')), findsOneWidget);
+
+      await pumpSheetWithStatus(
+        _creditStatus(creditsEnabled: true, safetySuppressed: true),
+      );
+      expect(find.byKey(const Key('credit-pack-sheet')), findsNothing);
+      expect(find.byKey(const Key('credit-pack-sheet-hidden')), findsOneWidget);
+    });
+  });
+
+  group('Purchase flow', () {
+    SubscriptionController makeController({
+      required FakeWorkerApi api,
+      required FakeStoreBillingClient store,
+    }) => SubscriptionController(
+      api: api,
+      uid: 'uid-buy',
+      storeClient: store,
+      launchPriceStore: InMemoryLaunchPriceStore(),
+      onboardingStore: InMemoryOnboardingStore(completed: true),
+      readTimezone: () async => 'UTC',
+    );
+
+    test('success calls syncCredits and updates usage', () async {
+      final api = FakeWorkerApi()
+        ..billingStatusResponse = _creditStatus(
+          creditsEnabled: true,
+          credits: const CreditBalance(
+            totalAvailable: 3,
+            planRemaining: 3,
+            planLimit: 3,
+          ),
+        )
+        ..syncCreditsHandler = () => {
+          'usage': {
+            'plan': 'free',
+            'isPro': false,
+            'credits': {
+              'totalAvailable': 63,
+              'planRemaining': 3,
+              'planLimit': 3,
+              'bonusRemaining': 60,
+            },
+          },
+        };
+      final store = FakeStoreBillingClient()
+        ..creditPacks = const [_smallStoreProduct]
+        ..nextPurchaseOutcome = const PurchaseOutcome.completed();
+      final sub = makeController(api: api, store: store);
+      await sub.initialize();
+
+      final ok = await sub.buyCreditPack(_smallStoreProduct);
+      expect(ok, isTrue);
+      expect(api.syncCreditsCalls, 1);
+      expect(sub.status?.usage?.credits?.totalAvailable, 63);
+      expect(sub.status?.usage?.credits?.bonusRemaining, 60);
+      expect(sub.message, isNull);
+    });
+
+    test('sync failure shows shortly message and retries sync once on next refresh', () async {
+      final api = FakeWorkerApi()
+        ..billingStatusResponse = _creditStatus(creditsEnabled: true)
+        ..syncCreditsFailure = StateError('temporary');
+      final store = FakeStoreBillingClient()
+        ..creditPacks = const [_smallStoreProduct]
+        ..nextPurchaseOutcome = const PurchaseOutcome.completed();
+      final sub = makeController(api: api, store: store);
+      await sub.initialize();
+
+      final ok = await sub.buyCreditPack(_smallStoreProduct);
+      expect(ok, isFalse);
+      expect(api.syncCreditsCalls, 1);
+      expect(
+        sub.message,
+        'Purchase received. Your credits will appear shortly.',
+      );
+
+      // Next refresh retries sync once and applies updated usage.
+      api.syncCreditsFailure = null;
+      api.syncCreditsHandler = () => {
+        'usage': {
+          'plan': 'free',
+          'isPro': false,
+          'credits': {
+            'totalAvailable': 63,
+            'planRemaining': 3,
+            'planLimit': 3,
+            'bonusRemaining': 60,
+          },
+        },
+      };
+      await sub.refreshStatus();
+      expect(api.syncCreditsCalls, 2);
+      expect(sub.status?.usage?.credits?.bonusRemaining, 60);
+
+      // A subsequent refresh does not retry again.
+      await sub.refreshStatus();
+      expect(api.syncCreditsCalls, 2);
+    });
+
+    test('cancelled purchase shows nothing and double tap does not start two purchases', () async {
+      final api = FakeWorkerApi()
+        ..billingStatusResponse = _creditStatus(creditsEnabled: true);
+      final completer = Completer<PurchaseOutcome>();
+      final store = FakeStoreBillingClient()
+        ..creditPacks = const [_smallStoreProduct]
+        ..purchaseHandler = (_) => completer.future;
+      final sub = makeController(api: api, store: store);
+      await sub.initialize();
+
+      final first = sub.buyCreditPack(_smallStoreProduct);
+      final second = await sub.buyCreditPack(_smallStoreProduct);
+      expect(second, isFalse);
+      expect(store.purchaseCalls, 1);
+
+      completer.complete(const PurchaseOutcome.cancelled());
+      expect(await first, isFalse);
+      expect(sub.message, isNull);
+      expect(api.syncCreditsCalls, 0);
+    });
+  });
+
+  group('Chat out-of-credits notice', () {
+    testWidgets('Free credits_exhausted shows both Upgrade to Companion Plus and Buy credits', (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('cc_credits_notice_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+      final ticks = ManualTickScheduler();
+      final api = FakeWorkerApi()
+        ..billingStatusResponse = _creditStatus(
+          creditsEnabled: true,
+          plan: 'free',
+          isPro: false,
+          offerEligible: true,
+        )
+        ..chatFailure = QuotaExceededException(
+          code: 'credits_exhausted',
+          limitKind: 'daily',
+          plan: 'free',
+          offerEligible: true,
+          packsAvailable: true,
+          isMedia: false,
+          resetAt: DateTime.utc(2026, 12, 1),
+        )
+        ..voiceFailure = QuotaExceededException(
+          code: 'credits_exhausted',
+          limitKind: 'daily',
+          plan: 'free',
+          offerEligible: true,
+          packsAvailable: true,
+          isMedia: true,
+          resetAt: DateTime.utc(2026, 12, 1),
+        );
+      final store = FakeStoreBillingClient()
+        ..creditPacks = const [_smallStoreProduct, _largeStoreProduct];
+      await pumpApp(
+        tester,
+        api: api,
+        store: store,
+        tempDir: tempDir,
+        ticks: ticks,
+      );
+
+      // Text credits exhausted notice.
+      await tester.enterText(find.byType(TextField).first, 'Need prayer');
+      await tester.tap(find.byKey(const Key('composer-action')));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining("You've used today's 3 free credits."), findsOneWidget);
+      expect(find.byKey(const Key('chat-limit-upgrade')), findsOneWidget);
+      expect(find.text('Upgrade to Companion Plus'), findsOneWidget);
+      expect(find.byKey(const Key('chat-limit-buy-credits')), findsOneWidget);
+      expect(find.text('Buy credits'), findsOneWidget);
+
+      // Voice media credits exhausted notice.
+      await tester.tap(find.byTooltip('Record voice note'));
+      await tester.pump();
+      await tester.tap(find.byTooltip('Stop recording'));
+      await tester.pump();
+      await tester.tap(find.text('Send'));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('media-limit-upgrade')), findsOneWidget);
+      expect(find.byKey(const Key('media-limit-buy-credits')), findsOneWidget);
+    });
+
+    testWidgets('Plus credits_exhausted shows only Buy credits', (tester) async {
+      final api = FakeWorkerApi()
+        ..billingStatusResponse = _creditStatus(
+          creditsEnabled: true,
+          plan: 'plus',
+          isPro: true,
+          offerEligible: false,
+        )
+        ..chatFailure = QuotaExceededException(
+          code: 'credits_exhausted',
+          limitKind: 'daily_cap',
+          plan: 'plus',
+          offerEligible: false,
+          packsAvailable: true,
+          isMedia: false,
+          resetAt: DateTime.utc(2026, 12, 1),
+        );
+      final store = FakeStoreBillingClient()
+        ..creditPacks = const [_smallStoreProduct, _largeStoreProduct];
+      await pumpApp(tester, api: api, store: store);
+
+      await tester.enterText(find.byType(TextField).first, 'Hello');
+      await tester.tap(find.byKey(const Key('composer-action')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining("You've reached today's limit of 40 credits."),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('chat-limit-upgrade')), findsNothing);
+      expect(find.text('Upgrade to Companion Plus'), findsNothing);
+      expect(find.byKey(const Key('chat-limit-buy-credits')), findsOneWidget);
+    });
+
+    testWidgets('low-balance hint shows once per session and stays hidden during safety suppression', (tester) async {
+      final api = FakeWorkerApi()
+        ..billingStatusResponse = _creditStatus(
+          creditsEnabled: true,
+          plan: 'free',
+          isPro: false,
+          credits: const CreditBalance(
+            totalAvailable: 2,
+            planRemaining: 2,
+            planLimit: 3,
+          ),
+        );
+      final store = FakeStoreBillingClient()
+        ..creditPacks = const [_smallStoreProduct, _largeStoreProduct];
+      await pumpApp(tester, api: api, store: store);
+
+      expect(find.byKey(const Key('low-balance-credits-hint')), findsOneWidget);
+      expect(find.text('2 credits left'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('low-balance-dismiss')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('low-balance-credits-hint')), findsNothing);
+
+      // Navigating away and back does not show the hint again in the same session.
+      await openProfile(tester);
+      await openHome(tester);
+      expect(find.byKey(const Key('low-balance-credits-hint')), findsNothing);
+
+      // Safety suppression never shows the hint.
+      final suppressedApi = FakeWorkerApi()
+        ..billingStatusResponse = _creditStatus(
+          creditsEnabled: true,
+          safetySuppressed: true,
+          credits: const CreditBalance(
+            totalAvailable: 1,
+            planRemaining: 1,
+            planLimit: 3,
+          ),
+        );
+      await pumpApp(tester, api: suppressedApi, store: store);
+      expect(find.byKey(const Key('low-balance-credits-hint')), findsNothing);
+    });
+  });
+}
