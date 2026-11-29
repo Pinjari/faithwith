@@ -67,4 +67,25 @@ class ReplyStartTrackerTest {
         tracker.reset()
         assertNull(tracker.progress(20000))
     }
+
+    @Test
+    fun shortFirstReplyAfterReconnectResetReportsInFreshEpoch() {
+        val tracker = ReplyStartTracker()
+        tracker.begin(1, 0)
+        assertEquals(1, tracker.poll(240))
+        assertEquals(1 to 12000L, tracker.progress(12000))
+
+        // Reconnect resets the tracker for the fresh AudioTrack epoch.
+        tracker.reset()
+        assertNull(tracker.poll(12001))
+        assertNull(tracker.progress(12001))
+
+        // Short one-word reply (~200 ms = 4800 frames) on the fresh track.
+        tracker.begin(2, 0)
+        assertNull(tracker.poll(0))
+        assertEquals(2, tracker.poll(120))
+        assertEquals(2 to 120L, tracker.progress(120))
+        assertEquals(2 to 4800L, tracker.progress(4800))
+        assertNull(tracker.poll(4800))
+    }
 }
