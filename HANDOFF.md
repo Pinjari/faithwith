@@ -1,5 +1,217 @@
 # Project handoff
 
+## 2026-11-29 — Committed all verified code to `main` and pushed to `origin/main`
+
+- **Snapshot**: consolidated all workspace changes onto `main` (`fa77761`, `553191c`, plus continuity commit; `ai-fallback` `60ecdef` and `package-rename` `e4b1d36` already ancestors of `main`; second worktree `Companion Christian Code-package-rename` clean) and pushed `main` to `git@github.com:Pinjari/faithwith.git` (`origin/main` updated from `120314c`). Zero credentials or ignored local config files committed.
+- **Included commits**:
+  - `fa77761`: `feat(backend): add Live Talk daily pilot quota and relay guards` (11 files, `+190/-30`, including `backend/migrations/0013_live_call_usage.sql`, pilot quota/relay updates, tests, and `docs/18_REMOTE_AI_ROUTING.md`).
+  - `553191c`: `feat(mobile): enable iOS Live Talk and apply Faith With icon assets` (62 files, `+1165/-198`, including iOS `LiveAudioPlugin.swift`, `Runner.entitlements`, `Podfile.lock`, SwiftPM lockfiles, Android/iOS launcher & splash icons, bundled `faith_with_icon.webp`, `CompanionMark` UI placements, `brand_icon_test.dart`, and `mobile/README.md`).
+- **Verified before push**:
+  - Backend: `WRANGLER_WRITE_LOGS=false npm run typecheck` clean; `npm test` **79/79** passed (`0` failed, `0` skipped); `node --test test/liveRelay.runtime.mjs` **1/1** passed.
+  - Mobile: `./.tooling/flutter/bin/flutter analyze --no-pub` **0 issues**; `./.tooling/flutter/bin/flutter test --no-pub --reporter compact` **486/486** passed (`0` failed, `0` skipped); `--dart-define=LIVE_CALL=true test/live_call_release_gate_test.dart` **12/12** passed; `git diff --check` clean; diff secret scan clean (`0` hits).
+  - Android & iOS builds: `./gradlew :app:processDebugResources :app:testDebugUnitTest --console=plain` `BUILD SUCCESSFUL`; `./.tooling/flutter/bin/flutter build ios --simulator --debug --no-pub` `Xcode build done. 55.4s` (`Runner.app`).
+
+## 2026-11-29 — Applied Faith With app icon & WebP optimization across Android, iOS, and Flutter UI
+
+- **Snapshot**: local `main` at `d3a5991` (`d3a599134803eb7142bca31b09e859b524a7ec30`), uncommitted working tree (zero commit, push, or deploy); pre-existing unrelated backend/iOS edits preserved.
+- **Asset optimization & files**:
+  - Kept original `../Assets/Gemini_Generated_Image_nh3b9ynh3b9ynh3b.png` (`2048x2048` RGBA, `4,038,323` bytes / `3.9M`) untouched and saved optimized `../Assets/Gemini_Generated_Image_nh3b9ynh3b9ynh3b.webp` in the same folder (`2048x2048`, `cwebp -q 98 -m 6 -sharp_yuv`, `309,486` bytes / `302K`, ~92.3% smaller, `45.88 dB` PSNR).
+  - Generated `512x512` `mobile/assets/brand/faith_with_icon.webp` (`32,980` bytes / `32K`) and registered `assets/brand/` in `mobile/pubspec.yaml`.
+  - Replaced all 5 Android legacy `mobile/android/app/src/main/res/mipmap-*/ic_launcher.png` (`48..192px`), added adaptive `mipmap-anydpi-v26/ic_launcher.xml`, `mipmap-*/ic_launcher_foreground.png` (`108..432px`), `values/colors.xml` (`#F6F6F2`), and `drawable-nodpi/launch_icon.png` wired into `drawable/launch_background.xml` and `drawable-v21/launch_background.xml`.
+  - Replaced all 15 iOS `mobile/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-*.png` (`20..1024px`, opaque RGB, no alpha) and `LaunchImage.imageset/LaunchImage*.png` (`120/240/360px`), and updated `LaunchScreen.storyboard` (`120x120`).
+  - Updated `CompanionMark` (`mobile/lib/features/companion_mark.dart`) to render `faith_with_icon.webp` (`rounded` & circular variants, keeping Home AppBar clean) and integrated it across `auth_gate.dart`, `main.dart` (setup fallback), onboarding `scene_pause.dart` & `scene_ready.dart`, `companion_screen.dart` (empty landing above `home-greeting`), `settings_screen.dart` (`About` card), `profile_screen.dart` footer, and `mobile/README.md`, with regression coverage in `mobile/test/brand_icon_test.dart`.
+- **Verified**:
+  - Visual inspection of generated `faith_with_icon.webp` and Pixel `288x288` circular adaptive-icon preview (`art_size=244` inside `432x432`).
+  - `git diff --check mobile/` clean; `xmllint --noout` clean on Android XMLs and `LaunchScreen.storyboard`; `AppIcon.appiconset/Contents.json` valid JSON.
+  - `./.tooling/flutter/bin/flutter analyze --no-pub`: **0 issues**; `./.tooling/flutter/bin/flutter test --no-pub --reporter compact`: **486/486** passed (`0` failed, `0` skipped, includes 3 tests in `brand_icon_test.dart`).
+  - `./gradlew :app:processDebugResources :app:testDebugUnitTest --console=plain`: `BUILD SUCCESSFUL`.
+  - `./.tooling/flutter/bin/flutter build ios --simulator --debug --no-pub`: `Xcode build done. 55.4s` (`✓ Built build/ios/iphonesimulator/Runner.app`).
+
+- 2026-11-29: Clarified that Firebase Android Google sign-in asks for the Android signing certificate SHA fingerprint in `faith-with-production` for `com.niyatway.biblecompanion`. Verified the app ID in Gradle and checked the official Firebase and Google Android guidance. No certificate, console or source change.
+- 2026-11-29: Provided new-machine instructions to obtain both Android debug fingerprints with `:app:signingReport`, add them to the production Firebase Android registration, and refresh the local `google-services.json`. Verified the wrapper and signing configuration in the workspace and checked the official instructions. New-machine execution and Firebase registration remain with the user.
+
+## 2026-11-29 — Published the hosted Live Talk pilot quota
+
+- Matched an isolated source snapshot to active Worker `bc3994d9-facc-41de-96d7-0553d4c9ec00`. Added only the direct session route's ten-start per-UID UTC quota and daily counter cleanup. Isolated TypeScript, 37 tests and an upload dry run passed. The staged version inherits all existing bindings and leaves both pilot accounts configured.
+- Applied only `0013_live_call_usage.sql` to production D1 and verified the initially empty table. Deployed Worker `90cbde83-69a0-4dca-864a-7badac07e09c` at 100%. Previous Worker version is the rollback reference. Remote migrations `0006`–`0008` and `0010`–`0012` remain pending.
+- Hosted health passed. Anonymous Chat and Live Talk returned 401. On the signed-in iPhone 17 simulator, Live Talk returned 200, incremented the daily counter from zero to one, transcribed a synthetic question, and played the reply. Ended the call and verified typed Chat 200 with a visible reply.
+- The guarded relay stays local because real Gemini omitted the final user transcription marker. The local Android and iOS work remains uncommitted and is not ready for public release. Android still needs a signed-in release check with the current Firebase configuration. iOS has an unsigned device release compile and simulator debug coverage only. No GitHub push or store submission.
+
+## 2026-11-29 — Added Live Talk limits and checked public rollout gates
+
+- Added D1 migration `0013_live_call_usage.sql` and an atomic 10-start-per-UID UTC daily cap shared by direct credentials, relay connections, and generated reviewed follow-ups. Earlier daily counters expire and account deletion cascades. Added HTTP 429 handling, a cross-user/concurrency regression, and updated routing and voice privacy copy.
+- Added bounded, in-memory relay playback gating. The Worker screens user transcripts for known crisis and medical emergency patterns and does not release unverified reply audio. Flutter handles the safety stop, flushes playback and shows guidance. Synthetic WebSocket tests covered a clean reply, interruption, a split unsafe reply, crisis, absent transcripts, and absence of persisted call content.
+- The signed-in iPhone 17 debug simulator connected to an isolated local Worker and real Gemini. A synthetic crisis stopped the call, displayed guidance, and reported zero PCM playback. Benign audio was withheld because Gemini delivered partial input text without a final marker. The local database contained counters for three starts and zero messages, conversations or continuity records. Stopped the local Worker and removed its private test files. Third-party retention was not verified.
+- TypeScript, 79 backend tests, the workerd WebSocket integration test, targeted Flutter analysis, and 483 Flutter tests passed. Flutter explicitly rejected simulator release mode. The device-targeted unsigned arm64 release with relay and Live Talk enabled compiled successfully. A runtime release test requires a physical iPhone, which is unavailable.
+- The public rollout remains blocked by real-provider transcript behavior, release runtime verification, and end-to-end provider privacy and spoken safety acceptance. No hosted deployment, public access change, production migration, or commit. The active hosted pilot still runs `bc3994d9-facc-41de-96d7-0553d4c9ec00`. Reinstalled the hosted-pilot debug build, verified its URL, and left the signed-in simulator on Chat.
+
+## 2026-11-29 — Fixed hosted iOS Live Talk access for the production pilot
+
+- Added the optional `LIVE_CALL_PILOT_UIDS` secret to the shared access check in `backend/src/index.ts`, preserving `LIVE_CALL_TEST_UID`. Covered exact UID matching, both pilot accounts, anonymous and unlisted callers, and the relay gate. Updated local settings example and rollout docs. Workspace changes are uncommitted.
+- Automatic approval review rejected replacing the existing tester. The additive release used the archived production source, confirmed against the deployed bundle, with just the two hosted Live Talk routes taking the shared check. Inherited all existing bindings directly from `d95a80cd-79a5-4f41-b96e-c755f04386e4`, including the existing pilot secret, and added the simulator account separately. Version `bc3994d9-facc-41de-96d7-0553d4c9ec00` serves 100%; previous version is the rollback reference. No D1 or app-store change.
+- TypeScript and all 79 workspace backend tests passed. The isolated production build passed TypeScript, all 37 tests and a Wrangler upload dry run. Hosted health passed and anonymous session returned 401. The signed-in iPhone 17 simulator retried the call successfully: hosted session 200, native microphone transcription and speaker playback for a synthetic Psalm 23 question. Ended the test call and left access active. Original tester access was preserved by binding inheritance and covered by automated tests; not retested on its device.
+- The deployment is a production pilot. Public rollout still requires enforceable per-user voice limits, spoken safety and privacy validation, and release-build device testing. No physical iPhone is available.
+
+## 2026-11-29 — Launched Faith With on Pixel 9 Pro XL with `LIVE_CALL=true` (`OFFLINE_PREVIEW=true`)
+
+- **Snapshot**: local `main` at `d3a5991` (`d3a599134803eb7142bca31b09e859b524a7ec30`, ahead of `origin/main`, zero push or deploy). Pre-existing unstaged iOS Live Talk, CocoaPods/entitlements, and continuity edits preserved untouched; no source edits in this run.
+- **What ran & verified**: `./.tooling/flutter/bin/flutter run -d "adb-47031FDAS00C0D-ARgeS3._adb-tls-connect._tcp" --dart-define=OFFLINE_PREVIEW=true --dart-define=LIVE_CALL=true` (`task-549`). Gradle `assembleDebug` finished in `12.7s`, wireless ADB install completed in `7.6s`, Impeller Vulkan initialized, Dart VM Service attached at `http://127.0.0.1:55278/urZ9cK4LpXo=/`, and `Faith With` (`com.niyatway.biblecompanion`) launched on `Pixel 9 Pro XL` before later exiting (`Command exited with code 0`, `Lost connection to device.`) after `visibilityChanged oldVisibility=true newVisibility=false`.
+
+## 2026-11-29 — Diagnosed failed iPhone Live Talk retry
+
+- Confirmed the signed-in iPhone 17 simulator shows the private voice session authorization error. Retried once and observed hosted `POST /v1/live-call/session` 404 on restored Worker version `d95a80cd-79a5-4f41-b96e-c755f04386e4` at 100%. The previous iOS smoke used temporary pilot access. The hosted Worker still allows one configured account.
+- Asked whether to transfer the hosted pilot to the simulator account because that would revoke the existing tester's access. No source change, hosted change, test call, or commit in this follow-up. Simulator access is pending that decision.
+- Rechecked that Live Talk pilot access follows the authenticated Firebase UID across supported devices. An Android or iOS build also needs `LIVE_CALL=true` and microphone permission. The user asked about device coverage and did not approve transferring the pilot.
+
+## 2026-11-29 — Added iOS Live Talk and verified a hosted voice turn
+
+- Enabled flag-gated iOS Live Talk in the Flutter controller and setup, defaulting iOS to the hosted direct session transport. Reused the existing PCM microphone recorder with a shared iOS audio session. Added the AVAudioEngine playback channel and registered it in Runner. It provides bounded PCM playback, turn progress and drain events, an interruption flush, and route reporting. Updated the microphone permission, mobile README, and Flutter gate tests. The Android default and legacy Android debug transport are retained.
+- Ran the debug build on the signed-in iPhone 17 simulator (iOS 26.5) against the hosted URL with manual activity enabled. The usual hosted pilot returned 404. Temporarily authorized only the simulator account and saw the hosted session return 200, spoke a synthetic Psalm 23 question into the simulator microphone, saw the answer caption, and verified native playback events and 13 seconds of consumed PCM across the call. Two interruptions occurred during the speaker-loopback test. Ended the call, restored and verified hosted version `d95a80cd-79a5-4f41-b96e-c755f04386e4` at 100%, and removed private test files. The installed app is still a hosted debug build. New calls from the simulator account need hosted pilot access.
+- Verification in this run included a successful Xcode simulator build, Flutter analyze with no issues, all 482 default Flutter tests, all 12 flag-enabled gate tests, plist/project lint, and git diff checks. Real iPhone echo suppression, Bluetooth, and a release build remain unverified. Source and continuity changes are uncommitted. No Worker code deploy or D1 change.
+
+## 2026-11-29 — Switched hosted Firebase project and verified iOS Chat
+
+- Confirmed the active `christian-companion-api` Worker used the plaintext `FIREBASE_PROJECT_ID=christiancompanion-erp` binding. The hosted build on the signed-in iPhone 17 simulator reproduced the session-expired message, and the Worker tail captured Chat HTTP 401 on version `843e719e-23eb-410a-be5b-6d32ae58b9e8`.
+- Patched only the Firebase binding to `faith-with-production` using Cloudflare's Worker settings API. Version `d95a80cd-79a5-4f41-b96e-c755f04386e4` serves 100%. Compared version bindings, runtime settings, and all three module contents with the previous version. The previous version is the rollback reference. No local backend source upload, D1 migrations, or repository commit.
+- Retried the same synthetic question on the hosted simulator build. The Worker tail captured HTTP 200 on the new version and the Companion reply rendered. The app was left on the hosted URL. The Worker now rejects tokens issued by the old Firebase project. Old accounts and UID-scoped records were outside this verification.
+
+## 2026-11-29 — Verified signed-in iOS Chat against the local Worker
+
+- Found the signed-in installation on the booted simulator listed by Xcode as iPhone 17 (iOS 26.5). Its installed build lacked the loopback override. Installed the verified local-Worker debug build over it and relaunched while preserving the signed-in session.
+- Sent a synthetic typed question in Chat. The local Wrangler log recorded authenticated `POST /v1/chat` returning HTTP 200 in 4.342 seconds, and the simulator displayed the Companion reply without a send error. Authenticated profile and suggestions also returned 200. This completes the pending local smoke below. The Worker and app were left running. Hosted Chat remains unverified. Only continuity notes changed in Git for this check, with no commit or deploy.
+
+## 2026-11-29 — Local iOS Chat smoke setup, awaiting sign-in
+
+- Applied pending local D1 migrations `0007`–`0012` and started Wrangler on `127.0.0.1:8787`. Observed health 200 and anonymous Chat 401. Rebuilt and relaunched Faith With on the iPhone 18 Pro simulator using the existing Firebase defines and the loopback Worker override. Verified the generated build settings and Flutter bundle contain the loopback URL.
+- The relaunched app was signed out. Opened the Google sign-in page for the user and left the Worker and app running. No authenticated Chat request reached the local Worker, so this check remains pending until simulator sign-in. No tracked app or backend source edits, commit, or deploy.
+
+## 2026-11-29 — Explained why Voice Talk / Live Talk is hidden on Android and iOS
+
+- Checked `mobile/lib/core/live_call/live_call_controller.dart`, `mobile/lib/core/live_call/live_call_setup.dart`, `mobile/lib/features/companion_screen.dart`, `mobile/lib/features/settings_screen.dart`, and native `christian_companion/live_audio` registrations across `android/` and `ios/`.
+- **Why hidden on Android**: `resolveLiveCallEnabled()` (`live_call_controller.dart:30-45`) defaults `LIVE_CALL` to `false` (`const bool.fromEnvironment('LIVE_CALL')`). Neither the current `Pixel 9 Pro XL` launch (`--dart-define=OFFLINE_PREVIEW=true`) nor `mobile/.env.firebase-beta.json` sets `LIVE_CALL=true`, so `liveCallEnabledProvider` returns `false` and hides the composer call button (`companion_screen.dart:1461`, `2260`) and Settings section (`settings_screen.dart:251`, `286`). Passing `--dart-define=LIVE_CALL=true` shows the Android UI, while an actual Worker-backed call also requires signed-in Firebase + Worker access (unavailable in `OFFLINE_PREVIEW=true`).
+- **Why hidden on iOS**: `resolveLiveCallEnabled()` explicitly returns `false` whenever `platform != TargetPlatform.android`, and `LiveCallSetup.platformProblem` (`live_call_setup.dart:32-37`) blocks non-Android platforms because the native audio channel (`christian_companion/live_audio`, `LiveAudioPlugin.kt`) is implemented on Android only (`0` matches in `mobile/ios/`).
+- Rechecked the Flutter platform gates, composer visibility and native audio channel after the hosted iPhone 17 Chat smoke passed. The restriction applies to physical iPhones too. No new device test.
+- No source edits, commit, push, or deploy.
+
+## 2026-11-29 — Launched Faith With offline preview on Pixel 9 Pro XL (`OFFLINE_PREVIEW=true`)
+
+- **Snapshot**: local `main` at `d3a5991` (`d3a599134803eb7142bca31b09e859b524a7ec30`, ahead of `origin/main`, zero push or deploy). Pre-existing unstaged iOS CocoaPods/entitlement changes and continuity notes preserved; no source edits made.
+- **What ran**:
+  - Checked `mobile/.env.firebase-beta.json` keys and `mobile/android/app/google-services.json` metadata before launching: `.env.firebase-beta.json` currently has `faith-with-production` iOS defines only (`FIREBASE_ANDROID_API_KEY` and `FIREBASE_ANDROID_APP_ID` are absent), and `google-services.json` still targets `christiancompanion-erp` / `com.example.christian_companion_app`. Because `betaFirebaseOptions()` throws `StateError('Missing platform Firebase configuration.')` on Android without Android keys, user chose to launch with `OFFLINE_PREVIEW=true` on their wirelessly connected `Pixel 9 Pro XL` (`adb-47031FDAS00C0D-ARgeS3._adb-tls-connect._tcp`, alongside existing `com.example.christian_companion_app`).
+  - Ran `./.tooling/flutter/bin/flutter run -d "adb-47031FDAS00C0D-ARgeS3._adb-tls-connect._tcp" --dart-define=OFFLINE_PREVIEW=true` from `mobile/` as a background dev session (`task-464`).
+- **Verified**:
+  - Gradle `:app:assembleDebug` completed (`26.7s`, `97M` `build/app/outputs/flutter-apk/app-debug.apk`), wireless ADB install finished (`171.1s`), Impeller Vulkan initialized, Dart VM Service attached at `http://127.0.0.1:52003/0fvw2Xue-7I=/`, and `adb shell dumpsys activity activities` confirmed `com.niyatway.biblecompanion/.MainActivity` (`topResumedActivity` / `ResumedActivity`) running on `Pixel 9 Pro XL` (`Android 17`, API 37).
+- **Open**:
+  - `OFFLINE_PREVIEW=true` skips Firebase auth and backend calls; register `com.niyatway.biblecompanion` Android in `faith-with-production` (`google-services.json` + Android defines in `.env.firebase-beta.json`) when ready to test signed-in Android against `faith-with-production`. No commit, push, or deploy.
+
+## 2026-11-29 — Investigated Chat “Not sent. Your session expired.”
+
+- Traced the message to the app's generic HTTP 401 mapping and the Worker's Firebase authentication gate before Chat generation. The recorded simulator launch used new-project iOS Firebase settings without a Worker URL override, so the build defaults to the hosted Worker. The local plist, build defines, and local Worker Firebase setting all match. The hosted Worker was last documented on the previous Firebase project, making a project mismatch the likely cause.
+- Verified in process with the real auth middleware and a signed synthetic token: the previous project rejected a fresh token with 401, the matching project accepted it with 200, and an expired token also returned 401. The hosted setting, failed signed-in request, and local end-to-end Chat remain unverified. For the simulator test, run the matching local Worker and launch Flutter with the loopback Worker override. Only `HANDOFF.md` and `MEMORY.md` changed in this investigation. No commit or deploy.
+
+- 2026-11-29: Diagnosed why adding an Apple ID in the `iPhone 18 Pro` (`iOS 27.2`) simulator failed (`"Signing in..."` / `"This action cannot be completed at this time"`). Simulator `akd` logs showed `secureDeviceId not available on simulator` / `Invalid state found, sending no BAA headers`, SRP failure (`AKAuthenticationError -7005`), and `gsas.apple.com` returning HTTP `401` (`ec -22411`, `sec -42023`, `AKAuthenticationError -7026`) during IDMS check-in (`Preferences` cancelled `setup.icloud.com` after 30.5s). `Runner` (`firebase_auth` `7.1.0`) uses native `ASAuthorizationController`, which requires an Apple Account signed in on the device/simulator; no app code fault found. Available workaround: test on a physical iPhone (reliable for native Sign in with Apple) or try an `iOS 26.5` simulator (`iPhone 17` / `iPhone 17 Pro Max`) / fresh simulator state. No source edits, commit, push, or deploy.
+
+- 2026-11-29: Fixed iOS simulator build failure (`@import flutter_tts; Module 'flutter_tts' not found`) and verified `Faith With` launches on the `iPhone 18 Pro` simulator (`7B5138A4-AF77-4960-A85B-183057CE3189`) with the `"Continue with Apple"` button visible.
+  - **Root cause**: Flutter's Swift Package Manager integration links 11 iOS plugins via `FlutterGeneratedPluginSwiftPackage`, while `flutter_tts` (`4.2.5`) only ships a CocoaPods podspec (`flutter_tts.podspec`) and no `Package.swift`. Because CocoaPods was not installed on this machine, `flutter` skipped `pod install`, leaving `Pods/` and the `flutter_tts` module absent.
+  - **Changes**: Installed CocoaPods `1.17.0` via Homebrew (`brew install cocoapods`), then ran `./.tooling/flutter/bin/flutter run -d "7B5138A4-AF77-4960-A85B-183057CE3189" --dart-define-from-file=.env.firebase-beta.json`. CocoaPods generated `mobile/ios/Podfile.lock` (untracked) and `mobile/ios/Pods/` (ignored), updating `mobile/ios/Runner.xcworkspace/contents.xcworkspacedata` and `mobile/ios/Runner.xcodeproj/project.pbxproj` with the `Pods` references while preserving `Runner.entitlements`, `DEVELOPMENT_TEAM`, `GoogleService-Info.plist`, and `.env.firebase-beta.json`.
+  - **Verified**: `Running pod install... 1,096ms`, `Xcode build done. 95.3s`, `plutil -lint` passed on `Info.plist`, `Runner.entitlements`, and `GoogleService-Info.plist`, and simulator screenshot confirmed `Faith With` opened showing `Continue with Google` and `Continue with Apple`. Authentication itself, commit, push, and deploy remain unexecuted.
+
+- 2026-11-29: Confirmed the local Apple sign-in flag is now enabled and the project’s Flutter executable exists at `mobile/.tooling/flutter/bin/flutter`. Provided a command using that path after the user's shell could not find `flutter`. The sandbox could not query CoreSimulator. No build, sign-in test, commit, or deploy.
+
+- 2026-11-29: User reported adding the Runner capability and enabling Apple in Firebase. Verified that the ignored local Flutter defines file has no Apple sign-in flag yet. Provided the local flag step. Simulator sign-in remains untested. No build, commit, or deploy.
+
+## 2026-11-29 — Apple Developer registration walkthrough
+
+- Provided steps for registering `com.niyatway.biblecompanion` as an explicit App ID on the new release team and enabling Sign in with Apple as a primary App ID. Verified the registration steps and role requirements against Apple Developer Help. Portal registration, Xcode signing, Firebase configuration, and iPhone testing remain unverified. Only continuity files changed. No commit or deploy.
+
+## 2026-11-29 — Sign in with Apple setup assessment
+
+- Verified the iOS app already calls Apple's native provider through FlutterFire and hides its button behind `ENABLE_APPLE_SIGN_IN`. The Runner has no committed Apple sign-in entitlement. The Apple Developer App ID capability, Xcode signing, and Apple provider in `faith-with-production` remain to be set up and tested on an iPhone.
+- The current account deletion flow has no Apple token revocation. Complete Firebase's Apple OAuth configuration and implement and test revocation before release. No Apple or Firebase console changes, flag change, push, or deploy.
+
+## 2026-11-29 — Generated local iOS Google sign-in settings
+
+- Verified the supplied Web client ID's project number matches the installed `faith-with-production` iOS plist. Wrote ignored `mobile/.env.firebase-beta.json` and `mobile/ios/Flutter/FirebaseBeta.xcconfig` using the new iOS and Web client values. Verified that the JSON and URL callback match the inputs and that the Debug and Release configs include the callback file. Backed up the previous local defines in a private temporary directory and discontinued use of their old Android Firebase settings in this iOS-only configuration.
+- Real iOS Google sign-in and a local Worker chat test remain pending. No secrets recorded, source edited, account linked, push, or deploy.
+
+## 2026-11-29 — Set the local Worker Firebase project
+
+- Read the new project ID from the validated iOS plist and set `FIREBASE_PROJECT_ID=faith-with-production` in the ignored `backend/.dev.vars`. Verified the Gemini setting was preserved byte-for-byte and kept key values out of output.
+- The plist contains the Firebase client key. The remaining iOS build settings need the new project's Google Web client ID, which is absent from the plist. No sign-in or API call tested, push, or deploy.
+
+## 2026-11-29 — Installed new-project iOS Firebase plist
+
+- Copied the user-supplied plist into ignored `mobile/ios/Runner/GoogleService-Info.plist`. Verified it is from a different project than the old configured project, matches `com.niyatway.biblecompanion`, contains the required iOS configuration fields, and passes `plutil -lint`. The installed file is byte-for-byte identical to the download.
+- Confirmed ignored `backend/.dev.vars` exists and left its contents untouched. User will enter the Gemini key. iOS build settings and device sign-in are pending. No account sign-in, push, or deploy.
+
+## 2026-11-29 — New-machine local iOS sign-in and Gemini setup
+
+- User reported obtaining the Gemini key and a project ID. Provided new-machine steps for the separate Firebase project ID and Worker `GEMINI_API_KEY`, generating ignored iOS build options from the plist without waiting for Android JSON, and locally verifying Google sign-in and a synthetic Chat request.
+- Verified the existing helper still expects the old project and Android JSON, the iOS Google callback settings are included, and the local Worker commands and config paths are correct. No credentials accessed, app or backend source edits, console changes, device tests, push, or deploy.
+
+## 2026-11-29 — Fresh release Firebase setup for iOS and Android
+
+- The user chose a new Firebase project under the release Google account. This supersedes the earlier existing-project walkthrough. Recommended registering both platform apps in that one project for shared Firebase Authentication and testing iOS first if desired. Verified both platform IDs are `com.niyatway.biblecompanion`.
+- The current local generator still expects `christiancompanion-erp`. Pending the new project ID, platform config downloads, and local updates and device checks. Live Talk is currently Android-only. No console changes, source edits, push, or deploy.
+
+## 2026-11-29 — Release-account Firebase Google sign-in walkthrough
+
+- Provided steps to add the new release Google account to the existing `christiancompanion-erp` project, register `com.niyatway.biblecompanion`, add signing certificate fingerprints, enable Google, regenerate local Flutter defines, and verify sign-in on the Pixel. Keeping the Firebase project avoids changing the Worker token audience or existing user identities.
+- Checked the project config generator and retrieved this machine's public Android debug certificate fingerprints. Local release signing configuration is still absent. Console registration and real Pixel sign-in remain pending. No Firebase changes, device install, source edits, push, or deploy in this walkthrough.
+
+## 2026-11-29 — Android Live Talk release readiness after `d3a5991`
+
+- Local release playback and caption regression is verified on Pixel, including the 394 ms first reply after reconnect. This assessment checked current on-disk Android Firebase configuration and found that both the downloaded config and generated defines still target the earlier package. Local `android/key.properties` is absent. Console state, release signing, and real sign-in on `com.niyatway.biblecompanion` remain unverified.
+- Before a hosted pilot, register the new app and installed-build fingerprints in the existing Firebase project, regenerate local defines, verify Google sign-in and Worker token acceptance on a correctly signed Pixel build, then confirm the pilot UID, Gemini-only voice routing, D1 migrations through `0012`, and authenticated and rejected hosted smoke cases. The current voice endpoints enforce a single pilot UID. Wider rollout still needs access controls, per-user voice limits, and spoken safety/privacy acceptance.
+- This was a read-only release review apart from continuity notes. No device checks rerun, source edits, console changes, push, or deploy.
+
+## 2026-11-29 — Pixel release retest of `d3a5991` short-reply fix
+
+- Built a non-debuggable ARM64 release APK from `d3a5991` with `LIVE_CALL=true`. All 256 archived mobile, backend, and prompt files matched the commit. A disposable test entrypoint provided loopback and a signed synthetic JWT because the new Android package lacked matching local Firebase configuration. The committed Worker ran against local D1 with synthetic JWKS and real Gemini Live.
+- On the Pixel 9 Pro XL, each passing run withheld a reply, tapped Reconnect, saw the prior socket close and a new Gemini socket open without mic replay, then verified retained and new captions. A live one-word first reply used 880 ms of PCM, and a longer live first reply used 9.4 s. A deterministic 394 ms one-word fixture also started and displayed its caption on a fresh track. A separate Mac microphone recording matched the short fixture's waveform emitted by the Pixel. The longer reply showed synchronized captions and recorded speaker output. The earlier harness attempts required a shorter stall prompt and suppression of the outgoing session's reply across split utterances.
+- Removed the checksum-verified temporary APK, preserved the original installed app, restored Bluetooth and ADB forwarding, stopped the local Worker and ADB server, and removed captures and synthetic auth files. Checked the previous working tree remained byte-for-byte unchanged before updating these notes. No backend or Flutter edits, OpenAI, push or deploy. Production Firebase sign-in was outside the synthetic local test.
+
+## 2026-11-29 — Fixed Android short-reply Live Talk playback after reconnect (`d3a5991`)
+
+- **Snapshot**: local `main` at `d3a5991` (`d3a599134803eb7142bca31b09e859b524a7ec30`, `Fix short Live Talk reply playback after reconnect` on top of `f4c3eb2`, ahead of `origin/main` `120314c`; zero push or deploy). Pre-existing unstaged continuity notes below preserved untouched; backend and unrelated files untouched.
+- **Root cause confirmed**:
+  - `LiveAudioPlugin.createTrack(rate)` created a `MODE_STREAM` `AudioTrack` with `bufferSize = minimum * 6` (~480–500 ms) without lowering `startThresholdInFrames`. On Android, a streaming `AudioTrack`'s default start threshold equals its full buffer capacity in frames.
+  - On a fresh `AudioTrack` after `reconnect()` (`release()` -> `start()`), a short one-word reply (~200–400 ms) wrote fewer frames than `startThresholdInFrames` before `turn.completed`, so Android's `AudioTrack`/`AudioFlinger` never started mixing and `playbackHeadPosition` remained `0`.
+  - Because `playbackHeadPosition` stayed `0`, `ReplyStartTracker.poll(0)` never emitted `speechAudible`, `playbackProgress`, or `playbackDrained` to Flutter (`PlatformLiveCallAudioSink`), causing `LiveCallController`'s 3 s `_silentRouteTimer` to show `"The speaker isn’t playing the reply."` and `visibleLines` (`_syncRevealedChars == 0`) to withhold the assistant caption.
+  - Secondary ordering/race fixes in `LiveAudioPlugin.kt`: `pollPlayback()` now emits `speechAudible` and `playbackProgress` before `playbackDrained` (so sub-poll bursts never drop `speechAudible` in `LiveCallController`), `waitForPlaybackDrain` checks `track == null` on the FIFO worker instead of the main thread, and `clear()`/`release()` reset epoch state cleanly with `currentGen`.
+- **Changes committed in `d3a5991` (`4` files, `+1484/-316`)**:
+  - `mobile/android/app/src/main/kotlin/com/niyatway/biblecompanion/LiveAudioPlugin.kt`: kept `bufferSize = minimum * 6` (~500 ms buffering intact), added `PlaybackTrack`/`LiveAudioHost` abstractions for deterministic JVM testing, lowered `startThresholdInFrames` on API 31+ to `min(minBufferFrames, rate / 50)` (~20 ms = 480 frames at 24 kHz) in `createTrack` and after `flush()` in `clear()`, added `ensureStartThresholdMetForCompletedReply` in `waitForPlaybackDrain` (using `setBufferSizeInFrames` + restoring on next `feed` on API < 31, and padding trailing silence up to `effectiveStartThresholdFrames` only for sub-threshold completed replies while keeping `pendingDrainTarget` at the end of real speech and advancing `writtenFrames` so subsequent turns align after any tail), and ordered `pollPlayback()` events `speechAudible` -> `playbackProgress` -> `playbackDrained`.
+  - `mobile/android/app/src/test/kotlin/com/niyatway/biblecompanion/LiveAudioPluginTest.kt` (new) & `mobile/android/app/src/test/kotlin/com/niyatway/biblecompanion/ReplyStartTrackerTest.kt`: added 6 JVM unit tests (5 in `LiveAudioPluginTest`, 1 in `ReplyStartTrackerTest`) modeling `MODE_STREAM` start-threshold semantics for short first replies after reconnect (API 31+, sub-threshold < 20 ms, and API < 31 with buffer restore), normal-length buffering, interruption cleanup before audible/across reconnect, and stalled hardware preservation.
+  - `mobile/test/live_call_short_reply_reconnect_test.dart` (new): added 4 Flutter `PlatformLiveCallAudioSink` + `MethodChannel` + `LiveCallController` + `LiveCallScreen` widget tests covering short one-word first reply after reconnect (plays, drains, reveals caption, no silence warning), stalled fresh track (`The speaker isn’t playing the reply.` preserved and caption withheld), normal-length reply progress/drain, and interruption cleanup across reconnect.
+- **Verified checks on `d3a5991` tree (prior to `HANDOFF.md`/`MEMORY.md` continuity update)**:
+  - `git diff --cached --check`: passed (`0` issues).
+  - Android Gradle (`./gradlew :app:testDebugUnitTest :app:compileDebugKotlin --console=plain --rerun-tasks`): `BUILD SUCCESSFUL`; `LiveAudioPluginTest` **5/5** passed (`0` failed, `0` skipped), `ReplyStartTrackerTest` **6/6** passed (`0` failed, `0` skipped).
+  - Flutter analyze (`./.tooling/flutter/bin/flutter analyze --no-pub`): **No issues found!**
+  - Targeted Flutter tests (`./.tooling/flutter/bin/flutter test --no-pub --reporter compact test/live_call_short_reply_reconnect_test.dart test/live_call_playback_timing_test.dart test/live_call_relay_transport_test.dart test/typing_sync_and_menu_test.dart test/live_call_screen_test.dart`): **70/70** passed (`0` failed, `0` skipped; includes **4/4** standalone in `live_call_short_reply_reconnect_test.dart`; mocked/loopback only).
+  - Full Flutter suite (`./.tooling/flutter/bin/flutter test --no-pub --reporter compact`): **482/482** passed (`0` failed, `0` skipped; mocked/loopback only).
+- **Pending**: physical Pixel release-mode retest of `d3a5991` against local/production Worker (`com.niyatway.biblecompanion` Firebase config note below still applies); push/deploy only when explicitly authorized.
+
+## 2026-11-29 — Post-merge integrity verification on `main` (`f4c3eb2`)
+
+- **Snapshot**: local `main` at `f4c3eb2` (`3094ddf` merge + `f4c3eb2` continuity commit, ahead of `origin/main` `120314c`; zero push or deploy). Unstaged continuity notes below from parallel Pixel retest (`b92a179`) preserved untouched.
+- **Verified merge safety & non-regression**:
+  - `git merge-base --is-ancestor 60ecdef HEAD` and `git merge-base --is-ancestor e4b1d36 HEAD` passed; `git diff 60ecdef..HEAD` across `backend/`, `prompts/`, `mobile/lib/core/live_call/`, `mobile/lib/core/worker_api.dart`, `mobile/lib/features/`, and `mobile/test/` is empty (all `ai-fallback` code/tests preserved byte-for-byte); `git diff e4b1d36..HEAD` across `mobile/android/`, `mobile/ios/`, `mobile/lib/core/auth_gate.dart`, `mobile/tool/configure_firebase_beta.py`, and `docs/{05,08,16}*.md` is empty (all `package-rename` changes preserved byte-for-byte).
+  - Zero conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`) anywhere in repo; `git diff --check 120314c..HEAD` clean (`0` issues).
+  - `./.tooling/flutter/bin/flutter test --no-pub --reporter compact --dart-define=LIVE_CALL=true test/live_call_release_gate_test.dart`: **12/12** passed on `f4c3eb2`.
+  - `./.tooling/flutter/bin/flutter build apk --release --target-platform android-arm64 --no-pub --dart-define=LIVE_CALL=true`: built `23.3MB` (`app-release.apk`); `aapt dump badging` confirmed `package: name='com.niyatway.biblecompanion'`, `application-label:'Faith With'`, and `launchable-activity: name='com.niyatway.biblecompanion.MainActivity'`; `lib/arm64-v8a/libapp.so` confirmed `https://christian-companion-api.habitpause.workers.dev` intact.
+
+## 2026-11-29 — Android short-reply playback fix handoff
+
+- Prepared the Gemini prompt from local `main` at `f4c3eb2`. Reproduce the first short reply after reconnect, confirm whether the fresh streaming AudioTrack starts below its buffer threshold or loses the playback-head event, and verify that the actual reply starts, drains, and reveals its caption. Keep Worker routing and unrelated changes outside the fix.
+- The exact-commit Pixel retest is pending. The merged Android package uses `com.niyatway.biblecompanion`, and the on-disk Firebase Android configuration does not match it. Keep the retest local with temporary endpoint and synthetic authentication setup when needed. No fix, test run, backend change, push, or deploy in this handoff.
+
+## 2026-11-29 — Physical Pixel release retest of `b92a179`
+
+- Built and installed both ARM64 release variants from an archive of `b92a179` with the committed gate intact. The only source substitution in the disposable build was the Worker URL to loopback. On the signed-in Pixel 9 Pro XL, the default build hid Live Talk in Home and Settings. `LIVE_CALL=true` exposed both entry points. The local Worker was built from `24f5f93`, with local D1 and real Gemini Live as the only voice provider.
+- The typed preference opened the direct Gemini session, sent a synthetic question, cleared the composer, and showed Gemini’s reply. The spoken relay hid the keyboard. Synthetic speech through the Pixel mic produced both on-screen captions and speaker playback with the native speaker route. Barge-in received an acknowledgement after 1,906 ms of playback, delivered no stale relay frames, and produced a complete follow-up.
+- Reconnect closed the stalled socket, opened a fresh Gemini session without input replay, and preserved the previous caption. The longer first reply after reconnect played and displayed both new captions. Both one-word first-reply attempts after reconnect reproduced “The speaker isn't playing the reply” and hid the assistant caption even though the Worker sent PCM, a final assistant transcript, and completion. Short post-reconnect reply playback is still unresolved.
+- Restored and checksum-verified the original APK and Bluetooth/forwarding settings, stopped the local Worker and ADB server, and deleted device captures. The checkout moved to `main` independently during the test. Results apply to the isolated `b92a179` build, and only these continuity notes were edited here. No OpenAI, push or deploy.
+
 ## 2026-11-29 — Consolidated `ai-fallback` and `package-rename` locally into `main` (`3094ddf`)
 
 - **Snapshot**: local `main` at `3094ddf` (`Merge ai-fallback and package-rename into main`, ahead of `origin/main` `120314c`; zero push or deploy). Preserved local branches `ai-fallback` (`60ecdef`) and `package-rename` (`e4b1d36`, in worktree `Companion Christian Code-package-rename`).
