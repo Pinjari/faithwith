@@ -896,7 +896,7 @@ class SubscriptionController extends ChangeNotifier {
   /// Refreshes billing status at most once every 60 seconds and only
   /// when signed in. No UI or paywall is shown.
   void handleAppResumed() {
-    if (_disposed || api == null || uid == null) return;
+    if (_disposed || api == null || uid == null || _loadingStatus) return;
     final now = _now();
     if (_lastResumeRefresh != null &&
         now.difference(_lastResumeRefresh!) < const Duration(seconds: 60)) {

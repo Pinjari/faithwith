@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io' show Directory;
+import 'dart:io' show Directory, File;
 
 import 'package:christian_companion_app/app.dart';
 import 'package:christian_companion_app/core/credits_intro.dart';
@@ -12,12 +12,47 @@ import 'package:christian_companion_app/features/credit_pack_sheet.dart';
 import 'package:christian_companion_app/features/voice_note_controller.dart';
 import 'package:dio/dio.dart';
 import 'package:fake_async/fake_async.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'support/fakes.dart';
 import 'support/navigation_helpers.dart';
+
+class _DelayedBillingWorkerApi extends FakeWorkerApi {
+  Completer<BillingStatus>? pendingBillingStatus;
+
+  @override
+  Future<BillingStatus> billingStatus({String? storefront}) async {
+    final pending = pendingBillingStatus;
+    if (pending != null) {
+      // Intercept: count the call ourselves and return the completer's future.
+      billingStatusCalls++;
+      pendingBillingStatus = null;
+      return pending.future;
+    }
+    // Non-pending: delegate to super which increments billingStatusCalls.
+    return super.billingStatus(storefront: storefront);
+  }
+}
+
+class _FakeImageCompress extends UnsupportedFlutterImageCompress {
+  @override
+  Future<Uint8List?> compressWithFile(
+    String path, {
+    int minWidth = 1920,
+    int minHeight = 1080,
+    int inSampleSize = 1,
+    int quality = 95,
+    int rotate = 0,
+    bool autoCorrectionAngle = true,
+    CompressFormat format = CompressFormat.jpeg,
+    bool keepExif = false,
+    int numberOfRetries = 5,
+  }) async => Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xD9]);
+}
 
 class _NoopVoiceNotePlayer implements VoiceNotePlayer {
   @override
@@ -1006,6 +1041,137 @@ void main() {
 
       await openProfile(tester);
       expect(find.text('Credits: 0 available'), findsOneWidget);
+    });
+
+    testWidgets('photo 429 updates controller usage right away', (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('cc_credits_photo_');
+      final photoFile = File('${tempDir.path}/sample.jpg')
+        ..writeAsBytesSync([0xFF, 0xD8, 0xFF, 0xD9]);
+      final prevCompress = FlutterImageCompressPlatform.instance;
+      FlutterImageCompressPlatform.instance = _FakeImageCompress();
+      const pickerChannel = MethodChannel('plugins.flutter.io/image_picker');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(pickerChannel, (call) async {
+            return photoFile.path;
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(pickerChannel, null);
+        FlutterImageCompressPlatform.instance = prevCompress;
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+
+      const zeroUsage = UsageSnapshot(
+        plan: 'free',
+        isPro: false,
+        dailyTextRemaining: 0,
+        dailyTextLimit: 5,
+        monthlyTextRemaining: 0,
+        monthlyTextLimit: 100,
+        dailyMediaRemaining: 0,
+        dailyMediaLimit: 1,
+        monthlyMediaRemaining: 0,
+        monthlyMediaLimit: 20,
+        credits: CreditBalance(
+          totalAvailable: 0,
+          planRemaining: 0,
+          planLimit: 3,
+        ),
+      );
+      final photoApi = FakeWorkerApi()
+        ..billingStatusResponse = _creditStatus(
+          creditsEnabled: true,
+          plan: 'free',
+          isPro: false,
+          offerEligible: true,
+          credits: const CreditBalance(
+            totalAvailable: 1,
+            planRemaining: 1,
+            planLimit: 3,
+          ),
+        )
+        ..visionFailure = QuotaExceededException(
+          code: 'credits_exhausted',
+          limitKind: 'daily',
+          plan: 'free',
+          offerEligible: true,
+          packsAvailable: true,
+          isMedia: true,
+          resetAt: DateTime.utc(2026, 12, 1),
+          usage: zeroUsage,
+        );
+      final store = FakeStoreBillingClient()
+        ..creditPacks = const [_smallStoreProduct, _largeStoreProduct];
+      await pumpApp(tester, api: photoApi, store: store);
+
+      expect(find.byKey(const Key('low-balance-credits-hint')), findsOneWidget);
+      await tester.enterText(find.byType(TextField).first, 'Help me study Psalm 23');
+      await tester.tap(find.byKey(const Key('composer-action')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Study a Bible photo'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Choose a photo'));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('media-limit-card')), findsOneWidget);
+      expect(find.byKey(const Key('low-balance-credits-hint')), findsNothing);
+      await openProfile(tester);
+      expect(find.text('Credits: 0 available'), findsOneWidget);
+    });
+
+    test('resume during in-flight refresh does not start a second billingStatus call or consume cooldown', () async {
+      final completer = Completer<BillingStatus>();
+      final api = _DelayedBillingWorkerApi()
+        ..billingStatusResponse = _creditStatus(
+          creditsEnabled: true,
+          credits: const CreditBalance(
+            totalAvailable: 3,
+            planRemaining: 3,
+            planLimit: 3,
+          ),
+        )
+        ..pendingBillingStatus = completer;
+      // Use matching timezone so initialize() only runs one refreshStatus().
+      api.billingStatusResponse = BillingStatus(
+        sellingEnabled: true,
+        pricePhase: 'launch',
+        launchPrices: const {'INR': 499, 'USD': 15},
+        plan: 'free',
+        isPro: false,
+        status: 'none',
+        timezone: 'UTC',
+        creditsEnabled: true,
+        usage: api.billingStatusResponse.usage,
+      );
+      final sub = SubscriptionController(
+        api: api,
+        uid: 'uid-inflight',
+        storeClient: FakeStoreBillingClient(),
+        launchPriceStore: InMemoryLaunchPriceStore(),
+        onboardingStore: InMemoryOnboardingStore(completed: true),
+        readTimezone: () async => 'UTC',
+      );
+
+      final initFuture = sub.initialize();
+      await Future<void>.delayed(Duration.zero);
+      expect(sub.loadingStatus, isTrue);
+      expect(api.billingStatusCalls, 1);
+
+      // Resume while refreshStatus() is in flight: must be ignored and not set _lastResumeRefresh.
+      sub.handleAppResumed();
+      await Future<void>.delayed(Duration.zero);
+      expect(api.billingStatusCalls, 1);
+
+      completer.complete(api.billingStatusResponse);
+      await initFuture;
+      expect(sub.loadingStatus, isFalse);
+
+      // Now that the in-flight refresh finished, a resume triggers one refresh immediately.
+      sub.handleAppResumed();
+      await Future<void>.delayed(Duration.zero);
+      expect(api.billingStatusCalls, 2);
+      sub.dispose();
     });
 
     testWidgets('app resume triggers one refresh and throttles a second resume within 60s', (tester) async {
