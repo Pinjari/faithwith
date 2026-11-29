@@ -1,5 +1,53 @@
 # Project handoff
 
+## 2026-11-30 — Committed per-UID onboarding fix (`5d097c7`) and pushed `main` to GitHub
+
+- **Snapshot**: `main` consolidated (`ai-fallback` `60ecdef` and `package-rename` `e4b1d36` already ancestors; second worktree clean), committed per-UID onboarding isolation (`5d097c7`) plus continuity notes, and pushed `main` to `origin/main` (`git@github.com:Pinjari/faithwith.git`). Zero secrets or ignored config files committed (`mobile/.env.firebase-beta.json` remains gitignored with `"LIVE_CALL": "true"`).
+- **Verified**: `flutter analyze --no-pub` (`No issues found!`), `flutter test --no-pub --reporter compact` (`505/505` passed), `flutter test --no-pub --dart-define=LIVE_CALL=true test/live_call_release_gate_test.dart` (`12/12` passed), `git diff --check` clean, and secret scan clean.
+
+## 2026-11-30 — Enabled `LIVE_CALL=true` in local `.env.firebase-beta.json` and rebuilt Pixel & iPhone
+
+- **Snapshot**: uncommitted changes on `main` (`05c821e` ancestor); gitignored `mobile/.env.firebase-beta.json` updated with `"LIVE_CALL": "true"`; no secrets logged, no commit, push, or Worker deployment.
+- **Why voice chat (Live Talk) was disabled**:
+  - `resolveLiveCallEnabled` (`mobile/lib/core/live_call/live_call_controller.dart`) requires compile-time `LIVE_CALL=true`, and `mobile/.env.firebase-beta.json` omitted `"LIVE_CALL": "true"`.
+  - Separately on the hosted Worker (`backend/src/index.ts`), `isLiveCallPilot` restricts `/v1/live-call/session`, `/v1/live-call/relay`, and `/v1/live-call/continuity` to Firebase UIDs in `LIVE_CALL_TEST_UID` and `LIVE_CALL_PILOT_UIDS` (returning HTTP `404` for unlisted accounts).
+- **Changes made**:
+  - Set `"LIVE_CALL": "true"` in gitignored `mobile/.env.firebase-beta.json` so all local/release builds using `--dart-define-from-file=.env.firebase-beta.json` keep Live Talk enabled unless explicitly disabled. (Kept `LIVE_CALL` default `false` in `live_call_controller.dart` so existing default unit/widget tests remain passing without breaking empty-composer `Send message` assertions.)
+- **Verified**:
+  - `./.tooling/flutter/bin/flutter analyze --no-pub`: `No issues found!`.
+  - `./.tooling/flutter/bin/flutter test --no-pub --reporter compact`: `505/505` passed (`0` failed, `0` skipped).
+  - `./.tooling/flutter/bin/flutter test --no-pub --dart-define=LIVE_CALL=true test/live_call_release_gate_test.dart`: `12/12` passed.
+  - `./.tooling/flutter/bin/flutter build apk --release --no-pub --dart-define-from-file=.env.firebase-beta.json`: `assembleRelease` `25.0s`, installed and launched `app-release.apk` (`61.8MB`) on `Pixel 9 Pro XL`.
+  - `./.tooling/flutter/bin/flutter build ios --simulator --debug --no-pub --dart-define-from-file=.env.firebase-beta.json`: `Xcode build done. 27.8s`, installed and launched `Runner.app` on `iPhone 17` simulator; screenshot confirmed the Live Talk waveform button (`Start voice conversation`) renders in the Home composer.
+- **Pending**: Backend Worker pilot allowlist (`LIVE_CALL_TEST_UID` / `LIVE_CALL_PILOT_UIDS`) remains unchanged; non-pilot UIDs will still receive `404` from `/v1/live-call/*` unless pilot gating is updated on the Worker.
+
+## 2026-11-30 — Scoped onboarding completion and preferences per Firebase UID
+
+- **Snapshot**: uncommitted changes on `main` (`05c821e` ancestor); no push, upload, or deployment.
+- **Root cause**: `AuthGate` scoped `firstUseNoticeStoreProvider` and `voiceContinuityStoreProvider` per `user.uid`, while `onboardingStoreProvider` (`onboarding_complete`, `new_account_offer_pending`, legacy `first_use_notice_seen`) and `onboardingPreferencesStoreProvider` (`onboarding_preferences.json`) remained global per device. Signing in with a new/credential account on a device previously used by another account read the prior global completion marker and skipped `OnboardingStoryFlow` directly into `CompanionScreen`.
+- **Changes made**:
+  - `mobile/lib/core/onboarding.dart`: added `newAccountOfferFileName` parameter to `FileOnboardingStore` (default `'new_account_offer_pending'`).
+  - `mobile/lib/core/auth_gate.dart`: added optional `onboardingStoreBuilder` / `onboardingPreferencesStoreBuilder` hooks and scoped `onboardingStoreProvider` (`onboarding_complete_<uid>`, `new_account_offer_pending_<uid>`, `legacyMarkerNames: ['chat_privacy_v2_<uid>']`) and `onboardingPreferencesStoreProvider` (`onboarding_preferences_<uid>.json`) per `user.uid` inside the signed-in `ProviderScope`.
+  - `mobile/test/auth_gate_test.dart`: updated test helpers and added a multi-account regression test verifying a fresh credential login enters `OnboardingStoryFlow` even when global or other-UID markers exist on disk, returning UIDs and legacy `chat_privacy_v2_<uid>` users land directly in Home.
+- **Verified**:
+  - `./.tooling/flutter/bin/flutter analyze --no-pub`: `No issues found!`.
+  - `./.tooling/flutter/bin/flutter test --no-pub test/auth_gate_test.dart test/onboarding_test.dart`: `23/23` passed.
+  - `./.tooling/flutter/bin/flutter test --no-pub --reporter compact`: `505/505` passed (`0` failed, `0` skipped).
+  - `./.tooling/flutter/bin/flutter build apk --release --no-pub --dart-define-from-file=.env.firebase-beta.json`: `assembleRelease` `25.1s`, installed and launched `app-release.apk` (`61.8MB`) on `Pixel 9 Pro XL` (device screen was locked at capture).
+  - `./.tooling/flutter/bin/flutter build ios --simulator --debug --no-pub --dart-define-from-file=.env.firebase-beta.json`: `Xcode build done. 50.3s`, installed and launched `Runner.app` on `iPhone 17` simulator (currently signed into an existing account with Apple Account prompt open on Home).
+  - `git diff --check`: clean.
+- **Pending**: Live fresh-account login smoke on unlocked Pixel 9 Pro XL / iPhone after signing out or switching to a new UID without `chat_privacy_v2_<uid>`.
+
+## 2026-11-30 — Reached Apple sign-in for the Companion Plus sandbox test
+
+- On the signed-in iPhone 17 simulator, Profile showed Free and the Companion Plus paywall loaded the monthly product at US$15.00. Tapping Subscribe opened Apple's native account sign-in prompt. Left it open for the user to enter the Sandbox Apple Account.
+- RevenueCat's active webhook accepts sandbox and production events. No purchase event appeared during the check. Plus activation and HTTP 200 for a sandbox purchase remain pending. No upload or submission. Notes uncommitted.
+
+## 2026-11-30 — Mapped Companion Plus Monthly in RevenueCat
+
+- In the Faith With project, manually added App Store subscription `companion_plus_monthly` and created `companion_plus` alongside the existing `faith_with_pro` entitlement. Attached only the iOS product to `companion_plus` and verified it in Associated products.
+- Added the product to the App Store slot of `$rc_monthly` in the existing `default` offering. Verified the saved monthly package shows the App Store product and its existing Test Store product. Annual and lifetime packages were left as configured. This resolves the mapping noted below. App Store product review metadata and a sandbox checkout remain pending. No build upload, submission, deployment, or commit.
+
 ## 2026-11-30 — Committed and built iOS 1.0.0+3
 
 - Created local commits `f4aca6b` for the selling flag already running on Worker `f4e8b7a0`, `5a981c7` for the Apple revocation guidance and reviewer email sign-in code, tests and docs, and `05c821e` for the version in `mobile/pubspec.yaml`.
