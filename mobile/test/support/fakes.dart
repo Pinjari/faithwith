@@ -329,8 +329,11 @@ class FakeWorkerApi extends WorkerApi {
     ),
   );
   BillingStatus Function()? refreshBillingHandler;
+  Json Function()? syncCreditsHandler;
+  Object? syncCreditsFailure;
   int billingStatusCalls = 0;
   int billingRefreshCalls = 0;
+  int syncCreditsCalls = 0;
   final List<String> paywallImpressions = [];
   bool deleteAccountCalled = false;
 
@@ -365,6 +368,14 @@ class FakeWorkerApi extends WorkerApi {
   }
 
   @override
+  Future<Json> syncCredits() async {
+    syncCreditsCalls++;
+    if (syncCreditsFailure != null) throw syncCreditsFailure!;
+    if (syncCreditsHandler != null) return syncCreditsHandler!();
+    return const {'usage': null};
+  }
+
+  @override
   Future<Json> deleteAccount() async {
     deleteAccountCalled = true;
     return const {'deleted': true};
@@ -373,12 +384,16 @@ class FakeWorkerApi extends WorkerApi {
 
 class FakeStoreBillingClient implements StoreBillingClient {
   StoreOfferingProduct? product;
+  List<StoreOfferingProduct> creditPacks = const [];
   PurchaseOutcome nextPurchaseOutcome = const PurchaseOutcome.completed();
+  Future<PurchaseOutcome> Function(StoreOfferingProduct product)?
+  purchaseHandler;
   PurchaseOutcome nextRestoreOutcome = const PurchaseOutcome.completed();
   String? storeManagementUrl;
   final List<String> boundUids = [];
   int unbindCalls = 0;
   int fetchProductCalls = 0;
+  int fetchCreditPacksCalls = 0;
   int purchaseCalls = 0;
   int restoreCalls = 0;
   String? currentUid;
@@ -402,8 +417,15 @@ class FakeStoreBillingClient implements StoreBillingClient {
   }
 
   @override
+  Future<List<StoreOfferingProduct>> fetchCreditPacks() async {
+    fetchCreditPacksCalls++;
+    return creditPacks;
+  }
+
+  @override
   Future<PurchaseOutcome> purchase(StoreOfferingProduct product) async {
     purchaseCalls++;
+    if (purchaseHandler != null) return purchaseHandler!(product);
     return nextPurchaseOutcome;
   }
 

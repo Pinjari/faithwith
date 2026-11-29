@@ -121,6 +121,7 @@ abstract class StoreBillingClient {
   Future<void> bindUser(String uid);
   Future<void> unbindUser();
   Future<StoreOfferingProduct?> fetchMonthlyProduct();
+  Future<List<StoreOfferingProduct>> fetchCreditPacks();
   Future<PurchaseOutcome> purchase(StoreOfferingProduct product);
   Future<PurchaseOutcome> restore();
   Future<String?> managementUrl();
@@ -172,6 +173,22 @@ class RevenueCatBillingClient implements StoreBillingClient {
     }
   }
 
+  StoreOfferingProduct? _productFromPackage(Package pkg) {
+    final storeProduct = pkg.storeProduct;
+    if (storeProduct.priceString.trim().isEmpty || storeProduct.price <= 0) {
+      return null;
+    }
+    return StoreOfferingProduct(
+      productId: storeProduct.identifier,
+      price: storeProduct.price,
+      priceString: storeProduct.priceString,
+      currencyCode: storeProduct.currencyCode.toUpperCase(),
+      subscriptionPeriod: storeProduct.subscriptionPeriod,
+      packageIdentifier: pkg.identifier,
+      rawPackage: pkg,
+    );
+  }
+
   @override
   Future<StoreOfferingProduct?> fetchMonthlyProduct() async {
     if (!await _ensureConfigured()) return null;
@@ -184,21 +201,31 @@ class RevenueCatBillingClient implements StoreBillingClient {
           .where((p) => p.packageType == PackageType.monthly)
           .firstOrNull;
       if (pkg == null) return null;
-      final storeProduct = pkg.storeProduct;
-      if (storeProduct.priceString.trim().isEmpty || storeProduct.price <= 0) {
-        return null;
-      }
-      return StoreOfferingProduct(
-        productId: storeProduct.identifier,
-        price: storeProduct.price,
-        priceString: storeProduct.priceString,
-        currencyCode: storeProduct.currencyCode.toUpperCase(),
-        subscriptionPeriod: storeProduct.subscriptionPeriod,
-        packageIdentifier: pkg.identifier,
-        rawPackage: pkg,
-      );
+      return _productFromPackage(pkg);
     } catch (_) {
       return null;
+    }
+  }
+
+  @override
+  Future<List<StoreOfferingProduct>> fetchCreditPacks() async {
+    if (!await _ensureConfigured()) return const [];
+    try {
+      final offerings = await Purchases.getOfferings();
+      final packsOffering = offerings.all['credit_packs'];
+      if (packsOffering == null) return const [];
+      final packs = <StoreOfferingProduct>[];
+      for (final id in const ['small', 'large']) {
+        final pkg = packsOffering.availablePackages
+            .where((p) => p.identifier == id)
+            .firstOrNull;
+        if (pkg == null) continue;
+        final product = _productFromPackage(pkg);
+        if (product != null) packs.add(product);
+      }
+      return List<StoreOfferingProduct>.unmodifiable(packs);
+    } catch (_) {
+      return const [];
     }
   }
 
@@ -394,23 +421,34 @@ class SubscriptionController extends ChangeNotifier {
 
   BillingStatus? _status;
   StoreOfferingProduct? _product;
+  List<StoreOfferingProduct> _creditPacks = const [];
   double? _cachedLaunchPrice;
   bool _loadingProduct = false;
+  bool _loadingCreditPacks = false;
   bool _loadingStatus = false;
   PurchaseUiState _uiState = PurchaseUiState.idle;
   String? _message;
   String? _managementUrl;
   bool _armedFirstChatOffer = false;
   bool _shownFirstChatOffer = false;
+  bool _pendingCreditSyncRetry = false;
+  bool _lowBalanceHintShown = false;
   bool _disposed = false;
 
   BillingStatus? get status => _status;
   StoreOfferingProduct? get product => _product;
+  List<StoreOfferingProduct> get creditPacks => _creditPacks;
   bool get loadingProduct => _loadingProduct;
+  bool get loadingCreditPacks => _loadingCreditPacks;
   bool get loadingStatus => _loadingStatus;
   PurchaseUiState get uiState => _uiState;
   String? get message => _message;
   bool get isPlus => _status?.isPro == true;
+  bool get lowBalanceHintShown => _lowBalanceHintShown;
+  void markLowBalanceHintShown() {
+    _lowBalanceHintShown = true;
+  }
+
   bool get isBusy =>
       _uiState == PurchaseUiState.purchasing ||
       _uiState == PurchaseUiState.pending ||
@@ -460,6 +498,9 @@ class SubscriptionController extends ChangeNotifier {
       await storeClient.bindUser(currentUid);
     } catch (_) {}
     await Future.wait([refreshStatus(), refreshProduct()]);
+    if (_status?.creditsEnabled == true && _creditPacks.isEmpty) {
+      await loadCreditPacks();
+    }
     if (_detectedStorefront != null &&
         _status != null &&
         _status!.storefront != _detectedStorefront) {
@@ -491,11 +532,47 @@ class SubscriptionController extends ChangeNotifier {
     try {
       _status = await worker.billingStatus(storefront: _detectedStorefront);
       await _recordLaunchPriceIfPhaseLaunch();
+      await _retryPendingCreditSyncIfNeeded();
+      if (_status?.creditsEnabled == true &&
+          _creditPacks.isEmpty &&
+          !_loadingCreditPacks) {
+        unawaited(loadCreditPacks());
+      }
     } catch (_) {
       // Keep prior status if offline or transient error.
     } finally {
       _loadingStatus = false;
       _notify();
+    }
+  }
+
+  Future<void> loadCreditPacks() async {
+    if (api == null) return;
+    _loadingCreditPacks = true;
+    _notify();
+    try {
+      if (uid != null) await storeClient.bindUser(uid!);
+      _creditPacks = await storeClient.fetchCreditPacks();
+    } catch (_) {
+      _creditPacks = const [];
+    } finally {
+      _loadingCreditPacks = false;
+      _notify();
+    }
+  }
+
+  Future<void> _retryPendingCreditSyncIfNeeded() async {
+    final worker = api;
+    if (!_pendingCreditSyncRetry || worker == null) return;
+    _pendingCreditSyncRetry = false;
+    try {
+      final result = await worker.syncCredits();
+      final usage = result['usage'];
+      if (usage is Map<String, dynamic>) {
+        updateUsageFromReply(usage);
+      }
+    } catch (_) {
+      // Retry sync once on the next refresh only.
     }
   }
 
@@ -546,28 +623,9 @@ class SubscriptionController extends ChangeNotifier {
     final st = _status;
     if (st == null || usageJson is! Map<String, dynamic>) return;
     final snap = UsageSnapshot.fromJson(usageJson);
-    _status = BillingStatus(
-      sellingEnabled: st.sellingEnabled,
-      pricePhase: st.pricePhase,
-      launchPrices: st.launchPrices,
+    _status = st.copyWith(
       plan: snap.plan,
       isPro: snap.isPro,
-      status: st.status,
-      store: st.store,
-      proExpiresAt: st.proExpiresAt,
-      periodStart: st.periodStart,
-      periodEnd: st.periodEnd,
-      willRenew: st.willRenew,
-      timezone: st.timezone,
-      activeTimezone: st.activeTimezone,
-      safetySuppressed: st.safetySuppressed,
-      safetySuppressedUntil: st.safetySuppressedUntil,
-      paywallSeen: st.paywallSeen,
-      offerEligible: st.offerEligible,
-      firstChatOfferEligible: st.firstChatOfferEligible,
-      verificationDegraded: st.verificationDegraded,
-      freeLimits: st.freeLimits,
-      plusLimits: st.plusLimits,
       usage: snap,
     );
     _notify();
@@ -607,30 +665,9 @@ class SubscriptionController extends ChangeNotifier {
     try {
       await worker.recordPaywallImpression(source: source);
       if (source == 'home_first_chat' && _status != null) {
-        final st = _status!;
-        _status = BillingStatus(
-          sellingEnabled: st.sellingEnabled,
-          pricePhase: st.pricePhase,
-          launchPrices: st.launchPrices,
-          plan: st.plan,
-          isPro: st.isPro,
-          status: st.status,
-          store: st.store,
-          proExpiresAt: st.proExpiresAt,
-          periodStart: st.periodStart,
-          periodEnd: st.periodEnd,
-          willRenew: st.willRenew,
-          timezone: st.timezone,
-          activeTimezone: st.activeTimezone,
-          safetySuppressed: st.safetySuppressed,
-          safetySuppressedUntil: st.safetySuppressedUntil,
+        _status = _status!.copyWith(
           paywallSeen: true,
-          offerEligible: st.offerEligible,
           firstChatOfferEligible: false,
-          verificationDegraded: st.verificationDegraded,
-          freeLimits: st.freeLimits,
-          plusLimits: st.plusLimits,
-          usage: st.usage,
         );
         _notify();
       }
@@ -707,12 +744,79 @@ class SubscriptionController extends ChangeNotifier {
     return ok;
   }
 
+  Future<bool> buyCreditPack(StoreOfferingProduct product) async {
+    if (isBusy) return false;
+    final worker = api;
+    if (worker == null) return false;
+    if (uid != null) await storeClient.bindUser(uid!);
+
+    _uiState = PurchaseUiState.purchasing;
+    _message = null;
+    _notify();
+
+    final outcome = await storeClient.purchase(product);
+    if (outcome.managementUrl != null) _managementUrl = outcome.managementUrl;
+
+    switch (outcome.kind) {
+      case PurchaseOutcomeKind.cancelled:
+        _uiState = PurchaseUiState.idle;
+        _message = null;
+        _notify();
+        return false;
+      case PurchaseOutcomeKind.pending:
+        _uiState = PurchaseUiState.pending;
+        _message =
+            outcome.message ??
+            'Your purchase is pending store confirmation. Your credits will appear once settled.';
+        _notify();
+        return false;
+      case PurchaseOutcomeKind.alreadyInProgress:
+        _uiState = PurchaseUiState.pending;
+        _message = 'A purchase is already in progress.';
+        _notify();
+        return false;
+      case PurchaseOutcomeKind.error:
+        _uiState = PurchaseUiState.error;
+        _message =
+            outcome.message ?? 'Could not complete purchase. Please try again.';
+        _notify();
+        return false;
+      case PurchaseOutcomeKind.completed:
+        _uiState = PurchaseUiState.awaitingVerification;
+        _message = 'Adding your credits…';
+        _notify();
+        try {
+          final result = await worker.syncCredits();
+          final usage = result['usage'];
+          if (usage is! Map<String, dynamic>) {
+            throw const FormatException('Missing usage in credit sync.');
+          }
+          updateUsageFromReply(usage);
+          _pendingCreditSyncRetry = false;
+          _uiState = PurchaseUiState.idle;
+          _message = null;
+          _notify();
+          return true;
+        } catch (_) {
+          _pendingCreditSyncRetry = true;
+          _uiState = PurchaseUiState.idle;
+          _message = 'Purchase received. Your credits will appear shortly.';
+          _notify();
+          return false;
+        }
+    }
+  }
+
   Future<void> prepareForSignOut() async {
     _status = null;
     _product = null;
+    _creditPacks = const [];
+    _loadingCreditPacks = false;
     _managementUrl = null;
     _armedFirstChatOffer = false;
     _shownFirstChatOffer = false;
+    _pendingCreditSyncRetry = false;
+    _lowBalanceHintShown = false;
     _uiState = PurchaseUiState.idle;
     _message = null;
     try {
@@ -733,6 +837,7 @@ class SubscriptionController extends ChangeNotifier {
         currencyCode: _product?.currencyCode,
       );
       _status = refreshed;
+      await _retryPendingCreditSyncIfNeeded();
       if (refreshed.isPro) {
         _uiState = PurchaseUiState.idle;
         _message = null;
