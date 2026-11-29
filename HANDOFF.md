@@ -1,11 +1,28 @@
 # Project handoff
 
+## 2026-11-29 — iOS App Store release fixes & 1.0.0+1 IPA build
+
+- **Snapshot**: `main` at `4910c7b` (`iOS release fixes: Apple token revocation, sign-in layout, iPhone portrait, 1.0.0`); `backend/` untouched; `mobile/.env.firebase-beta.json` remains gitignored (`REVENUECAT_IOS_API_KEY` set with `appl_` key, `ENABLE_APPLE_SIGN_IN: true`, no `LIVE_CALL`); zero secrets logged or committed; no GitHub push or App Store Connect upload.
+- **Changes made**:
+  - `mobile/lib/core/auth_gate.dart`, `mobile/lib/core/worker_api.dart`, `mobile/lib/features/profile_screen.dart`: extracted `_ensureGoogleInitialized()`, re-authenticated Apple/Google users before deletion (`AccountDeleteReauthException` shows `"Account not deleted. Please sign in again to confirm."`), called `api.deleteAccount()`, revoked Apple authorization token (`revokeTokenWithAuthorizationCode`), deleted Firebase user cleanly, and called `_signOut()`; enabled `ENABLE_APPLE_SIGN_IN` by default; on iOS (`defaultTargetPlatform == TargetPlatform.iOS`) placed `"Continue with Apple"` (with `Icons.apple` and light/dark Apple contrast) above `"Continue with Google"` at matching width (full width, max 320) and height (`>= 48`) with tappable Terms of Use and Privacy Policy links (`launchUrl` external); defaulted `FIREBASE_PROJECT_ID` to `faith-with-production`.
+  - `mobile/lib/main.dart`, `mobile/lib/core/auth_gate.dart`: replaced user-visible `"beta"` sign-in/setup strings; locked `SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp])`.
+  - `mobile/ios/Runner.xcodeproj/project.pbxproj`, `mobile/ios/Runner/Info.plist`, `mobile/pubspec.yaml`: set `TARGETED_DEVICE_FAMILY = 1`, portrait-only `UISupportedInterfaceOrientations`, removed `UISupportedInterfaceOrientations~ipad`, added `ITSAppUsesNonExemptEncryption = false`, updated `NSMicrophoneUsageDescription`, bumped version to `1.0.0+1`.
+  - `mobile/lib/features/first_use_notice_card.dart`, `mobile/lib/features/settings_screen.dart`, `mobile/lib/features/profile_screen.dart`: named Google's Gemini AI service (with Anthropic or OpenAI backup) in first-use consent and Chat privacy dialog; added `Privacy Policy` and `Terms of Use` rows in Profile using `externalUrlLauncherProvider`.
+  - Tests: added `mobile/test/auth_gate_test.dart` and expanded `mobile/test/companion_plus_test.dart` and `mobile/test/first_use_notice_test.dart`.
+- **Verified**:
+  - `plutil -lint ios/Runner/Info.plist`: `OK`.
+  - `./.tooling/flutter/bin/flutter analyze`: `No issues found!`.
+  - `./.tooling/flutter/bin/flutter test`: `491/491` passed (`0` failed, `0` skipped).
+  - `./.tooling/flutter/bin/flutter build ipa --release --dart-define-from-file=.env.firebase-beta.json`: built `mobile/build/ios/archive/Runner.xcarchive` (230.1 MB) and `mobile/build/ios/ipa/Faith With.ipa` (35.6 MB).
+  - `plutil -p build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app/Info.plist`: verified `CFBundleIdentifier = com.niyatway.biblecompanion`, `CFBundleShortVersionString = 1.0.0`, `CFBundleVersion = 1`, `UIDeviceFamily = [1]`, `UISupportedInterfaceOrientations = [UIInterfaceOrientationPortrait]`, `ITSAppUsesNonExemptEncryption = false`.
+- **Next**: User to upload `mobile/build/ios/archive/Runner.xcarchive` via Xcode Organizer → Distribute App → App Store Connect, finish App Store Connect Paid Apps Agreement / RevenueCat `.p8` check, and enable `PAYWALL_SELLING_ENABLED` before submission deploy.
+
 ## 2026-11-29 — Deployed the App Review backend
 
 - Deployed local `main` to `christian-companion-api`. Backend commit `2a93a35` enables sandbox purchases and leaves paywall selling disabled. The backend deploy created `26f4e713-2c94-4f7d-9bfd-e333d135bcda`. After RevenueCat setup, production serves `be8b41c2-6e80-4dfc-8ff4-433ea196d6ea` at 100%. Pre-release Worker rollback reference: `90cbde83-69a0-4dca-864a-7badac07e09c`.
 - Applied production D1 migrations `0006_voice_continuity.sql`, `0007_companion_plus.sql`, `0008_plus_storefront_limits.sql`, `0010_llm_fallback.sql`, `0011_llm_routing_policy.sql`, and `0012_live_routing_policy.sql`. Pre-migration Time Travel bookmark: `00000056-00000000-00005132-dc5e19b7092abc1280822254d7b99424`.
 - Typecheck, all 80 backend tests, and Wrangler dry run passed. Production health returned 200. Account deletion information, privacy, and terms returned 200 HTML. Anonymous billing status and account deletion returned 401. Signed-in iPhone simulator Chat returned 200. The anonymous RevenueCat webhook returned 503 before configuration and 401 on recheck after the user replaced the misnamed bindings and updated the integration.
-- Authenticated RevenueCat event delivery and a sandbox purchase remain unverified. The known npm audit finding remains unresolved. Enable paywall selling in `backend/wrangler.jsonc` and deploy before App Store submission. Continuity changes are committed locally with this entry. No GitHub push.
+- After RevenueCat sent its dashboard test event, the user saw HTTP 200 in RevenueCat and the production Worker tail independently captured `POST /webhooks/revenuecat` HTTP 200. The tail was stopped. The test confirms authenticated delivery. An Apple sandbox purchase and Plus entitlement activation remain unverified. The Profile upgrade button requires paywall selling to be enabled. Enable it in `backend/wrangler.jsonc` and deploy before App Store submission. The known npm audit finding remains unresolved. The deployment notes were committed in `03f06fb`. This webhook verification update is uncommitted. No GitHub push.
 
 ## 2026-11-29 — Added Faith With privacy policy and terms pages
 
