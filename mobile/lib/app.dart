@@ -8,6 +8,7 @@ import 'core/motion.dart';
 import 'core/navigation.dart';
 import 'core/onboarding.dart';
 import 'core/onboarding_preferences.dart';
+import 'core/subscription.dart';
 import 'core/theme.dart';
 import 'core/worker_api.dart';
 import 'features/companion_screen.dart';
@@ -46,17 +47,31 @@ class _Home extends ConsumerStatefulWidget {
   ConsumerState<_Home> createState() => _HomeState();
 }
 
-class _HomeState extends ConsumerState<_Home> {
+class _HomeState extends ConsumerState<_Home> with WidgetsBindingObserver {
   bool _onboardingDoneLocal = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // A queued preference sync from an offline first run is retried quietly
     // once per launch; the local record is already saved either way.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(ref.read(onboardingSyncServiceProvider).flush());
     });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      ref.read(subscriptionControllerProvider).handleAppResumed();
+    }
   }
 
   @override

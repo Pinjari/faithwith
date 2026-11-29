@@ -49,6 +49,8 @@ class CreditBalance {
     this.bonusRemaining = 0,
     this.planResetAt,
     this.dailyCapResetAt,
+    this.costText,
+    this.costMedia,
   });
 
   final int totalAvailable;
@@ -59,6 +61,8 @@ class CreditBalance {
   final int bonusRemaining;
   final DateTime? planResetAt;
   final DateTime? dailyCapResetAt;
+  final int? costText;
+  final int? costMedia;
 
   factory CreditBalance.fromJson(Json json) => CreditBalance(
     totalAvailable: (json['totalAvailable'] as num?)?.toInt() ?? 0,
@@ -69,6 +73,9 @@ class CreditBalance {
     bonusRemaining: (json['bonusRemaining'] as num?)?.toInt() ?? 0,
     planResetAt: parseServerTimestamp(json['planResetAt'] ?? json['resetAt']),
     dailyCapResetAt: parseServerTimestamp(json['dailyCapResetAt']),
+    costText: (json['costText'] as num? ?? json['textCost'] as num?)?.toInt(),
+    costMedia:
+        (json['costMedia'] as num? ?? json['mediaCost'] as num?)?.toInt(),
   );
 }
 
@@ -257,6 +264,7 @@ class BillingStatus {
     this.creditPacks = const [],
     this.plusWeeklyCredits,
     this.plusDailyCapCredits,
+    this.textCreditCost,
     this.mediaCreditCost,
   });
 
@@ -287,6 +295,7 @@ class BillingStatus {
   final List<CreditPackInfo> creditPacks;
   final int? plusWeeklyCredits;
   final int? plusDailyCapCredits;
+  final int? textCreditCost;
   final int? mediaCreditCost;
 
   BillingStatus copyWith({
@@ -324,6 +333,7 @@ class BillingStatus {
     creditPacks: creditPacks,
     plusWeeklyCredits: plusWeeklyCredits,
     plusDailyCapCredits: plusDailyCapCredits,
+    textCreditCost: textCreditCost,
     mediaCreditCost: mediaCreditCost,
   );
 
@@ -393,6 +403,10 @@ class BillingStatus {
       plusDailyCapCredits:
           (creditConfig?['plusDailyCapCredits'] as num? ??
                   plusJson?['dailyCapCredits'] as num?)
+              ?.toInt(),
+      textCreditCost:
+          (creditConfig?['textCost'] as num? ??
+                  creditConfig?['textCreditCost'] as num?)
               ?.toInt(),
       mediaCreditCost:
           (creditConfig?['mediaCost'] as num? ??

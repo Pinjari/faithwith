@@ -410,7 +410,8 @@ class SubscriptionController extends ChangeNotifier {
     required this.launchPriceStore,
     required this.onboardingStore,
     required this.readTimezone,
-  });
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now;
 
   final WorkerApi? api;
   final String? uid;
@@ -418,6 +419,7 @@ class SubscriptionController extends ChangeNotifier {
   final LaunchPriceStore launchPriceStore;
   final OnboardingStore onboardingStore;
   final Future<String?> Function() readTimezone;
+  final DateTime Function() _now;
 
   BillingStatus? _status;
   StoreOfferingProduct? _product;
@@ -434,6 +436,8 @@ class SubscriptionController extends ChangeNotifier {
   bool _pendingCreditSyncRetry = false;
   bool _lowBalanceHintShown = false;
   bool _disposed = false;
+  Timer? _resetTimer;
+  DateTime? _lastResumeRefresh;
 
   BillingStatus? get status => _status;
   StoreOfferingProduct? get product => _product;
@@ -541,6 +545,7 @@ class SubscriptionController extends ChangeNotifier {
     } catch (_) {
       // Keep prior status if offline or transient error.
     } finally {
+      _scheduleResetRefresh(_status?.usage?.credits);
       _loadingStatus = false;
       _notify();
     }
@@ -622,12 +627,23 @@ class SubscriptionController extends ChangeNotifier {
   void updateUsageFromReply(Object? usageJson) {
     final st = _status;
     if (st == null || usageJson is! Map<String, dynamic>) return;
-    final snap = UsageSnapshot.fromJson(usageJson);
+    updateUsageSnapshot(UsageSnapshot.fromJson(usageJson));
+  }
+
+  /// Applies a pre-parsed [UsageSnapshot] to the current status.
+  ///
+  /// Shared by [updateUsageFromReply] (from JSON) and direct
+  /// [QuotaExceededException.usage] propagation so out-of-credits errors
+  /// update the balance immediately without re-serializing.
+  void updateUsageSnapshot(UsageSnapshot snap) {
+    final st = _status;
+    if (st == null) return;
     _status = st.copyWith(
       plan: snap.plan,
       isPro: snap.isPro,
       usage: snap,
     );
+    _scheduleResetRefresh(snap.credits);
     _notify();
   }
 
@@ -823,6 +839,9 @@ class SubscriptionController extends ChangeNotifier {
     _shownFirstChatOffer = false;
     _pendingCreditSyncRetry = false;
     _lowBalanceHintShown = false;
+    _resetTimer?.cancel();
+    _resetTimer = null;
+    _lastResumeRefresh = null;
     _uiState = PurchaseUiState.idle;
     _message = null;
     try {
@@ -843,6 +862,7 @@ class SubscriptionController extends ChangeNotifier {
         currencyCode: _product?.currencyCode,
       );
       _status = refreshed;
+      _scheduleResetRefresh(_status?.usage?.credits);
       await _retryPendingCreditSyncIfNeeded();
       if (refreshed.isPro) {
         _uiState = PurchaseUiState.idle;
@@ -866,8 +886,50 @@ class SubscriptionController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _resetTimer?.cancel();
     _disposed = true;
     super.dispose();
+  }
+
+  /// Called when the app returns to [AppLifecycleState.resumed].
+  ///
+  /// Refreshes billing status at most once every 60 seconds and only
+  /// when signed in. No UI or paywall is shown.
+  void handleAppResumed() {
+    if (_disposed || api == null || uid == null) return;
+    final now = _now();
+    if (_lastResumeRefresh != null &&
+        now.difference(_lastResumeRefresh!) < const Duration(seconds: 60)) {
+      return;
+    }
+    _lastResumeRefresh = now;
+    unawaited(refreshStatus());
+  }
+
+  /// Schedules a single [Timer] to call [refreshStatus] 5 seconds after the
+  /// earliest of [planResetAt] / [dailyCapResetAt] when that reset is within
+  /// 24 hours. Cancels and replaces any existing timer on each update.
+  void _scheduleResetRefresh(CreditBalance? credits) {
+    _resetTimer?.cancel();
+    _resetTimer = null;
+    if (_disposed || credits == null) return;
+    final now = _now();
+    final horizon = now.add(const Duration(hours: 24));
+    DateTime? earliest;
+    final plan = credits.planResetAt;
+    if (plan != null && plan.isAfter(now) && !plan.isAfter(horizon)) {
+      earliest = plan;
+    }
+    final cap = credits.dailyCapResetAt;
+    if (cap != null && cap.isAfter(now) && !cap.isAfter(horizon)) {
+      if (earliest == null || cap.isBefore(earliest)) earliest = cap;
+    }
+    if (earliest == null) return;
+    final delay = earliest.difference(now) + const Duration(seconds: 5);
+    if (delay.isNegative) return;
+    _resetTimer = Timer(delay, () {
+      if (!_disposed) unawaited(refreshStatus());
+    });
   }
 }
 
