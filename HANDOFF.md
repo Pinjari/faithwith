@@ -1,5 +1,22 @@
 # Project handoff
 
+## 2026-11-30 — Implemented server credits & pack billing behind `CREDITS_ENABLED` (`credits-v1.1`)
+
+- **Snapshot**: branch `credits-v1.1` (extending Flutter credits commit `9ce5736`); code/test/doc commits `e050ad6`, `14a6b0a`, `d043803`, `e45ee41`, `a90b95e`; `mobile/` untouched; no remote push, no `wrangler d1 migrations apply --remote`, and no deployment.
+- **User request & objective**: Replace per-message daily/monthly turn counters with a credit system and non-renewing credit pack sync/webhook handling in `backend/`, gated behind `CREDITS_ENABLED` (default `"false"`), preserving byte-for-byte 1.0 behavior when off.
+- **Changes made**:
+  - `backend/migrations/0014_credits.sql` (`e050ad6`): additive schema adding `credit_balances`, `credit_ledger` (with `(user_id, bucket, period_key)` index), and `credit_pack_grants`.
+  - `backend/wrangler.jsonc`, `backend/.dev.vars.example`, `backend/src/services/quota.ts`, `backend/src/services/telemetry.ts`, `backend/src/services/credits.ts`, `backend/src/services/billing.ts` (`14a6b0a`): added credit/pack config vars (`CREDITS_ENABLED="false"`, `FREE_DAILY_CREDITS="3"`, `PLUS_WEEKLY_CREDITS="140"`, `PLUS_DAILY_CREDIT_CAP="40"`, `CREDIT_COST_TEXT="1"`, `CREDIT_COST_MEDIA="2"`, `PACK_SMALL_FREE="60"`, `PACK_SMALL_PLUS="100"`, `PACK_LARGE_FREE="180"`, `PACK_LARGE_PLUS="300"`, `PACK_SMALL_PRODUCT_ID="faithwith_credits_small"`, `PACK_LARGE_PRODUCT_ID="faithwith_credits_large"`), implemented `readCredits`, `buildCreditUsageSnapshot`, atomic `spendCreditsAtomic` (plan before bonus, Free local day, Plus 7-day `plus_anchor_at` week + local-day cap, anchor clear/reset on lapse), idempotent `refundCreditsAtomic`, `grantPackPurchaseAtomic` / `revokePackGrantAtomic`, RevenueCat `non_subscriptions` schema + `syncCreditPacksForUser`, and webhook `NON_RENEWING_PURCHASE` / pack refund (`REFUND`, `CANCELLATION` with `CUSTOMER_SUPPORT`) handling (without altering Plus entitlement on pack refunds).
+  - `backend/src/index.ts` (`d043803`): added `Env` vars, wired `CREDITS_ENABLED` into `/v1/chat`, `/v1/voice`, `/v1/vision` (preserving pre-quota crisis/starter exemptions, over-quota safety screen, 429 `credits_exhausted` body with `packsAvailable: true`, legacy `usage` fields, and `refundCreditsAtomic` on crisis/failures), added `creditsEnabled`/`creditPacks`/`creditConfig` to `/v1/billing/status`, added `POST /v1/billing/credits/sync`, and cleared `credit_ledger`/`credit_pack_grants`/`credit_balances` on `DELETE /v1/account`.
+  - `backend/test/credits.test.mjs`, `backend/test/billing.test.mjs` (`e45ee41`): added 6 tests in `credits.test.mjs` (using `node:test` + `node:sqlite` matching the repo suite) and extended `DELETE /v1/account` assertions in `billing.test.mjs`.
+  - `docs/05_API_SPEC.md` (`a90b95e`): documented `usage.credits`, legacy field mapping, `GET /v1/billing/status` additions, 429 `credits_exhausted` payload, `POST /v1/billing/credits/sync`, pack webhook purchase/refund rules, and account deletion cleanup.
+- **Verified**:
+  - `npm run typecheck` (in `backend/`, including `wrangler types`): passed (`0` errors).
+  - `npm test` (in `backend/`): `86/86` passed (`0` failed, `0` skipped; all 80 existing tests + 6 new tests in `backend/test/credits.test.mjs`).
+- **Pending / Notes**:
+  - Remote D1 migration (`0014_credits.sql`) and Worker deployment are intentionally unexecuted; `CREDITS_ENABLED` defaults to `"false"` until flipped after migration.
+
+
 ## 2026-11-30 — Implemented credits UI and credit pack billing in Flutter (`credits-v1.1`)
 
 - **Snapshot**: branch `credits-v1.1` created from `main` (`68a1130`); HEAD at `d7c187d` prior to this continuity commit; working tree clean under `mobile/`; `backend/` untouched; no push, build, IPA, or version bump.
