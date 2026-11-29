@@ -1,5 +1,15 @@
 # Project handoff
 
+## 2026-11-30 — Fixed Flutter credits sync gaps and added one-time credits intro card (`credits-v1.1`)
+- **Snapshot**: branch `credits-v1.1`, local commits `09bcbd9`, `3169054`, `767f83e` (extending `f5203d2`); `backend/` untouched; no push, build, or deploy.
+- **Changes made**:
+  - `mobile/lib/core/worker_api.dart`, `mobile/lib/core/subscription.dart`, `mobile/lib/app.dart` (`09bcbd9`): added `SubscriptionController.updateUsageSnapshot(UsageSnapshot)` (shared with `updateUsageFromReply`), optional `costText`/`costMedia` parsing on `CreditBalance` and `textCreditCost` on `BillingStatus`, `WidgetsBindingObserver` in `_HomeState` calling `SubscriptionController.handleAppResumed()` on `AppLifecycleState.resumed` (throttled to at most once per 60s, signed-in only, no UI/paywall), and `_scheduleResetRefresh` scheduling a single `Timer` 5s after the earliest future `planResetAt`/`dailyCapResetAt` within 24h (cancelled/replaced on updates, sign-out, and `dispose()`).
+  - `mobile/lib/core/credits_intro.dart`, `mobile/lib/features/credits_intro_card.dart`, `mobile/lib/core/auth_gate.dart`, `mobile/lib/features/companion_screen.dart` (`3169054`): updated `QuotaExceededException` handling in text chat (`_request`) and voice/photo (`_showMediaOrApiError`) to call `updateUsageSnapshot` immediately; added per-UID `CreditsIntroStore` (`credits_intro_seen_<uid>`) and `CreditsIntroCard` at the top of Chat with Free/Plus copy using real `planLimit`/`dailyCapLimit`/`costText`/`costMedia` values when present, hidden when dismissed, `safetySuppressed`, crisis reply on screen, signed out, or `credits == null` (checking status/credits before reading `creditsIntroSeenProvider` so non-credits/offline flows never touch disk/timeout timers).
+  - `mobile/test/credits_test.dart` (`767f83e`): added 4 tests covering 429 usage updates (text and voice), lifecycle resume refresh + 60s throttle, `fakeAsync` reset timer firing/replacement/dispose, and `CreditsIntroCard` Free/Plus/custom numbers/dismiss/safety-suppression/null-credits/crisis behavior (`21/21` in `credits_test.dart`).
+- **Verified**:
+  - `./.tooling/flutter/bin/flutter analyze`: `No issues found!` (`0` issues).
+  - `./.tooling/flutter/bin/flutter test --reporter compact`: `526/526` passed (`0` failed, `0` skipped; includes `21/21` in `test/credits_test.dart`).
+
 ## 2026-11-30 — Deployed additive Live Talk pilot access and prepared email welcome credits
 - Deployed Worker `f4fcc0b6-bb88-40b0-af08-a9f112005371` from `credits-v1.1` with a separate pilot secret. Verified all three pilot bindings by name, credits off and health 200. Typecheck, 86 tests and dry run passed before deployment. Live Talk relay events reached the Worker without the earlier 404. Audio confirmation pending.
 - The app started Live Talk and the tail showed session HTTP 200. The user reported no spoken reply. Tail closed. Audio response remains unresolved.
