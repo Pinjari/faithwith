@@ -2,6 +2,9 @@
 FIREBASE_PROJECT_ID=
 GEMINI_API_KEY=
 CF_AIG_TOKEN=
+# Optional comma-separated Firebase UIDs, in addition to LIVE_CALL_TEST_UID.
+# Set real values as a hosted Worker secret.
+LIVE_CALL_PILOT_UIDS=
 # Set ANTHROPIC_API_KEY as a Wrangler secret for hosted Workers. Never add its value here.
 AI_PRIMARY=gemini
 AI_FALLBACK=anthropic

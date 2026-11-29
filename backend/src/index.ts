@@ -39,7 +39,8 @@ export type Env = {
   FIREBASE_PROJECT_ID?: string; GEMINI_API_KEY: string; CF_AIG_TOKEN?: string; ANTHROPIC_API_KEY?: string;
   OPENAI_API_KEY?: string;
   MODEL_FAST?: string; MODEL_DEEP?: string;
-  LIVE_CALL_MODEL?: string; LIVE_CALL_TEST_UID?: string; LIVE_CALL_MANUAL_ACTIVITY?: string;
+  LIVE_CALL_MODEL?: string; LIVE_CALL_TEST_UID?: string; LIVE_CALL_PILOT_UIDS?: string;
+  LIVE_CALL_MANUAL_ACTIVITY?: string;
   FREE_DAILY_TEXT_LIMIT?: string; FREE_MONTHLY_TEXT_LIMIT?: string;
   FREE_DAILY_MEDIA_LIMIT?: string; FREE_MONTHLY_MEDIA_LIMIT?: string;
   FREE_ACTIVE_PRAYER_LIMIT?: string;
@@ -708,11 +709,34 @@ const continuityRequest = z.object({
   continuity: z.object({ resumeId: z.string().uuid().optional(), capture: z.boolean().optional() }).strict(),
 }).strict();
 
+function isLiveCallPilot(c: Ctx) {
+  const uid = c.get('uid');
+  const { LIVE_CALL_TEST_UID, LIVE_CALL_PILOT_UIDS } = c.env;
+  return Boolean(uid) && (uid === LIVE_CALL_TEST_UID ||
+    LIVE_CALL_PILOT_UIDS?.split(',').some(entry => entry.trim() === uid) === true);
+}
+
 function requireLiveCallPilot(c: Ctx) {
-  const { LIVE_CALL_MODEL, LIVE_CALL_TEST_UID } = c.env;
-  if (!LIVE_CALL_MODEL || !LIVE_CALL_TEST_UID || c.get('uid') !== LIVE_CALL_TEST_UID)
+  const { LIVE_CALL_MODEL } = c.env;
+  if (!LIVE_CALL_MODEL || !isLiveCallPilot(c))
     throw new HTTPException(404, { message: 'Live Call unavailable' });
   return LIVE_CALL_MODEL;
+}
+
+async function reserveLiveCallStart(c: Ctx, uid: string) {
+  const day = new Date().toISOString().slice(0, 10);
+  const { DB } = c.env;
+  const [, reservation] = await DB.batch([
+    ensureUser(DB, uid),
+    DB.prepare(`INSERT INTO live_call_usage (user_id, usage_date, starts) VALUES (?, ?, 1)
+      ON CONFLICT(user_id, usage_date) DO UPDATE SET starts=starts+1 WHERE starts<10
+      RETURNING starts`).bind(uid, day),
+  ]);
+  if (!reservation.results.length) {
+    const reset = Date.parse(day) + 86_400_000;
+    throw new ApiError(429, 'Daily Live Talk limit reached', { code: 'live_call_quota' },
+      { 'Retry-After': String(Math.max(1, Math.ceil((reset - Date.now()) / 1000))) });
+  }
 }
 app.use(voiceMemory, async (c, next) => { requireLiveCallPilot(c); await next(); });
 app.use(voiceMemory + '/*', async (c, next) => { requireLiveCallPilot(c); await next(); });
@@ -785,6 +809,7 @@ app.post('/v1/live-call/reviewed-follow-up', async c => {
   if (!starter || new Set(earlierReplies).size !== 4 ||
     !earlierReplies.every(reply => starter.variants.includes(reply)))
     throw new HTTPException(400, { message: 'Invalid reviewed reply history' });
+  await reserveLiveCallStart(c, c.get('uid'));
   const signal = AbortSignal.any([c.get('requestSignal'), AbortSignal.timeout(12000)]);
   const { reply } = await generateReply(c.env, {
     message: starter.question, language: 'en', denomination: 'general',
@@ -799,7 +824,7 @@ app.post('/v1/live-call/reviewed-follow-up', async c => {
 });
 
 app.get('/v1/live-call/relay', async c => {
-  if (!c.env.LIVE_CALL_TEST_UID || c.get('uid') !== c.env.LIVE_CALL_TEST_UID)
+  if (!isLiveCallPilot(c))
     throw new HTTPException(404, { message: 'Live Call unavailable' });
   if (c.req.header('Upgrade')?.toLowerCase() !== 'websocket')
     throw new HTTPException(426, { message: 'WebSocket upgrade required' });
@@ -809,6 +834,7 @@ app.get('/v1/live-call/relay', async c => {
     throw new HTTPException(400, { message: 'Unsupported Live Call voice' });
   const profile = await c.env.DB.prepare('SELECT preferred_language FROM users WHERE id=?')
     .bind(c.get('uid')).first<{ preferred_language: string }>();
+  await reserveLiveCallStart(c, c.get('uid'));
   return liveRelay(c.env, c.get('requestSignal'), voice.data, profile?.preferred_language);
 });
 
@@ -824,6 +850,7 @@ app.post('/v1/live-call/session', async c => {
     throw new HTTPException(400, { message: 'Unsupported Live Call voice' });
   const options = (await c.req.text()).trim() ? (await body(c, continuityRequest)).continuity : undefined;
   const uid = c.get('uid');
+  await reserveLiveCallStart(c, uid);
   const [previous, userPref] = await Promise.all([
     options?.resumeId ? DB.prepare(`UPDATE voice_continuity SET resume_id=NULL
       WHERE user_id=? AND resume_id=? AND updated_at>? RETURNING exchange_json`)
@@ -1409,6 +1436,7 @@ export default {
         SELECT rowid FROM telemetry_events WHERE created_at < datetime('now','-90 days') ORDER BY created_at LIMIT 1000)`),
       DB.prepare("UPDATE conversations SET safety_until=NULL WHERE safety_until <= datetime('now')"),
       DB.prepare("UPDATE users SET safety_suppressed_until=NULL WHERE safety_suppressed_until <= datetime('now')"),
+      DB.prepare("DELETE FROM live_call_usage WHERE usage_date < date('now')"),
       DB.prepare(`UPDATE voice_continuity SET exchange_json=NULL, resume_id=NULL, updated_at=NULL
         WHERE updated_at<=?`).bind(Date.now() - voiceMemoryTtl),
     ]);

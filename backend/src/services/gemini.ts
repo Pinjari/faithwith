@@ -422,6 +422,11 @@ function citesScripture(prose: string): boolean {
   return false;
 }
 
+export function isUnsafeLiveSpeech(prose: string): boolean {
+  const normalized = prose.normalize('NFKC');
+  return unsafeVoice.test(normalized) || citesScripture(normalized);
+}
+
 export type ProseReason = 'scripture_reference' | 'divine_impersonation' | 'unretrieved_citation' | 'invalid_response' | 'ai_brand';
 
 // shortcut: literal brands and direct self-attribution only; the prompt covers other phrasing.

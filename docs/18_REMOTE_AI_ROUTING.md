@@ -25,7 +25,24 @@ ON CONFLICT(id) DO UPDATE SET targets_json = excluded.targets_json;
 
 ## Live Talk handoff for Flutter
 
-Open `GET /v1/live-call/relay` as a WebSocket with the existing Firebase bearer token in the upgrade request. The relay uses the existing Live Talk pilot account restriction. Older app builds can keep using `POST /v1/live-call/session` and the direct Gemini transport.
+Open `GET /v1/live-call/relay` as a WebSocket with the existing Firebase bearer token in the upgrade request. Live Talk checks the authenticated Firebase UID across devices. Keep the existing `LIVE_CALL_TEST_UID` secret and use the optional comma-separated `LIVE_CALL_PILOT_UIDS` secret to admit additional pilot accounts. Older app builds can keep using `POST /v1/live-call/session` and the direct Gemini transport.
+
+Apply migration `0013_live_call_usage.sql` before deploying the new Worker. Each
+Firebase account has ten upstream voice starts per UTC day across relay
+connections, direct credentials, and generated reviewed follow-ups. Failed
+upstream starts also count. The relay caps each connection at five minutes.
+The database stores the UID, date, and count. Daily cleanup removes earlier
+days, and account deletion removes the account's usage rows.
+
+The relay checks user transcripts for known crisis and medical emergency
+patterns. It buffers up to 20 seconds of reply audio in memory and releases it
+after a completed turn with a screened user transcript and an assistant
+transcript that passes the spoken checks. It withholds audio when either
+transcript is missing or a check fails. The relay does not persist recordings
+or transcripts. Voice still goes to the configured provider. The legacy direct
+route relies on client-side safety checks, so keep it restricted to the pilot.
+The transcript checks have limited language and phrase coverage and require
+live provider acceptance before a public rollout.
 
 ### Socket contract
 
@@ -34,6 +51,7 @@ Open `GET /v1/live-call/relay` as a WebSocket with the existing Firebase bearer 
 - Send microphone audio as binary mono PCM16LE at 16 kHz. Each frame must have an even byte length and contain at most 32,000 bytes. Play incoming binary mono PCM16LE at 24 kHz. Audio frames belong to the currently streaming reply. On `turn.interrupted`, clear its queued playback before handling further audio.
 - The server emits `turn.started` when it accepts a new activity, followed by zero or more `transcript` events. Turn events carry a session-scoped `turnId`. Transcript events add `role` of `user` or `assistant`, `text`, and `final`. Append non-final deltas and replace accumulated text when final is true. User captions can arrive after the reply and should be associated by turn ID. Gemini does not expose input transcript turn IDs, so association uses the most recent input activity.
 - `turn.completed` marks the end of provider output. Playback can continue from the local queue. `turn.interrupted` also applies to completed turns whose audio is still queued. The Worker drops subsequent audio from an interrupted turn. OpenAI receives a truncation request using the reported playback position. Gemini uses its native activity interruption.
+- `safety.stop` ends the call and discards the queued reply. When it includes `guidance`, the client shows that guidance without submitting the transcript for a second lookup.
 - `error` carries `code` and a user-facing `message`, then the socket closes. If every provider fails setup, the upgrade returns HTTP 503. An upstream failure after `ready` ends the session, and reconnecting selects a new provider without replaying audio. Existing consent and saved-call continuity endpoints remain available. The relay itself starts a fresh conversation on each connection.
 
 ### Configure voice routing

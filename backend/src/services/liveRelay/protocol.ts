@@ -10,6 +10,8 @@ export type Turn = {
   id: string;
   audioBytes: number;
   playingBytes: number;
+  pendingAudio: Uint8Array[];
+  userScreened: boolean;
   interrupted: boolean;
   completed: boolean;
   captions: Partial<Record<'user' | 'assistant', string>>;

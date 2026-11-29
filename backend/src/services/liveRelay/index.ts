@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import type { Env } from '../../index';
+import { crisisReply, isUnsafeLiveSpeech, medicalEmergencyReply } from '../gemini';
 import { liveCallInstruction, liveCallVoice } from '../liveCall';
 import { geminiVoice } from './gemini';
 import { openAiVoice } from './openai';
@@ -8,6 +9,7 @@ import { clientControl, readEvent, type Relay, type Turn, type VoiceProvider } f
 
 const sessionMs = 300_000;
 const frameBytes = 32_000;
+const maxReplyBytes = 48_000 * 20;
 const policy = z.array(z.object({
   provider: z.enum(['gemini', 'openai']),
   model: z.string().regex(/^[\w.-]{1,128}$/).optional(),
@@ -27,7 +29,7 @@ async function selectProviders(env: Env, voice: z.output<typeof liveCallVoice>, 
   } catch {
     console.warn(JSON.stringify({ event: 'live_relay_policy_unavailable' }));
   }
-  const instructions = liveCallInstruction(language);
+  const instructions = liveCallInstruction(language, false);
   const providers: VoiceProvider[] = [];
   for (const target of order) {
     if (target.provider === 'gemini') {
@@ -141,22 +143,29 @@ export async function liveRelay(env: Env, signal: AbortSignal, voice: z.output<t
     const relay: Relay = {
       begin() {
         const turn: Turn = {
-          id: crypto.randomUUID(), audioBytes: 0, playingBytes: 0, completed: false, interrupted: false, captions: {},
+          id: crypto.randomUUID(), audioBytes: 0, playingBytes: 0, pendingAudio: [],
+          userScreened: false, completed: false, interrupted: false, captions: {},
         };
         send({ type: 'turn.started', turnId: turn.id });
         return turn;
       },
       transcript(turn, role, text, final = false) {
-        if (role === 'assistant' && (turn.interrupted || turn.completed)) return;
-        if (text.length > 16_000) throw new Error('Provider transcript too large');
-        if (final) {
-          if (text) turn.captions[role] = text;
+        if (closed || (role === 'assistant' && (turn.interrupted || turn.completed))) return;
+        const caption = final && text ? text : (turn.captions[role] ?? '') + text;
+        if (caption.length > 16_000) throw new Error('Provider transcript too large');
+        turn.captions[role] = caption;
+        if (role === 'assistant') return;
+        const emergency = crisisReply(caption, language ?? 'en') ??
+          medicalEmergencyReply(caption, language ?? 'en');
+        if (emergency) {
+          send({ type: 'safety.stop', guidance: emergency.reply });
+          finish(1000);
+        } else if (final) {
+          turn.userScreened ||= Boolean(caption.trim());
           finishCaption(turn, role);
-          return;
+        } else if (text) {
+          send({ type: 'transcript', turnId: turn.id, role, text, final: false });
         }
-        if (!text) return;
-        turn.captions[role] = ((turn.captions[role] ?? '') + text).slice(-16_000);
-        send({ type: 'transcript', turnId: turn.id, role, text, final: false });
       },
       audio(turn, data) {
         if (closed || turn.interrupted || turn.completed) return;
@@ -165,17 +174,33 @@ export async function liveRelay(env: Env, signal: AbortSignal, voice: z.output<t
         const bytes = Buffer.from(data, 'base64');
         if (!bytes.length || bytes.length % 2) throw new Error('Invalid provider audio');
         turn.playingBytes += bytes.length;
-        server.send(new Uint8Array(bytes));
+        if (turn.playingBytes > maxReplyBytes) {
+          send({ type: 'safety.stop' });
+          finish(1000);
+          return;
+        }
+        turn.pendingAudio.push(bytes);
       },
       complete(turn) {
-        if (turn.completed || turn.interrupted) return;
+        if (closed || turn.completed || turn.interrupted) return;
         turn.completed = true;
+        const spoken = turn.captions.assistant?.trim();
+        if ((turn.pendingAudio.length && (!spoken || !turn.userScreened)) ||
+            (spoken && isUnsafeLiveSpeech(spoken))) {
+          turn.pendingAudio.length = 0;
+          send({ type: 'safety.stop' });
+          finish(1000);
+          return;
+        }
         finishCaption(turn, 'assistant');
+        for (const bytes of turn.pendingAudio) server.send(bytes);
+        turn.pendingAudio.length = 0;
         send({ type: 'turn.completed', turnId: turn.id });
       },
       interrupt(turn) {
         if (turn.interrupted) return;
         turn.interrupted = true;
+        turn.pendingAudio.length = 0;
         delete turn.captions.assistant;
         send({ type: 'turn.interrupted', turnId: turn.id });
       },

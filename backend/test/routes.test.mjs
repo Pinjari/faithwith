@@ -63,7 +63,11 @@ function localCredentials(uid, project) {
 }
 
 test('Live Call only provisions signed-in pilot sessions with server-owned instructions', async t => {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  migrate(sqlite);
   const env = {
+    DB: localD1(sqlite),
     FIREBASE_PROJECT_ID: 'sample-project', GEMINI_API_KEY: 'test-key',
     LIVE_CALL_MODEL: 'gemini-live-test', LIVE_CALL_TEST_UID: 'pilot',
   };
@@ -101,6 +105,7 @@ test('Live Call only provisions signed-in pilot sessions with server-owned instr
   }), bindings);
   assert.equal((await request()).status, 401);
   assert.equal((await request('other-user')).status, 404);
+  assert.equal((await request('ios-tester', { ...env, LIVE_CALL_PILOT_UIDS: ', ios-tester-extra, ' })).status, 404);
   assert.equal((await request('pilot', { ...env, LIVE_CALL_MODEL: undefined })).status, 404);
   assert.equal(providerCalls, 0);
 
@@ -114,6 +119,14 @@ test('Live Call only provisions signed-in pilot sessions with server-owned instr
   assert.deepEqual(rest, {});
   assert.equal(voice, 'Sulafat');
   assert.equal(appliedVoice, 'Sulafat');
+  const expandedPilot = { ...env, LIVE_CALL_PILOT_UIDS: ', ios-tester , second-tester,' };
+  assert.equal((await request('pilot', expandedPilot)).status, 200);
+  assert.equal((await request('ios-tester', expandedPilot)).status, 200);
+  const relay = uid => app.fetch(new Request('https://api.test/v1/live-call/relay', {
+    headers: { Authorization: localCredentials(uid, env.FIREBASE_PROJECT_ID) },
+  }), expandedPilot);
+  assert.equal((await relay('ios-tester')).status, 426);
+  assert.equal((await relay('other-user')).status, 404);
   const selected = await request('pilot', env, '?voice=Achernar');
   assert.equal((await selected.json()).voice, 'Achernar');
   assert.equal(appliedVoice, 'Achernar');
@@ -139,6 +152,18 @@ test('Live Call only provisions signed-in pilot sessions with server-owned instr
   const error = await request('pilot');
   assert.equal(error.status, 503);
   assert.deepEqual(await error.json(), { error: 'Service unavailable' });
+  upstreamFailure = false;
+  sqlite.prepare("UPDATE live_call_usage SET starts=9 WHERE user_id='pilot'").run();
+  const callsBeforeLimit = providerCalls;
+  const attempts = await Promise.all([request('pilot'), request('pilot')]);
+  assert.deepEqual(attempts.map(attempt => attempt.status).sort(), [200, 429]);
+  const limited = attempts.find(attempt => attempt.status === 429);
+  assert.equal((await limited.json()).code, 'live_call_quota');
+  assert.ok(Number(limited.headers.get('Retry-After')) > 0);
+  assert.equal(providerCalls, callsBeforeLimit + 1);
+  assert.equal((await request('ios-tester', expandedPilot)).status, 200);
+  sqlite.prepare("DELETE FROM users WHERE id='pilot'").run();
+  assert.equal(sqlite.prepare("SELECT count(*) AS remaining FROM live_call_usage WHERE user_id='pilot'").get().remaining, 0);
 });
 
 test('Live Call session defaults system instruction to user preferred_language when DB is present', async t => {
@@ -194,7 +219,11 @@ test('the Live Call pilot resolves four saved replies with a verified citation',
 });
 
 test('reviewed Live Call starts without a Gemini session and sends the four verified replies to Gemini text', async t => {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  migrate(sqlite);
   const env = {
+    DB: localD1(sqlite),
     FIREBASE_PROJECT_ID: 'sample-project', LIVE_CALL_MODEL: 'gemini-live-test',
     LIVE_CALL_TEST_UID: 'pilot', LIVE_CALL_MANUAL_ACTIVITY: 'true',
   };

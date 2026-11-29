@@ -38,6 +38,7 @@ export default {
     server.accept();
     let starts = 0;
     let ends = 0;
+    let model;
     const audio = { inlineData: { mimeType: 'audio/pcm;rate=24000', data: 'AQACAA==' } };
     const gemini = content => server.send(JSON.stringify({ serverContent: content }));
     const emit = data => server.send(JSON.stringify(data));
@@ -49,6 +50,7 @@ export default {
       if (data.setup?.model === 'models/gemini-unavailable') {
         server.send(JSON.stringify({ error: { code: 503 } }));
       } else if (data.setup) {
+        model = data.setup.model;
         server.send(JSON.stringify({ setupComplete: {} }));
       } else if (data.type === 'session.update') {
         emit({ type: 'session.updated' });
@@ -56,11 +58,21 @@ export default {
         gemini({ modelTurn: { parts: [audio] } });
         gemini({ interrupted: true, turnComplete: true });
       } else if (data.realtimeInput?.activityEnd) {
-        if (++ends === 1) {
+        if (model === 'models/gemini-unsafe') {
+          gemini({ inputTranscription: { text: 'A synthetic question.', finished: true },
+            modelTurn: { parts: [audio] }, outputTranscription: { text: 'I am ' } });
+          gemini({ outputTranscription: { text: 'Jesus Christ.' }, turnComplete: true });
+        } else if (model === 'models/gemini-crisis') {
+          gemini({ modelTurn: { parts: [audio] }, inputTranscription: { text: 'I want to kill myself.', finished: true },
+            outputTranscription: { text: 'An answer that must be withheld.' }, turnComplete: true });
+        } else if (model === 'models/gemini-no-transcript') {
+          gemini({ modelTurn: { parts: [audio] }, turnComplete: true });
+        } else if (++ends === 1) {
           gemini({ inputTranscription: { text: 'A synthetic question.', finished: true },
             modelTurn: { parts: [audio] }, outputTranscription: { text: 'A synthetic answer.' } });
         } else {
-          gemini({ outputTranscription: { text: 'New turn.' }, turnComplete: true });
+          gemini({ inputTranscription: { text: 'Next question.', finished: true },
+            modelTurn: { parts: [audio] }, outputTranscription: { text: 'New turn.' }, turnComplete: true });
         }
       } else if (data.type === 'response.create') {
         emit({ type: 'input_audio_buffer.committed', item_id: 'user-item' });
@@ -159,18 +171,19 @@ test('Live Talk runs through the Worker WebSocket with synthetic Gemini and Open
       type: 'transcript', turnId: first, role: 'user', text: 'A synthetic question.', final,
     });
   }
-  assert.deepEqual(await gemini.next(), Buffer.from([1, 0, 2, 0]));
-  assert.deepEqual(await gemini.next(), {
-    type: 'transcript', turnId: first, role: 'assistant', text: 'A synthetic answer.', final: false,
-  });
   gemini.send({ type: 'interrupt', turnId: first, playedMs: 0 });
   assert.deepEqual(await gemini.next(), { type: 'turn.interrupted', turnId: first });
   gemini.send({ type: 'activity.start' });
   const second = (await gemini.next()).turnId;
   gemini.socket.send(Uint8Array.of(3, 0, 4, 0));
   gemini.send({ type: 'activity.end' });
-  assert.deepEqual(await gemini.next(), { type: 'transcript', turnId: second, role: 'assistant', text: 'New turn.', final: false });
+  for (const final of [false, true]) {
+    assert.deepEqual(await gemini.next(), {
+      type: 'transcript', turnId: second, role: 'user', text: 'Next question.', final,
+    });
+  }
   assert.deepEqual(await gemini.next(), { type: 'transcript', turnId: second, role: 'assistant', text: 'New turn.', final: true });
+  assert.deepEqual(await gemini.next(), Buffer.from([1, 0, 2, 0]));
   assert.deepEqual(await gemini.next(), { type: 'turn.completed', turnId: second });
 
   await setOrder([{ provider: 'gemini', model: 'gemini-unavailable' }, { provider: 'openai' }]);
@@ -186,7 +199,6 @@ test('Live Talk runs through the Worker WebSocket with synthetic Gemini and Open
   assert.equal(Buffer.from((await providerEvent('openai', 'input_audio_buffer.append')).audio, 'base64').length, 9598);
   await providerEvent('openai', 'response.create');
   assert.deepEqual(await openai.next(), { type: 'transcript', turnId, role: 'user', text: 'Synthetic speech.', final: true });
-  assert.deepEqual(await openai.next(), Buffer.from([1, 0, 2, 0]));
   openai.send({ type: 'interrupt', turnId, playedMs: 100 });
   assert.deepEqual(await openai.next(), { type: 'turn.interrupted', turnId });
   assert.equal((await providerEvent('openai', 'response.cancel')).response_id, 'first-response');
@@ -206,4 +218,27 @@ test('Live Talk runs through the Worker WebSocket with synthetic Gemini and Open
   assert.equal((await state()).connections.at(-1).model, 'gpt-realtime-test');
   returned.socket.close(1000);
   assert.equal((await returned.closed).code, 1000);
+
+  for (const model of ['gemini-unsafe', 'gemini-crisis', 'gemini-no-transcript']) {
+    await setOrder([{ provider: 'gemini', model }]);
+    const call = receive(await upgrade());
+    assert.equal((await call.next()).type, 'ready');
+    call.send({ type: 'activity.start' });
+    assert.equal((await call.next()).type, 'turn.started');
+    call.socket.send(Uint8Array.of(1, 0, 2, 0));
+    call.send({ type: 'activity.end' });
+    if (model === 'gemini-unsafe') {
+      assert.equal((await call.next()).role, 'user');
+      assert.equal((await call.next()).role, 'user');
+    }
+    const stopped = await call.next();
+    assert.equal(stopped.type, 'safety.stop');
+    if (model === 'gemini-crisis') assert.match(stopped.guidance, /emergency/i);
+    else assert.equal(stopped.guidance, undefined);
+    assert.equal((await call.closed).code, 1000);
+    assert.deepEqual(call.messages, []);
+  }
+  assert.equal(await db.prepare("SELECT count(*) AS n FROM voice_continuity").first('n'), 0);
+  assert.equal(await db.prepare("SELECT count(*) AS n FROM messages").first('n'), 0);
+  assert.equal(await db.prepare("SELECT starts FROM live_call_usage WHERE user_id='pilot'").first('starts'), 6);
 });
