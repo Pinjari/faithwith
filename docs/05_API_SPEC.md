@@ -424,12 +424,47 @@ only this status; no `.glb` URL or `sha256` is served yet. See `docs/06`.
 
 | Route | Auth | Purpose |
 | --- | --- | --- |
-| `GET /v1/billing/status` | Firebase Bearer | Returns `{ sellingEnabled, pricePhase, launchPrices, storefront, plan, isPro, status, store, proExpiresAt, periodStart, periodEnd, willRenew, timezone, activeTimezone, safetySuppressed, safetySuppressedUntil, paywallSeen, offerEligible, firstChatOfferEligible, limits: { free, plus, plusByStorefront }, usage }` |
+| `GET /v1/billing/status` | Firebase Bearer | Returns `{ sellingEnabled, creditsEnabled, pricePhase, launchPrices, storefront, plan, isPro, status, store, proExpiresAt, periodStart, periodEnd, willRenew, timezone, activeTimezone, safetySuppressed, safetySuppressedUntil, paywallSeen, offerEligible, firstChatOfferEligible, limits: { free, plus, plusByStorefront }, creditPacks, creditConfig, usage }` |
 | `POST /v1/billing/refresh` | Firebase Bearer | Rate-limited (10 / 10 min / UID). Queries RevenueCat (`REVENUECAT_SECRET_API_KEY`), filters sandbox in production, atomically updates `is_pro` / `pro_expires_at` + `billing_plan` / `billing_status`, and preserves verified access during a RevenueCat outage (`verificationDegraded: true`). |
+| `POST /v1/billing/credits/sync` | Firebase Bearer | Queries RevenueCat (`subscriber.non_subscriptions`), ignores sandbox purchases unless `ALLOW_SANDBOX_PURCHASES=true`, atomically grants any unrecorded credit pack transaction once (`credit_pack_grants`, `credit_ledger`, `credit_balances.bonus_credits`) using Free or verified-Plus amounts even when `CREDITS_ENABLED=false`, and returns `200 { usage }` (or `503` if billing is unconfigured/unavailable). |
 | `POST /v1/billing/paywall-impression` | Firebase Bearer | Marks `paywall_offer_seen_at` when `source === "home_first_chat"` and records content-free telemetry (`204`). |
-| `DELETE /v1/account` | Firebase Bearer | Inserts `deleted_accounts` tombstone (preventing late webhook recreation), deletes `users` (cascading all D1 data), and returns store cancellation notice (`200`). |
+| `DELETE /v1/account` | Firebase Bearer | Inserts `deleted_accounts` tombstone (preventing late webhook recreation), deletes `credit_ledger`, `credit_pack_grants`, `credit_balances`, and `users` (cascading all remaining D1 data), and returns store cancellation notice (`200`). |
 | `GET /account-deletion` | Public | HTML instructions page for Google Play's public account deletion URL requirement. |
-| `POST /webhooks/revenuecat` | `REVENUECAT_WEBHOOK_SECRET` | Outside `/v1/*`. Dedupes by `event.id`, drops `SANDBOX` when disabled, rejects stale `event_timestamp_ms`, reconciles both sides of `TRANSFER`, ignores `deleted_accounts`, updates D1 from live RevenueCat state, and records content-free proceeds/refund/conversion telemetry. |
+| `POST /webhooks/revenuecat` | `REVENUECAT_WEBHOOK_SECRET` | Outside `/v1/*`. Dedupes by `event.id`, drops `SANDBOX` when disabled, rejects stale `event_timestamp_ms`, grants pack purchases on `NON_RENEWING_PURCHASE` (`transaction_id` / `original_transaction_id`), revokes pack grants on `REFUND` or `CANCELLATION` (`cancel_reason: "CUSTOMER_SUPPORT"`) without altering Plus entitlement (floored at 0), reconciles subscriptions (including both sides of `TRANSFER`), ignores `deleted_accounts`, and records content-free proceeds/refund/conversion telemetry. |
+
+### 3.2 Credit System (`CREDITS_ENABLED=true`)
+
+When `CREDITS_ENABLED` is `"false"` (default), `/v1/chat`, `/v1/voice`, and `/v1/vision` keep the per-message daily/monthly counters above and omit `usage.credits`. When `CREDITS_ENABLED` is `"true"`:
+
+- **Allowances & Costs (`wrangler.jsonc` vars):** Free = `FREE_DAILY_CREDITS` (`3`) per local day; Plus = `PLUS_WEEKLY_CREDITS` (`140`) per 7-day period anchored at `credit_balances.plus_anchor_at` (set on first verified Plus check and reset after a lapse) with a `PLUS_DAILY_CREDIT_CAP` (`40`) per local day. Text turns cost `CREDIT_COST_TEXT` (`1`); voice and photo turns cost `CREDIT_COST_MEDIA` (`2`). Reviewed starters (`s.*`) and crisis/medical replies remain free, and failed/crisis turns refund their exact spend back to the original `plan`/`bonus` buckets by `request_id`.
+- **Spend Order & Packs:** Turns spend `plan` credits first (respecting `PLUS_DAILY_CREDIT_CAP`), then non-expiring `bonus_credits` (which remain usable after the Plus daily cap or weekly limit). Pack config defaults: `faithwith_credits_small` (`60` Free / `100` Plus) and `faithwith_credits_large` (`180` Free / `300` Plus).
+- **`usage` shape (`CREDITS_ENABLED=true`):** Keeps legacy 1.0 fields (`dailyTextRemaining = monthlyTextRemaining = floor(totalAvailable / CREDIT_COST_TEXT)`, `dailyMediaRemaining = monthlyMediaRemaining = floor(totalAvailable / CREDIT_COST_MEDIA)`, `dailyTextLimit` / `dailyMediaLimit` = daily credit allowance/cap, `monthlyTextLimit` / `monthlyMediaLimit` = plan credit allowance, `dailyResetAt` = next daily or daily-cap reset, `monthlyResetAt = planResetAt`) alongside `credits`:
+  ```json
+  {
+    "totalAvailable": 3,
+    "planRemaining": 3,
+    "planLimit": 3,
+    "dailyCapRemaining": null,
+    "dailyCapLimit": null,
+    "bonusRemaining": 0,
+    "planResetAt": "2026-12-01T00:00:00.000Z",
+    "dailyCapResetAt": null
+  }
+  ```
+- **429 Out-of-Credits Body (`CREDITS_ENABLED=true`):**
+  ```json
+  {
+    "error": "Daily credit limit reached",
+    "code": "credits_exhausted",
+    "limitKind": "daily",
+    "resetAt": "2026-12-01T00:00:00.000Z",
+    "plan": "free",
+    "offerEligible": true,
+    "packsAvailable": true,
+    "usage": { "...": "..." }
+  }
+  ```
+  `limitKind` is `"daily"` (Free), `"daily_cap"` (Plus daily cap), or `"weekly"` (Plus weekly limit). Over-quota bounded safety screening (`text` and `voice`) still runs before returning `429`.
 
 `telemetry_events` retains content-free rows (tokens, cost micros, proceeds, refunds, conversion, limit hits by tier/storefront/price phase, no chat/prayer/audio content and no raw UIDs) for 90 days via the daily `0 3 * * *` cron, which also runs `reconcilePendingSubscriptions` for missed-webhook recovery.
 
