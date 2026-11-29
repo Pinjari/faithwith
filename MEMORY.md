@@ -1,5 +1,7 @@
 # Project memory
 
+- 2026-11-30: Rechecked production app chat on the current deployment. Two `POST /v1/chat` events returned HTTP 200. Production settings were untouched.
+
 - 2026-11-30: Published `credits-v1.1` to GitHub and redeployed production with credits off. `dd7367be-c62d-4d70-ad50-3af89b1e1eae` supersedes the initial credits deployment. No D1 changes were needed. The preceding deployment and verification details are in HANDOFF.md.
 
 - 2026-11-30: Deployed the credits Worker and applied production D1 migration `0014_credits.sql` with `CREDITS_ENABLED="false"`. Typecheck, 86 backend tests, dry run, HTTP smoke checks and app chat passed. Keep production credits off until separately authorized after Apple approves app 1.1. Rollback version and D1 bookmark are in HANDOFF.md. Continuity notes are uncommitted.

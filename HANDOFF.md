@@ -1,5 +1,8 @@
 # Project handoff
 
+## 2026-11-30 — Rechecked production app chat
+- Wrangler tail observed two `POST /v1/chat` requests, both HTTP 200, during the requested app check. Closed both tail sessions. Credits stayed off.
+
 ## 2026-11-30 — Redeployed credits backend from `credits-v1.1`
 - Replaced `79766995-84a6-42df-aa31-5dfea2afaed0` with `dd7367be-c62d-4d70-ad50-3af89b1e1eae`. Install, typecheck, 86/86 tests and dry run passed. No pending D1 migrations. Health and privacy returned 200, unauthenticated billing status returned 401. Credits remain off pending separate activation.
 
