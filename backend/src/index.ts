@@ -26,8 +26,13 @@ import {
 } from './services/quota';
 import {
   BillingConfigError, BillingProviderOutageError, processRevenueCatWebhook,
-  reconcilePendingSubscriptions, reconcileUidWithRevenueCat, verifyWebhookAuthorization,
+  reconcilePendingSubscriptions, reconcileUidWithRevenueCat, syncCreditPacksForUser,
+  verifyWebhookAuthorization,
 } from './services/billing';
+import {
+  buildCreditUsageSnapshot, creditPackList, readCredits, refundCreditsAtomic,
+  spendCreditsAtomic, type CreditUsageSnapshot,
+} from './services/credits';
 import {
   estimateCostMicros, normalizePlatform, normalizeStorefront, pricePhaseFromEnv,
   recordTelemetry, type ModelUsageSample,
@@ -59,6 +64,12 @@ export type Env = {
   LAUNCH_PRICE_INR?: string; LAUNCH_PRICE_USD?: string;
   ALLOW_SANDBOX_PURCHASES?: string;
   REVENUECAT_SECRET_API_KEY?: string; REVENUECAT_WEBHOOK_SECRET?: string;
+  CREDITS_ENABLED?: string;
+  FREE_DAILY_CREDITS?: string; PLUS_WEEKLY_CREDITS?: string; PLUS_DAILY_CREDIT_CAP?: string;
+  CREDIT_COST_TEXT?: string; CREDIT_COST_MEDIA?: string;
+  PACK_SMALL_FREE?: string; PACK_SMALL_PLUS?: string;
+  PACK_LARGE_FREE?: string; PACK_LARGE_PLUS?: string;
+  PACK_SMALL_PRODUCT_ID?: string; PACK_LARGE_PRODUCT_ID?: string;
 };
 export type AppEnv = { Bindings: Env; Variables: { uid: string; requestSignal: AbortSignal } };
 type Ctx = Context<AppEnv>;
@@ -304,6 +315,21 @@ app.put('/v1/profile', async c => {
   return c.json(nextTz ? { ...base, timezone: nextTz } : base);
 });
 
+async function buildCurrentUsage(
+  db: D1Database,
+  user: UserQuotaRow,
+  window: ReturnType<typeof resolveQuotaWindow>,
+  config: ReturnType<typeof readServerConfig>,
+  now: Date,
+): Promise<ReturnType<typeof buildUsageSnapshot> | CreditUsageSnapshot> {
+  if (config.creditsEnabled) {
+    const credits = await readCredits(db, user, config, now, window);
+    return buildCreditUsageSnapshot(window, credits, config);
+  }
+  const counts = await readUsageCounters(db, user.id, window);
+  return buildUsageSnapshot(window, counts);
+}
+
 async function buildBillingStatusPayload(c: Ctx, uid: string, extra: Record<string, unknown> = {}) {
   const config = readServerConfig(c.env);
   const now = new Date();
@@ -311,13 +337,12 @@ async function buildBillingStatusPayload(c: Ctx, uid: string, extra: Record<stri
   const storefront = effectiveStorefront(user, c);
   const window = resolveQuotaWindow(user, config, now, storefront);
   const plusLimits = plusLimitsForStorefront(config, storefront);
-  const [counts, activePrayerRow] = await Promise.all([
-    readUsageCounters(c.env.DB, uid, window),
+  const [usageSnapshot, activePrayerRow] = await Promise.all([
+    buildCurrentUsage(c.env.DB, user, window, config, now),
     c.env.DB.prepare("SELECT COUNT(*) AS n FROM prayer_journal WHERE user_id=? AND status='active'")
       .bind(uid).first<{ n: number }>(),
   ]);
   const activePrayersCount = activePrayerRow?.n ?? 0;
-  const usageSnapshot = buildUsageSnapshot(window, counts);
   const plus = window.plan === 'plus';
   const safetySuppressed = isSafetySuppressed(user, now);
   const paywallSeen = Boolean(user.paywall_offer_seen_at);
@@ -326,6 +351,7 @@ async function buildBillingStatusPayload(c: Ctx, uid: string, extra: Record<stri
 
   return {
     sellingEnabled: config.sellingEnabled,
+    creditsEnabled: config.creditsEnabled,
     pricePhase: config.pricePhase,
     launchPrices: config.launchPrices,
     storefront,
@@ -348,6 +374,14 @@ async function buildBillingStatusPayload(c: Ctx, uid: string, extra: Record<stri
       free: config.free,
       plus: plusLimits,
       plusByStorefront: config.plusByStorefront,
+    },
+    creditPacks: creditPackList(config),
+    creditConfig: {
+      freeDailyCredits: config.credits.freeDailyCredits,
+      plusWeeklyCredits: config.credits.plusWeeklyCredits,
+      plusDailyCapCredits: config.credits.plusDailyCap,
+      textCost: config.credits.costText,
+      mediaCost: config.credits.costMedia,
     },
     usage: {
       ...usageSnapshot,
@@ -452,10 +486,42 @@ app.post('/v1/billing/paywall-impression', async c => {
   return c.body(null, 204);
 });
 
+app.post('/v1/billing/credits/sync', async c => {
+  const uid = c.get('uid');
+  const config = readServerConfig(c.env);
+  const now = new Date();
+  const user = await loadOrCreateUser(c.env.DB, uid);
+  try {
+    await syncCreditPacksForUser(c.env, uid, user, now);
+  } catch (err) {
+    if (err instanceof BillingProviderOutageError || err instanceof BillingConfigError) {
+      return c.json({ error: 'Service unavailable' }, 503);
+    }
+    throw err;
+  }
+  const storefront = effectiveStorefront(user, c);
+  const window = resolveQuotaWindow(user, config, now, storefront);
+  const [usageSnapshot, activePrayerRow] = await Promise.all([
+    buildCurrentUsage(c.env.DB, user, window, config, now),
+    c.env.DB.prepare("SELECT COUNT(*) AS n FROM prayer_journal WHERE user_id=? AND status='active'")
+      .bind(uid).first<{ n: number }>(),
+  ]);
+  return c.json({
+    usage: {
+      ...usageSnapshot,
+      activePrayersCount: activePrayerRow?.n ?? 0,
+      activePrayersLimit: window.limits.activePrayers,
+    },
+  });
+});
+
 app.delete('/v1/account', async c => {
   const uid = c.get('uid');
   await c.env.DB.batch([
     c.env.DB.prepare('INSERT INTO deleted_accounts(user_id) VALUES (?) ON CONFLICT(user_id) DO NOTHING').bind(uid),
+    c.env.DB.prepare('DELETE FROM credit_ledger WHERE user_id=?').bind(uid),
+    c.env.DB.prepare('DELETE FROM credit_pack_grants WHERE user_id=?').bind(uid),
+    c.env.DB.prepare('DELETE FROM credit_balances WHERE user_id=?').bind(uid),
     c.env.DB.prepare('DELETE FROM users WHERE id=?').bind(uid),
   ]);
   return c.json({
@@ -990,10 +1056,11 @@ app.post('/v1/vision', async c => {
   }));
 });
 
+type UsageResult = ReturnType<typeof buildUsageSnapshot> | CreditUsageSnapshot;
 type ChatParams = Omit<z.infer<typeof chat>, 'message'>;
 type ReviewedSend = { id: string; claimed: boolean };
 type ChatResult = Awaited<ReturnType<typeof generateReply>> & {
-  conversationId: string; audioUrl: null; usage: ReturnType<typeof buildUsageSnapshot>;
+  conversationId: string; audioUrl: null; usage: UsageResult;
   offerEligible?: boolean; transcript?: string; extractedText?: string; passageCandidates?: string[];
 };
 const clientTurnId = z.string().uuid();
@@ -1054,18 +1121,18 @@ async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
   const suppressSafety24h = db
     .prepare("UPDATE users SET safety_suppressed_until = datetime('now', '+24 hours') WHERE id = ?")
     .bind(uid);
+  const currentUsage = () => buildCurrentUsage(db, user, window, config, now);
 
   const emergency = typeof input === 'string' ? crisisReply(input, lang) : null;
   const medical = typeof input === 'string' && !emergency ? medicalEmergencyReply(input, lang) : null;
   if (medical) {
     await suppressSafety24h.run();
-    const counts = await readUsageCounters(db, uid, window);
     return {
       ...medical,
       conversationId: id,
       audioUrl: null,
       offerEligible: false,
-      usage: buildUsageSnapshot(window, counts),
+      usage: await currentUsage(),
     };
   }
   const recentSafetyTurn = typeof input === 'string' && !emergency && p.conversationId && crisisFollowUp.test(input)
@@ -1085,13 +1152,12 @@ async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
       }
     }
     await suppressSafety24h.run();
-    const counts = await readUsageCounters(db, uid, window);
     return {
       ...(emergency ?? safetyReply(lang)),
       conversationId: responseId,
       audioUrl: null,
       offerEligible: false,
-      usage: buildUsageSnapshot(window, counts),
+      usage: await currentUsage(),
     };
   }
 
@@ -1116,8 +1182,7 @@ async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
         throw new HTTPException(409, { message: 'Chat turn does not match this request' });
       if (!prior.response_json) throw new HTTPException(409, { message: 'Chat turn is already in progress' });
       const response = JSON.parse(prior.response_json) as ChatResult;
-      const counts = await readUsageCounters(db, uid, window);
-      return { ...response, usage: buildUsageSnapshot(window, counts) };
+      return { ...response, usage: await currentUsage() };
     };
     const previous = await replay();
     if (previous) return previous;
@@ -1151,8 +1216,7 @@ async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
         signal?.throwIfAborted();
         if (!askedForDifferentExplanation) {
           const { isStarter: _isStarter, ...saved } = hit;
-          const counts = await readUsageCounters(db, uid, window);
-          const response = { conversationId: id, ...saved, audioUrl: null, usage: buildUsageSnapshot(window, counts) };
+          const response = { conversationId: id, ...saved, audioUrl: null, usage: await currentUsage() };
           const reply = await writeReviewedVariant(db, {
             conversationId: id, userId: uid, epoch: user.chat_epoch, sendId: send.id,
             questionId, message: input, variants, response,
@@ -1198,7 +1262,6 @@ async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
           AND EXISTS (SELECT 1 FROM users WHERE id=?2 AND chat_epoch=?3)`).bind(id, uid, user.chat_epoch),
       ]);
       if (!written.results.length) throw new HTTPException(409, { message: 'Chat history was deleted' });
-      const counts = await readUsageCounters(db, uid, window);
       await recordTelemetry(db, {
         eventType: 'ai_turn',
         tier: window.plan,
@@ -1212,7 +1275,7 @@ async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
         conversationId: id,
         ...starterResult,
         audioUrl: null,
-        usage: buildUsageSnapshot(window, counts),
+        usage: await currentUsage(),
       };
     }
   }
@@ -1222,7 +1285,6 @@ async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
     const promptSafety = crisisReply(input.prompt, lang) ?? medicalEmergencyReply(input.prompt, lang);
     if (promptSafety) {
       await suppressSafety24h.run();
-      const counts = await readUsageCounters(db, uid, window);
       return {
         conversationId: id,
         ...promptSafety,
@@ -1230,35 +1292,98 @@ async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
         passageCandidates: [],
         audioUrl: null,
         offerEligible: false,
-        usage: buildUsageSnapshot(window, counts),
+        usage: await currentUsage(),
       };
     }
   }
 
-  // Atomically check and increment both daily and monthly counters in one D1 transaction.
+  const runOverQuotaSafety = async (): Promise<'crisis' | 'safe' | 'inconclusive' | 'skip'> => {
+    if (modality !== 'text' && modality !== 'voice') return 'skip';
+    if (config.creditsEnabled) {
+      await db.prepare(
+        'INSERT INTO daily_usage(user_id, usage_date, text_count, media_count) VALUES (?, ?, 0, 0) ON CONFLICT(user_id, usage_date) DO NOTHING',
+      ).bind(uid, window.dayUsageKey).run();
+    }
+    const screenAllowed = await db.prepare(
+      `UPDATE daily_usage SET safety_screen_count = safety_screen_count + 1
+       WHERE user_id=?1 AND usage_date=?2 AND safety_screen_count < ?3
+       RETURNING safety_screen_count`,
+    ).bind(uid, window.dayUsageKey, config.safetyScreenDailyLimit).first();
+    if (!screenAllowed) return 'inconclusive';
+    const outcome = await screenOverQuotaSafety(env, {
+      text: typeof input === 'string' ? input : undefined,
+      voice: typeof input !== 'string' && input.modality === 'voice' ? { file: input.file, mimeType: input.mimeType } : undefined,
+      signal,
+      onUsage,
+    });
+    await flushUsageTelemetry();
+    return outcome;
+  };
+
   signal?.throwIfAborted();
-  const reservation = await reserveTurnAtomic(db, uid, window, isMedia);
-  if (!reservation.allowed) {
-    let offerEligible = config.sellingEnabled && window.plan === 'free' && !isSafetySuppressed(user, now);
+  let reservedUsage: UsageResult;
+  let creditRequestId: string | undefined;
 
-    // Bounded over-quota safety screening for text & voice before ordinary 429 refusal.
-    if (modality === 'text' || modality === 'voice') {
-      const screenAllowed = await db.prepare(
-        `UPDATE daily_usage SET safety_screen_count = safety_screen_count + 1
-         WHERE user_id=?1 AND usage_date=?2 AND safety_screen_count < ?3
-         RETURNING safety_screen_count`,
-      ).bind(uid, window.dayUsageKey, config.safetyScreenDailyLimit).first();
-
-      let screenOutcome: 'crisis' | 'safe' | 'inconclusive' = 'inconclusive';
-      if (screenAllowed) {
-        screenOutcome = await screenOverQuotaSafety(env, {
-          text: typeof input === 'string' ? input : undefined,
-          voice: typeof input !== 'string' && input.modality === 'voice' ? { file: input.file, mimeType: input.mimeType } : undefined,
-          signal,
-          onUsage,
-        });
-        await flushUsageTelemetry();
+  if (config.creditsEnabled) {
+    creditRequestId = crypto.randomUUID();
+    const cost = isMedia ? config.credits.costMedia : config.credits.costText;
+    const spend = await spendCreditsAtomic(db, user, window, config, cost, creditRequestId, now);
+    const blockedUsage = buildCreditUsageSnapshot(window, spend.credits, config);
+    if (!spend.allowed) {
+      let offerEligible = config.sellingEnabled && window.plan === 'free' && !isSafetySuppressed(user, now);
+      const screenOutcome = await runOverQuotaSafety();
+      if (screenOutcome === 'crisis') {
+        await suppressSafety24h.run();
+        const safe = safetyReply(lang);
+        return {
+          conversationId: id,
+          ...safe,
+          ...(modality === 'voice' ? { transcript: '' } : {}),
+          audioUrl: null,
+          offerEligible: false,
+          usage: blockedUsage,
+        };
       }
+      if (screenOutcome === 'inconclusive') {
+        offerEligible = false;
+      }
+      await recordTelemetry(db, {
+        eventType: 'limit_hit',
+        tier: window.plan,
+        storefront: hints.storefront,
+        platform: hints.platform,
+        pricePhase: config.pricePhase,
+        limitKind: spend.limitKind,
+      });
+      const resetMs = Date.parse(spend.resetAt);
+      const retryAfterSec = Math.max(1, Math.ceil((resetMs - Date.now()) / 1000));
+      const limitMessage = spend.limitKind === 'daily_cap'
+        ? 'Daily credit cap reached'
+        : spend.limitKind === 'weekly'
+          ? 'Weekly credit limit reached'
+          : 'Daily credit limit reached';
+      throw new ApiError(
+        429,
+        limitMessage,
+        {
+          code: 'credits_exhausted',
+          limitKind: spend.limitKind,
+          resetAt: spend.resetAt,
+          plan: window.plan,
+          offerEligible,
+          packsAvailable: true,
+          usage: blockedUsage,
+        },
+        progress ? undefined : { 'Retry-After': String(retryAfterSec) },
+      );
+    }
+    reservedUsage = blockedUsage;
+  } else {
+    // Atomically check and increment both daily and monthly counters in one D1 transaction.
+    const reservation = await reserveTurnAtomic(db, uid, window, isMedia);
+    if (!reservation.allowed) {
+      let offerEligible = config.sellingEnabled && window.plan === 'free' && !isSafetySuppressed(user, now);
+      const screenOutcome = await runOverQuotaSafety();
       if (screenOutcome === 'crisis') {
         await suppressSafety24h.run();
         const safe = safetyReply(lang);
@@ -1274,37 +1399,47 @@ async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
       if (screenOutcome === 'inconclusive') {
         offerEligible = false;
       }
-    }
 
-    await recordTelemetry(db, {
-      eventType: 'limit_hit',
-      tier: window.plan,
-      storefront: hints.storefront,
-      platform: hints.platform,
-      pricePhase: config.pricePhase,
-      limitKind: reservation.limitKind,
-    });
-
-    const resetMs = Date.parse(reservation.resetAt);
-    const retryAfterSec = Math.max(1, Math.ceil((resetMs - Date.now()) / 1000));
-    const limitMessage = isMedia
-      ? (reservation.limitKind === 'monthly' ? 'Monthly media limit reached' : 'Daily media limit reached')
-      : (reservation.limitKind === 'monthly' ? 'Monthly text limit reached' : 'Daily text limit reached');
-
-    throw new ApiError(
-      429,
-      limitMessage,
-      {
-        code: 'quota_exceeded',
+      await recordTelemetry(db, {
+        eventType: 'limit_hit',
+        tier: window.plan,
+        storefront: hints.storefront,
+        platform: hints.platform,
+        pricePhase: config.pricePhase,
         limitKind: reservation.limitKind,
-        resetAt: reservation.resetAt,
-        plan: window.plan,
-        offerEligible,
-        usage: buildUsageSnapshot(window, reservation.counts),
-      },
-      progress ? undefined : { 'Retry-After': String(retryAfterSec) },
-    );
+      });
+
+      const resetMs = Date.parse(reservation.resetAt);
+      const retryAfterSec = Math.max(1, Math.ceil((resetMs - Date.now()) / 1000));
+      const limitMessage = isMedia
+        ? (reservation.limitKind === 'monthly' ? 'Monthly media limit reached' : 'Daily media limit reached')
+        : (reservation.limitKind === 'monthly' ? 'Monthly text limit reached' : 'Daily text limit reached');
+
+      throw new ApiError(
+        429,
+        limitMessage,
+        {
+          code: 'quota_exceeded',
+          limitKind: reservation.limitKind,
+          resetAt: reservation.resetAt,
+          plan: window.plan,
+          offerEligible,
+          usage: buildUsageSnapshot(window, reservation.counts),
+        },
+        progress ? undefined : { 'Retry-After': String(retryAfterSec) },
+      );
+    }
+    reservedUsage = buildUsageSnapshot(window, reservation.counts);
   }
+
+  const refundReserved = async (): Promise<UsageResult> => {
+    if (creditRequestId) {
+      await refundCreditsAtomic(db, uid, creditRequestId);
+      return currentUsage();
+    }
+    const released = await refundTurnAtomic(db, uid, window, isMedia);
+    return buildUsageSnapshot(window, released);
+  };
 
   try {
     const markSafety = db.prepare(`UPDATE conversations SET safety_until=datetime('now','+10 minutes') WHERE id=?1 AND user_id=?2
@@ -1331,14 +1466,13 @@ async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
     if (speechCrisis || speechMedical) {
       if (speechCrisis) await markSafety.run();
       await suppressSafety24h.run();
-      const released = await refundTurnAtomic(db, uid, window, isMedia);
       return {
         conversationId: id,
         ...(speechCrisis ?? speechMedical!),
         transcript: message,
         audioUrl: null,
         offerEligible: false,
-        usage: buildUsageSnapshot(window, released),
+        usage: await refundReserved(),
       };
     }
     const mood = voice?.mood ?? p.mood;
@@ -1383,14 +1517,13 @@ async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
     if (result.crisis) {
       await markSafety.run();
       await suppressSafety24h.run();
-      const released = await refundTurnAtomic(db, uid, window, isMedia);
       return {
         conversationId: id,
         ...result,
         ...(voice ? { transcript: message } : {}),
         audioUrl: null,
         offerEligible: false,
-        usage: buildUsageSnapshot(window, released),
+        usage: await refundReserved(),
       };
     }
     // A reply already generating when history is deleted must not restore either turn.
@@ -1398,7 +1531,7 @@ async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
     const response = { conversationId: id, ...result, ...(voice ? { transcript: message } : {}),
       ...(photoText === undefined ? {} : { extractedText: photoText,
         passageCandidates: passageCandidates(photoText, study?.suggestedReference) }),
-      audioUrl: null, usage: buildUsageSnapshot(window, reservation.counts) };
+      audioUrl: null, usage: reservedUsage };
     const [written] = await db.batch([
       db.prepare(`WITH turns(id,role,content,suggested_prayer,detected_emotion,citations_json,reviewed_question_id) AS (
         VALUES (?1,'user',?4,NULL,NULL,NULL,NULL),(?5,'assistant',?6,?7,?8,?9,?12))
@@ -1414,7 +1547,11 @@ async function respondToTurn(c: Ctx, p: ChatParams, input: string | Upload,
     if (!written.results.length) throw new HTTPException(409, { message: 'Chat history was deleted' });
     return response;
   } catch (err) {
-    await refundTurnAtomic(db, uid, window, isMedia);
+    if (creditRequestId) {
+      await refundCreditsAtomic(db, uid, creditRequestId);
+    } else {
+      await refundTurnAtomic(db, uid, window, isMedia);
+    }
     throw err;
   } finally {
     await flushUsageTelemetry();
