@@ -12,6 +12,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../app.dart';
 import '../features/companion_mark.dart';
+import 'credits_intro.dart';
 import 'first_use_notice.dart';
 import 'live_call/voice_continuity.dart';
 import 'onboarding.dart';
@@ -335,6 +336,11 @@ class _AuthGateState extends State<AuthGate> {
             firstUseNoticeStoreProvider.overrideWith(
               (ref) => FileFirstUseNoticeStore(
                 fileName: 'chat_privacy_v2_$encodedUid',
+              ),
+            ),
+            creditsIntroStoreProvider.overrideWith(
+              (ref) => FileCreditsIntroStore(
+                fileName: 'credits_intro_seen_$encodedUid',
               ),
             ),
             // Consent is scoped to this account too. The ProviderScope key

@@ -22,6 +22,7 @@ import '../core/subscription.dart';
 import '../core/worker_api.dart';
 import 'companion_mark.dart';
 import 'credit_pack_sheet.dart';
+import 'credits_intro_card.dart';
 import 'crisis_reply_card.dart';
 import 'first_use_notice_card.dart';
 import 'live_call_screen.dart';
@@ -294,6 +295,11 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
   void _showMediaOrApiError(Object error) {
     if (!mounted) return;
     if (error is QuotaExceededException) {
+      if (error.usage != null) {
+        ref
+            .read(subscriptionControllerProvider)
+            .updateUsageSnapshot(error.usage!);
+      }
       setState(() => _mediaQuotaNotice = error);
       return;
     }
@@ -536,6 +542,11 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
           : error is ChatStreamError
           ? error.toQuotaExceeded()
           : null;
+      if (quotaError?.usage != null) {
+        ref
+            .read(subscriptionControllerProvider)
+            .updateUsageSnapshot(quotaError!.usage!);
+      }
       final use24Hour = MediaQuery.alwaysUse24HourFormatOf(context);
       setState(() {
         pending
@@ -1216,6 +1227,10 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
           _lowBalanceHintActive = true;
         }
 
+        final hasCrisisOnScreen = messages.any(
+          (m) => !m.fromUser && m.details?['crisis'] == true,
+        );
+
         return Column(
           children: [
             Expanded(
@@ -1264,6 +1279,7 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
                                         )
                                       : const SizedBox.shrink(),
                                 ),
+                                const CreditsIntroCard(),
                                 const Center(
                                   child: CompanionMark(size: 56),
                                 ),
@@ -1304,6 +1320,8 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
                                       )
                                     : const SizedBox.shrink(),
                               ),
+                              if (!hasCrisisOnScreen)
+                                const CreditsIntroCard(),
                               ...timelineItems,
                               RevealTransition(
                                 visible: followUps.isNotEmpty,
