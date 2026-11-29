@@ -156,6 +156,8 @@ LiveCallTransport createLiveCallTransport({
   final reviewedEnabled =
       useReviewedReplies && language.toLowerCase() == 'en';
   return ServerLiveCallTransport(
+    deferReviewedConnection: resumeId == null && !capture,
+    reviewedAvailability: reviewedEnabled ? api.liveCallReviewedAvailable : null,
     reviewedReplies: reviewedEnabled
         ? LiveCallReviewedReplies.android(api, language: language)
         : null,
@@ -356,6 +358,8 @@ class LiveCallController extends ChangeNotifier {
   LiveCallStatus _status = LiveCallStatus.idle;
   bool _muted = false;
   bool _speaking = false;
+  int? _reviewedPlaybackTurn;
+  int _reviewedEchoUntilMs = -1;
   // True once the platform reports that this turn's playback is actually
   // audible (the sink's `onAudibleStart`, sent when the playback head moves).
   // Queued chunks alone never set it.
@@ -1384,6 +1388,8 @@ class LiveCallController extends ChangeNotifier {
   /// Clears local detection, commands and timing for a new call. The mic level
   /// notifier is reused so the screen can keep listening to one stable object.
   void _resetSpeechState() {
+    _reviewedPlaybackTurn = null;
+    _reviewedEchoUntilMs = -1;
     _noiseFloor = 80;
     _voiceFrames = 0;
     _localSpeech = false;
@@ -2043,6 +2049,9 @@ class LiveCallController extends ChangeNotifier {
     // that capture reached the app at all.
     _framesCaptured++;
     final arrived = _nowMs();
+    // Local TTS can leak into Android's echo-cancelled microphone as a new
+    // question. Keep recording, but resume speech detection after the drain.
+    if (_reviewedPlaybackTurn != null || arrived < _reviewedEchoUntilMs) return;
     final previous = _lastMicFrameAtMs;
     _lastMicFrameAtMs = arrived;
     if (previous != null && _localSpeech) {
@@ -2752,6 +2761,7 @@ class LiveCallController extends ChangeNotifier {
 
   /// Silences the device now and invalidates pending drain callbacks.
   void _stopPlayback() {
+    if (_reviewedPlaybackTurn != null) _endReviewedPlayback();
     _haptics.endTurn();
     _silentRouteTimer?.cancel();
     _playbackTurnId++;
@@ -3030,6 +3040,9 @@ class LiveCallController extends ChangeNotifier {
       case LiveCallAudio(:final pcm, :final turnId):
         _onReplyAudio(pcm, turnId);
       case LiveCallInterrupted(:final turnId):
+        if (turnId != null && turnId == _reviewedPlaybackTurn) {
+          _endReviewedPlayback();
+        }
         _onProviderInterrupted(turnId);
       case LiveCallTurnComplete(:final turnId):
         _onTurnComplete(turnId);
@@ -3053,6 +3066,7 @@ class LiveCallController extends ChangeNotifier {
         :final turnId,
         :final verifiedCitation,
         :final spokenLeadText,
+        :final localPlayback,
         :final replace,
       ):
         // A transcript of the replacement turn can lead its audio. Once it is
@@ -3086,6 +3100,10 @@ class LiveCallController extends ChangeNotifier {
           // lost, whenever the transcript outran the audio).
           _staleWordsDropped++;
           return;
+        }
+        if ((verifiedCitation != null || localPlayback) && turnId != null) {
+          _reviewedPlaybackTurn = turnId;
+          _clearPreroll();
         }
         _appendModelSpeech(
           text,
@@ -3435,6 +3453,9 @@ class LiveCallController extends ChangeNotifier {
       // The whole reply arrived while held; it still plays once released.
       _notify();
       return;
+    }
+    if (!_speaking && turnId != null && turnId == _reviewedPlaybackTurn) {
+      _endReviewedPlayback();
     }
     if (_speaking) {
       _providerTurnComplete = true;
@@ -3820,10 +3841,19 @@ class LiveCallController extends ChangeNotifier {
       return;
     }
     _speaking = false;
+    if (_reviewedPlaybackTurn != null &&
+        _reviewedPlaybackTurn == _providerTurnId) {
+      _endReviewedPlayback();
+    }
     _audible = false;
     _audibleSinceMs = null;
     _silentRouteTimer?.cancel();
     _notify();
+  }
+
+  void _endReviewedPlayback() {
+    _reviewedPlaybackTurn = null;
+    _reviewedEchoUntilMs = _nowMs() + 220;
   }
 
   bool _appendUserSpeech(

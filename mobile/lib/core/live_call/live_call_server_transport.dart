@@ -45,6 +45,8 @@ class ServerLiveCallTransport implements LiveCallTransport {
     this.setupTimeout = const Duration(seconds: 10),
     this.webSocketConnector = WebSocket.connect,
     this.reviewedReplies,
+    this.deferReviewedConnection = true,
+    this.reviewedAvailability,
     this.relayUriFactory,
     this.relayHeadersFactory,
     this.onRelayReady,
@@ -56,6 +58,8 @@ class ServerLiveCallTransport implements LiveCallTransport {
   final Duration connectTimeout;
   final Duration setupTimeout;
   final LiveCallReviewedReplies? reviewedReplies;
+  final bool deferReviewedConnection;
+  final Future<bool> Function()? reviewedAvailability;
   final Future<Uri> Function()? relayUriFactory;
   final Future<Map<String, String>> Function()? relayHeadersFactory;
   final void Function()? onRelayReady;
@@ -78,6 +82,10 @@ class ServerLiveCallTransport implements LiveCallTransport {
   int _reviewGeneration = 0;
   int? _playingReviewedTurn;
   bool _remotePending = false;
+  bool _deferred = false;
+  ServerLiveCallSession? _deferredSession;
+  Future<bool>? _remoteConnection;
+  Future<bool>? _openingAudio;
 
   /// How many `interimInputTranscription` messages this session received.
   int interimTranscriptions = 0;
@@ -113,82 +121,36 @@ class ServerLiveCallTransport implements LiveCallTransport {
     _manualActivity = false;
     reviewedReplies?.reset();
     _turns.reset();
-    if (useRelay) {
-      try {
-        await _openRelay();
-      } catch (_) {
-        await close();
-        rethrow;
+    try {
+      final canDefer = reviewedReplies != null && deferReviewedConnection;
+      if (canDefer &&
+          await reviewedAvailability?.call().timeout(connectTimeout) == true) {
+        if (_closing) return;
+        _manualActivity = true;
+        _deferred = true;
+        return;
       }
-      return;
-    }
-    _setupComplete = Completer<void>();
-
-    final ServerLiveCallSession session;
-    try {
-      session = await sessionFactory().timeout(connectTimeout);
-    } on TimeoutException {
-      _setupComplete = null;
-      await close();
-      throw const LiveCallException(LiveCallFailure.network);
-    } on LiveCallException {
-      _setupComplete = null;
-      await close();
-      rethrow;
-    } catch (error) {
-      _setupComplete = null;
-      await close();
-      throw LiveCallException(classifyServerSessionError(error));
-    }
-    if (_closing) return;
-    _manualActivity = session.manualActivity;
-    final uri = Uri.parse(
-      endpoint,
-    ).replace(queryParameters: <String, String>{'access_token': session.token});
-    final WebSocket socket;
-    try {
-      socket = await webSocketConnector(
-        uri.toString(),
-        compression: CompressionOptions.compressionOff,
-      ).timeout(connectTimeout);
-    } on TimeoutException {
-      _setupComplete = null;
-      await close();
-      throw const LiveCallException(LiveCallFailure.network);
-    } catch (error) {
-      _setupComplete = null;
-      await close();
-      throw LiveCallException(_classifyConnectError(error));
-    }
-    if (_closing) {
-      try {
-        await socket.close();
-      } catch (_) {}
-      return;
-    }
-    _socket = socket;
-    _subscription = socket.listen(
-      _onMessage,
-      onError: _onSocketError,
-      onDone: _onSocketDone,
-      cancelOnError: false,
-    );
-
-    try {
-      final setup = <String, dynamic>{
-        'setup': <String, dynamic>{
-          'model': normalizeLiveCallModel(session.model),
-        },
-      };
-      socket.add(jsonEncode(setup));
-      await _setupComplete!.future.timeout(setupTimeout);
-    } on TimeoutException {
-      await _failConnect(LiveCallFailure.network);
-    } on LiveCallException {
-      await close();
-      rethrow;
+      if (useRelay) {
+        if (canDefer && reviewedAvailability == null) {
+          _manualActivity = true;
+          _deferred = true;
+          return;
+        }
+        await _openRelay();
+        return;
+      }
+      final session = await _createSession();
+      if (_closing) return;
+      _manualActivity = session.manualActivity;
+      if (canDefer && _manualActivity) {
+        _deferred = true;
+        _deferredSession = session;
+      } else {
+        await _openSocket(session);
+      }
     } catch (_) {
-      await _failConnect(LiveCallFailure.network);
+      await close();
+      rethrow;
     }
   }
 
@@ -212,9 +174,101 @@ class ServerLiveCallTransport implements LiveCallTransport {
     _manualActivity = client.isReady;
   }
 
-  Future<void> _failConnect(LiveCallFailure failure) async {
-    await close();
-    throw LiveCallException(failure);
+  Future<ServerLiveCallSession> _createSession() async {
+    try {
+      return await sessionFactory().timeout(connectTimeout);
+    } on TimeoutException {
+      throw const LiveCallException(LiveCallFailure.network);
+    } catch (error) {
+      throw LiveCallException(classifyServerSessionError(error));
+    }
+  }
+
+  Future<void> _openSocket(ServerLiveCallSession session) async {
+    final uri = Uri.parse(
+      endpoint,
+    ).replace(queryParameters: <String, String>{'access_token': session.token});
+    final WebSocket socket;
+    try {
+      socket = await webSocketConnector(
+        uri.toString(),
+        compression: CompressionOptions.compressionOff,
+      ).timeout(connectTimeout);
+    } on TimeoutException {
+      throw const LiveCallException(LiveCallFailure.network);
+    } catch (error) {
+      throw LiveCallException(_classifyConnectError(error));
+    }
+    if (_closing) {
+      try {
+        await socket.close();
+      } catch (_) {}
+      return;
+    }
+    final setupComplete = _setupComplete = Completer<void>();
+    _socket = socket;
+    _subscription = socket.listen(
+      _onMessage,
+      onError: _onSocketError,
+      onDone: _onSocketDone,
+      cancelOnError: false,
+    );
+
+    try {
+      final setup = <String, dynamic>{
+        'setup': <String, dynamic>{
+          'model': normalizeLiveCallModel(session.model),
+        },
+      };
+      socket.add(jsonEncode(setup));
+      await setupComplete.future.timeout(setupTimeout);
+    } on TimeoutException {
+      throw const LiveCallException(LiveCallFailure.network);
+    } on LiveCallException {
+      rethrow;
+    } catch (_) {
+      throw const LiveCallException(LiveCallFailure.network);
+    }
+  }
+
+  Future<bool> _ensureRemote() async {
+    if (_closing) return false;
+    if (_setupDone) return true;
+    final opening = _remoteConnection;
+    if (opening != null) return opening;
+    if (!_deferred) return false;
+    _deferred = false;
+    final session = _deferredSession;
+    _deferredSession = null;
+    try {
+      return await (_remoteConnection = _connectDeferred(session));
+    } finally {
+      _remoteConnection = null;
+    }
+  }
+
+  Future<bool> _connectDeferred(ServerLiveCallSession? session) async {
+    try {
+      if (useRelay) {
+        await _openRelay();
+        return _setupDone && !_closing;
+      }
+      final next =
+          session != null &&
+              session.newSessionExpireTime.isAfter(
+                DateTime.now().add(setupTimeout),
+              )
+          ? session
+          : await _createSession();
+      if (_closing) return false;
+      if (!next.manualActivity)
+        throw const LiveCallException(LiveCallFailure.configuration);
+      await _openSocket(next);
+      return _setupDone && !_closing;
+    } on LiveCallException catch (error) {
+      if (!_closing) _events.add(LiveCallEnded(error.failure));
+      return false;
+    }
   }
 
   @override
@@ -226,10 +280,28 @@ class ServerLiveCallTransport implements LiveCallTransport {
         return;
       }
       _reviewedAudio = null;
-      unawaited(_sendActivity({'activityStart': {}}, notify: false));
-      _sendPcmSync(pending.takeBytes());
+      if (!_setupDone) {
+        _openingAudio = _openStreamingTurn(
+          pending.takeBytes(),
+          _reviewGeneration,
+        );
+      } else {
+        unawaited(_sendActivity({'activityStart': {}}, notify: false));
+        _sendPcmSync(pending.takeBytes());
+      }
     }
+    final opening = _openingAudio;
+    final generation = _reviewGeneration;
+    if (opening != null && (!await opening || !_reviewIsCurrent(generation)))
+      return;
     _sendPcmSync(pcm);
+  }
+
+  Future<bool> _openStreamingTurn(Uint8List prefix, int generation) async {
+    if (!await _ensureRemote() || !_reviewIsCurrent(generation)) return false;
+    await _sendActivity({'activityStart': {}}, notify: false);
+    _sendPcmSync(prefix);
+    return true;
   }
 
   void _sendPcmSync(Uint8List pcm) {
@@ -259,10 +331,11 @@ class ServerLiveCallTransport implements LiveCallTransport {
   @override
   Future<void> sendActivityStart() async {
     _interruptReviewedTurn();
+    _openingAudio = null;
     if (reviewedReplies != null &&
         _manualActivity &&
         !_remotePending &&
-        _setupDone &&
+        (_setupDone || _deferred || _remoteConnection != null) &&
         !_closing) {
       _reviewedAudio = BytesBuilder();
       onActivityWrite?.call('activityStart');
@@ -276,6 +349,11 @@ class ServerLiveCallTransport implements LiveCallTransport {
     final pending = _reviewedAudio;
     _reviewedAudio = null;
     if (pending == null) {
+      final opening = _openingAudio;
+      _openingAudio = null;
+      final generation = _reviewGeneration;
+      if (opening != null && (!await opening || !_reviewIsCurrent(generation)))
+        return;
       _remotePending = true;
       await _sendActivity({'activityEnd': {}});
       return;
@@ -297,6 +375,7 @@ class ServerLiveCallTransport implements LiveCallTransport {
     debugPrint(
       'live_reviewed_reply speech_fallback=${text == null ? 'recognizer' : 'lookup_or_audio'}',
     );
+    if (!await _ensureRemote() || !_reviewIsCurrent(generation)) return;
     _remotePending = true;
     await _sendActivity({'activityStart': {}}, notify: false);
     _sendPcmSync(pcm);
@@ -388,32 +467,49 @@ class ServerLiveCallTransport implements LiveCallTransport {
         await _tryReviewed(text, generation, spoken: false))
       return true;
     if (!_reviewIsCurrent(generation)) return false;
-    return _sendProviderText(text);
+    return _sendProviderText(text, generation);
   }
 
-  bool _sendProviderText(String text) {
+  Future<bool> _sendProviderText(
+    String text,
+    int generation, {
+    bool reviewedHandoff = false,
+  }) async {
     if (useRelay) return false;
-    final socket = _socket;
     final message = text.trim();
-    if (_closing || socket == null || !_setupDone || message.isEmpty) {
+    if (message.isEmpty ||
+        !await _ensureRemote() ||
+        !_reviewIsCurrent(generation)) {
       return false;
     }
+    final socket = _socket!;
     try {
-      socket.add(
-        jsonEncode(<String, dynamic>{
-          'clientContent': <String, dynamic>{
-            'turns': <Map<String, dynamic>>[
-              <String, dynamic>{
-                'role': 'user',
-                'parts': <Map<String, dynamic>>[
-                  <String, dynamic>{'text': message},
-                ],
-              },
-            ],
-            'turnComplete': true,
-          },
-        }),
-      );
+      if (reviewedHandoff) {
+        // Manual activity lets Gemini generate from the complete handoff.
+        for (final input in [
+          {'activityStart': {}},
+          {'text': message},
+          {'activityEnd': {}},
+        ]) {
+          socket.add(jsonEncode({'realtimeInput': input}));
+        }
+      } else {
+        socket.add(
+          jsonEncode({
+            'clientContent': {
+              'turns': [
+                {
+                  'role': 'user',
+                  'parts': [
+                    {'text': message},
+                  ],
+                },
+              ],
+              'turnComplete': true,
+            },
+          }),
+        );
+      }
       _remotePending = true;
       return true;
     } catch (_) {
@@ -446,47 +542,79 @@ class ServerLiveCallTransport implements LiveCallTransport {
       return false;
     }
     if (starter == null || !_reviewIsCurrent(generation)) return false;
-    final answer = reviewed.next(starter);
+    var answer = reviewed.next(starter);
+    final cached = answer != null;
+    var followUpRoute = 'gemini_text';
     if (answer == null) {
-      final sent = _sendProviderText(reviewed.handoff(starter));
-      if (sent && spoken)
-        _events.add(LiveCallUserSpeech(message, finished: true));
-      if (sent)
-        debugPrint(
-          'live_reviewed_reply source=${spoken ? 'speech' : 'typed'} route=gemini previous=4',
+      try {
+        answer = await reviewed.followUp?.call(
+          starter.question,
+          reviewed.earlier(starter),
         );
-      return sent;
+      } catch (_) {
+        followUpRoute = 'unavailable';
+        answer =
+            'I’m having trouble getting a fresh reply right now. You can try asking again in a moment.';
+      }
+      if (!_reviewIsCurrent(generation)) return false;
+      if (answer == null) {
+        // Older Workers still use the voice socket for the handoff.
+        final sent = await _sendProviderText(
+          reviewed.handoff(starter),
+          generation,
+          reviewedHandoff: true,
+        );
+        if (sent && spoken) {
+          _events.add(LiveCallUserSpeech(message, finished: true));
+        }
+        if (sent) {
+          debugPrint(
+            'live_reviewed_reply source=${spoken ? 'speech' : 'typed'} route=gemini previous=4',
+          );
+        }
+        return sent;
+      }
     }
-    final lead = '${reviewed.spokenCitation(starter)}. ';
-    Uint8List? audio;
-    try {
-      audio = await reviewed.synthesize('$lead$answer');
-    } catch (_) {
-      // A platform synthesis failure uses the normal voice path.
-    }
+    final lead = cached ? '${reviewed.spokenCitation(starter)}. ' : null;
+    final audio = await _synthesizeReviewed('${lead ?? ''}$answer');
     if (!_reviewIsCurrent(generation)) return false;
-    if (audio == null || audio.isEmpty) {
+    final canSpeak = audio != null && audio.isNotEmpty;
+    if (cached && !canSpeak) {
       debugPrint('live_reviewed_reply synthesis_failed');
       return false;
     }
     if (spoken) _events.add(LiveCallUserSpeech(message, finished: true));
-    reviewed.markPlayed(starter, answer);
-    debugPrint(
-      'live_reviewed_reply source=${spoken ? 'speech' : 'typed'} route=cache served=${reviewed.earlier(starter).length}',
-    );
+    if (cached) reviewed.markPlayed(starter, answer);
+    final route = cached
+        ? 'cache served=${reviewed.earlier(starter).length}'
+        : '$followUpRoute previous=4';
+    debugPrint('live_reviewed_reply source=${spoken ? 'speech' : 'typed'} route=$route');
     final turn = _turns.content();
-    _playingReviewedTurn = turn;
     _events.add(
       LiveCallModelSpeech(
         answer,
         finished: true,
         turnId: turn,
-        verifiedCitation: '${starter.reference} (BSB)',
+        verifiedCitation: cached ? '${starter.reference} (BSB)' : null,
         spokenLeadText: lead,
+        localPlayback: canSpeak,
       ),
     );
-    unawaited(_playReviewedAudio(audio, turn, generation));
+    if (canSpeak) {
+      _playingReviewedTurn = turn;
+      unawaited(_playReviewedAudio(audio, turn, generation));
+    } else {
+      _events.add(LiveCallTurnComplete(turnId: _turns.turnComplete()));
+    }
     return true;
+  }
+
+  Future<Uint8List?> _synthesizeReviewed(String text) async {
+    try {
+      return await reviewedReplies!.synthesize(text);
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> _playReviewedAudio(
@@ -511,6 +639,8 @@ class ServerLiveCallTransport implements LiveCallTransport {
   @override
   Future<void> close() async {
     _closing = true;
+    _deferred = false;
+    _deferredSession = null;
     _reviewedAudio = null;
     _playingReviewedTurn = null;
     _setupDone = false;

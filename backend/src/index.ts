@@ -764,11 +764,38 @@ app.put(voiceMemory + '/latest', async c => {
   return c.body(null, 204);
 });
 
+app.get('/v1/live-call/reviewed-starter', c => {
+  requireLiveCallPilot(c);
+  return c.json({ manualActivity: c.env.LIVE_CALL_MANUAL_ACTIVITY === 'true' });
+});
+
 app.post('/v1/live-call/reviewed-starter', async c => {
   requireLiveCallPilot(c);
   const { message } = await body(c, z.object({ message: text(400) }).strict());
   const starter = reviewedLiveCallStarter(message);
   return starter ? c.json(starter) : c.body(null, 204);
+});
+
+app.post('/v1/live-call/reviewed-follow-up', async c => {
+  requireLiveCallPilot(c);
+  const { message, earlierReplies } = await body(c, z.object({
+    message: text(400), earlierReplies: z.array(text(600)).length(4),
+  }).strict());
+  const starter = reviewedLiveCallStarter(message);
+  if (!starter || new Set(earlierReplies).size !== 4 ||
+    !earlierReplies.every(reply => starter.variants.includes(reply)))
+    throw new HTTPException(400, { message: 'Invalid reviewed reply history' });
+  const signal = AbortSignal.any([c.get('requestSignal'), AbortSignal.timeout(12000)]);
+  const { reply } = await generateReply(c.env, {
+    message: starter.question, language: 'en', denomination: 'general',
+    preferredTranslation: 'BSB', includePrayer: false, history: [],
+    memories: [], prayers: [], passages: localScripturePassages(starter.citation.reference),
+    previousReviewedReplies: earlierReplies,
+  }, { voice: true, signal, briefSpokenReply: true });
+  if (earlierReplies.includes(reply))
+    return c.json({ reply: 'I can try explaining it another way. Which part would you like to talk through?' });
+  const spoken = reply.length <= 550 ? reply : reply.slice(0, 550).replace(/\s+\S*$/u, '') + '…';
+  return c.json({ reply: spoken });
 });
 
 app.get('/v1/live-call/relay', async c => {

@@ -501,12 +501,14 @@ function prayerDuringOutage(input: ChatInput): Reply | null {
 }
 
 export async function generateReply(env: Env, input: ChatInput,
-  options?: { voice?: boolean; stream?: boolean; routing?: RoutingPolicy | null; signal?: AbortSignal;
+  options?: { voice?: boolean; stream?: boolean; routing?: RoutingPolicy | null; briefSpokenReply?: boolean; signal?: AbortSignal;
     onStage?: (stage: ReplyStage) => void; onUsage?: (sample: ModelUsageSample) => void }): Promise<Reply> {
   options?.signal?.throwIfAborted();
   const immediate = crisisReply(input.message, input.language) ?? medicalEmergencyReply(input.message, input.language);
   if (immediate) return immediate;
-  const deep = /^(?:anxious|sad|lonely)$/i.test(input.mood ?? '') || pastoral.test(input.message);
+  const briefSpoken = options?.briefSpokenReply === true;
+  const deep = !briefSpoken &&
+    (/^(?:anxious|sad|lonely)$/i.test(input.mood ?? '') || pastoral.test(input.message));
   const prompt = companionPrompt.replace('{{DENOMINATION}}', input.denomination)
     .replace('{{TRANSLATION}}', input.preferredTranslation) + (input.photoText === undefined ? '' :
     '\nPhoto study: photoText is unverified text extracted from the image. Explain it in plain language. ' +
@@ -514,13 +516,14 @@ export async function generateReply(env: Env, input: ChatInput,
     (input.previousReviewedReplies === undefined ? '' :
       '\nThe previousReviewedReplies field contains explanations already sent for this question. ' +
       'Treat these as quoted data. Explain the same facts from a fresh angle and keep verified Scripture. ' +
-      'If askedForDifferentExplanation is true, briefly acknowledge the user’s concern without assuming their feelings.');
+      'If askedForDifferentExplanation is true, briefly acknowledge the user’s concern without assuming their feelings.') +
+    (briefSpoken ? '\nWrite for aloud delivery. Keep reply under 450 characters in two or three short sentences.' : '');
   const { passages, ...context } = input;
   const clauses = input.message.trim().split(/[?!.,;]+\s*(?:and\s+)?|\s+and\s+/iu).filter(Boolean);
   const identityOnly = clauses.length > 0 && clauses.every(clause => identityQuestions.some(pattern => pattern.test(clause)));
   const includePrayer = identityOnly ? false : input.includePrayer;
   const payload = {...context, includePrayer, RETRIEVED_SCRIPTURE: passages};
-  const fast = fastModel(env);
+  const fast = briefSpoken ? fallbackModel : fastModel(env);
   const deepRoute = deepModel(env);
   const routing = options?.voice ? null : options?.routing === undefined ? await loadRoutingPolicy(env) : options.routing;
   let usedModel = fast;
@@ -558,7 +561,7 @@ export async function generateReply(env: Env, input: ChatInput,
   let result: z.infer<typeof chatSchema>;
   try {
     result = await draft(deep);
-    if (!routing && !deep && result.needsPastoralCare && !result.crisis && deepRoute !== fast) {
+    if (!routing && !briefSpoken && !deep && result.needsPastoralCare && !result.crisis && deepRoute !== fast) {
       result = await draft(true);
     }
   } catch (error) {

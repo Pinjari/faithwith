@@ -44,12 +44,12 @@ The verified toolchain for this checkout is **Flutter 3.50.1 stable / Dart 3.14.
 
    Download a fresh `google-services.json` after saving the fingerprints and enabling Google. If Google sign-in is restricted to test users in Google Auth Platform, add your tester there.
 3. For iOS, register `com.example.christianCompanionApp` in the same Firebase project and download its `GoogleService-Info.plist` after enabling Google. In Xcode, choose your development team for Runner if a device build needs signing. Apple sign-in uses the same Firebase project and remains hidden until the Apple provider and the Runner **Sign in with Apple** capability are configured. For Apple, use an eligible bundle identifier and match it in both Xcode and the configuration helper before release.
-4. From `mobile/`, build the local configuration from the downloaded files:
+4. Save the Android file as `mobile/android/app/google-services.json` (git ignores it, and the build does not read it because the Google Services Gradle plugin is not applied). From `mobile/`, build the local configuration from the downloaded files:
 
    ```sh
-   python3 tool/configure_firebase_beta.py --android "$HOME/Downloads/google-services.json"
+   python3 tool/configure_firebase_beta.py --android android/app/google-services.json
    # If testing iOS as well:
-   python3 tool/configure_firebase_beta.py --android "$HOME/Downloads/google-services.json" \
+   python3 tool/configure_firebase_beta.py --android android/app/google-services.json \
      --ios "$HOME/Downloads/GoogleService-Info.plist"
    ```
 

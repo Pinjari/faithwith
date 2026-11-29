@@ -40,6 +40,7 @@ class LiveCallReviewedReplies {
     required this.lookup,
     required this.transcribe,
     required this.synthesize,
+    this.followUp,
   });
 
   factory LiveCallReviewedReplies.android(
@@ -49,6 +50,7 @@ class LiveCallReviewedReplies {
     const channel = MethodChannel('christian_companion/live_reviewed_speech');
     final locale = ttsLocaleForLanguage(language);
     return LiveCallReviewedReplies(
+      followUp: api.liveCallReviewedFollowUp,
       lookup: (text) async => LiveReviewedStarter.fromJson(
         await api
             .liveCallReviewedStarter(text)
@@ -71,6 +73,7 @@ class LiveCallReviewedReplies {
   final Future<LiveReviewedStarter?> Function(String) lookup;
   final Future<String?> Function(Uint8List) transcribe;
   final Future<Uint8List?> Function(String) synthesize;
+  final Future<String?> Function(String, List<String>)? followUp;
   final _played = <String, List<String>>{};
   final _random = Random();
 

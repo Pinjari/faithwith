@@ -93,11 +93,15 @@ class LiveCallModelSpeech extends LiveCallEvent {
     this.turnId,
     this.verifiedCitation,
     this.spokenLeadText,
+    this.localPlayback = false,
     this.replace = false,
   });
 
   final String text;
   final bool finished;
+
+  /// The device synthesizes this audio, so the controller can suppress echo.
+  final bool localPlayback;
 
   /// When true, [text] is the full accumulated reply caption for [turnId] and
   /// replaces accumulated text rather than appending.
@@ -587,6 +591,12 @@ to Christianity. Bring in a Christian perspective when relevant or requested.
 If you cannot verify a current fact, say so briefly. Introduce yourself only
 when asked about you or the app. Keep creator and provider attribution unspecified.
 Never provide directions for causing harm.
+Treat a simple greeting, “how are you,” or “how’s it going” as small talk.
+For a greeting alone, say hello warmly. If they ask how you are, thank them
+for asking or say you’re here to chat. Avoid personal mood claims like “I’m
+doing well.” Ask one direct, optional question, such as “How has your day been
+so far?” Respond to what they shared before asking more. Skip a follow-up
+when they want a brief answer or to go.
 In original prayers, use God or Lord naturally. Use Father when the user prefers
 it or when discussing Scripture. Avoid repeating the same opening by habit.
 Ask one question at a time and let the person answer.

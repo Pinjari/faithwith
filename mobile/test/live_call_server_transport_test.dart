@@ -53,7 +53,7 @@ void main() {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
     final upstream = <Map<String, dynamic>>[];
-    final handoff = Completer<String>();
+    final sentHandoff = Completer<void>();
     server.listen((request) async {
       final socket = await WebSocketTransformer.upgrade(request);
       socket.listen((raw) {
@@ -62,12 +62,8 @@ void main() {
           socket.add(jsonEncode({'setupComplete': {}}));
         } else {
           upstream.add(message);
-          if (message case {
-            'clientContent': {
-              'turns': [{'parts': [{'text': final String text}]}],
-            },
-          }) {
-            handoff.complete(text);
+          if (message case {'realtimeInput': {'activityEnd': _}}) {
+            sentHandoff.complete();
           }
         }
       });
@@ -83,15 +79,35 @@ void main() {
       'Philippians 4:6-7',
     );
     final spoken = <String>[];
+    var sessions = 0;
+    var sockets = 0;
     final transport = ServerLiveCallTransport(
       endpoint: 'ws://${server.address.address}:${server.port}',
       sessionFactory: () async => ServerLiveCallSession(
-        token: 'test',
+        token: 'test-${++sessions}',
         model: 'test-model',
         manualActivity: true,
-        newSessionExpireTime: DateTime.utc(2026),
-        expireTime: DateTime.utc(2026),
+        newSessionExpireTime: DateTime.now().add(
+          Duration(seconds: sessions == 1 ? -1 : 60),
+        ),
+        expireTime: DateTime.now().add(const Duration(minutes: 5)),
       ),
+      webSocketConnector:
+          (
+            url, {
+            protocols,
+            headers,
+            compression = CompressionOptions.compressionDefault,
+          }) {
+            sockets++;
+            expect(Uri.parse(url).queryParameters['access_token'], 'test-2');
+            return WebSocket.connect(
+              url,
+              protocols: protocols,
+              headers: headers,
+              compression: compression,
+            );
+          },
       reviewedReplies: LiveCallReviewedReplies(
         lookup: (text) async => text == starter.question ? starter : null,
         transcribe: (_) async => starter.question,
@@ -110,9 +126,20 @@ void main() {
       await transport.sendActivityStart();
       await transport.sendAudio(Uint8List(32));
       await transport.sendActivityEnd();
+      if (i < 4) {
+        expect(sockets, 0);
+        expect(sessions, 1);
+      }
     }
-    final text = await handoff.future.timeout(const Duration(seconds: 1));
-    expect(upstream, hasLength(1));
+    await sentHandoff.future.timeout(const Duration(seconds: 1));
+    expect(upstream, [
+      {'realtimeInput': {'activityStart': {}}},
+      {'realtimeInput': {'text': isA<String>()}},
+      {'realtimeInput': {'activityEnd': {}}},
+    ]);
+    final text = upstream[1]['realtimeInput']['text'] as String;
+    expect(sockets, 1);
+    expect(sessions, 2);
     expect(
       spoken.toSet(),
       starter.variants
@@ -129,6 +156,84 @@ void main() {
     );
     expect(text, contains(jsonEncode(captions.map((e) => e.text).toList())));
   });
+
+  test(
+    'reviewed calls need no voice token and play a Gemini text follow-up',
+    () async {
+      const starter = LiveReviewedStarter(
+        'What does the Bible say about worry and anxiety?',
+        ['First', 'Second', 'Third', 'Fourth'],
+        'Philippians 4:6-7',
+      );
+      const followUp = 'Which part of the worry feels hardest to let go of?';
+      final earlier = <String>[];
+      final captions = <LiveCallModelSpeech>[];
+      final audio = <LiveCallAudio>[];
+      final played = Completer<void>();
+      final unavailable = Completer<void>();
+      var followUpCalls = 0;
+      var completed = 0;
+      var sessionRequests = 0;
+      final transport = ServerLiveCallTransport(
+        reviewedAvailability: () async => true,
+        sessionFactory: () async {
+          sessionRequests++;
+          throw StateError('Gemini voice unavailable');
+        },
+        reviewedReplies: LiveCallReviewedReplies(
+          lookup: (question) async => question == starter.question ? starter : null,
+          transcribe: (_) async => starter.question,
+          synthesize: (text) async =>
+              text.contains('trouble') ? null : Uint8List(32),
+          followUp: (question, delivered) async {
+            expect(question, starter.question);
+            earlier
+              ..clear()
+              ..addAll(delivered);
+            if (++followUpCalls == 2) throw StateError('Gemini text unavailable');
+            return followUp;
+          },
+        ),
+      );
+      addTearDown(transport.close);
+      final subscription = transport.events.listen((event) {
+        if (event case LiveCallModelSpeech speech) captions.add(speech);
+        if (event case LiveCallAudio playback) audio.add(playback);
+        if (event is LiveCallTurnComplete) {
+          completed++;
+          if (completed == 5) played.complete();
+          if (completed == 6) unavailable.complete();
+        }
+      });
+      addTearDown(subscription.cancel);
+      await transport.connect();
+      expect(transport.manualActivity, isTrue);
+      for (var turn = 0; turn < 5; turn++) {
+        await transport.sendActivityStart();
+        await transport.sendAudio(Uint8List(32));
+        await transport.sendActivityEnd();
+      }
+      await played.future.timeout(const Duration(seconds: 1));
+      expect(captions.take(4).map((caption) => caption.text), earlier);
+      expect(earlier.toSet(), starter.variants.toSet());
+      expect(
+        captions.take(4).map((caption) => caption.verifiedCitation),
+        everyElement('Philippians 4:6-7 (BSB)'),
+      );
+      expect(captions.last.text, followUp);
+      expect(captions.last.localPlayback, isTrue);
+      expect(audio, hasLength(5));
+      expect(followUpCalls, 1);
+      expect(await transport.sendText(starter.question), isTrue);
+      await unavailable.future.timeout(const Duration(seconds: 1));
+      expect(captions.last.text, contains('trouble getting a fresh reply'));
+      expect(captions.last.localPlayback, isFalse);
+      expect(audio, hasLength(5));
+      expect(sessionRequests, 0);
+      expect(await transport.sendText('An uncached question'), isFalse);
+      expect(sessionRequests, 1);
+    },
+  );
 
   test(
     'transport selector uses the private server mode by default contract',

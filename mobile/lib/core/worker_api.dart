@@ -857,6 +857,38 @@ class WorkerApi {
         options: Options(contentType: Headers.jsonContentType),
       )).data;
 
+  Future<bool> liveCallReviewedAvailable() async {
+    try {
+      final response = await _dio.get<Json>('/v1/live-call/reviewed-starter');
+      return response.data?['manualActivity'] == true;
+    } on DioException catch (error) {
+      if (error.response?.statusCode == 404) return false;
+      rethrow;
+    }
+  }
+
+  Future<String?> liveCallReviewedFollowUp(
+    String message,
+    List<String> earlierReplies,
+  ) async {
+    try {
+      final response = await _dio.post<Json>(
+        '/v1/live-call/reviewed-follow-up',
+        data: {'message': message, 'earlierReplies': earlierReplies},
+        options: Options(
+          contentType: Headers.jsonContentType,
+          receiveTimeout: const Duration(seconds: 15),
+        ),
+      );
+      final reply = response.data?['reply'];
+      if (reply is String && reply.trim().isNotEmpty) return reply;
+      throw const FormatException('Live Call follow-up response was empty.');
+    } on DioException catch (error) {
+      if (error.response?.statusCode == 404) return null;
+      rethrow;
+    }
+  }
+
   /// Creates a one-use server-owned Live Call session.
   ///
   /// The returned token is kept in memory by the caller and must never be

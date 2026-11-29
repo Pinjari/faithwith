@@ -135,6 +135,33 @@ void main() {
         expect(audio.clears, 0);
       },
     );
+
+    test(
+      'cached reply blocks speaker feedback until the audio drains',
+      () async {
+        final controller = build();
+        addTearDown(controller.dispose);
+        await controller.start();
+        transport.emit(
+          const LiveCallModelSpeech(
+            'Paul encourages prayer with thanksgiving.',
+            verifiedCitation: 'Philippians 4:6-7 (BSB)',
+            turnId: 0,
+          ),
+        );
+        await reply(1, 0);
+        audio.audible();
+        await speak(1000, 2700, level: 4500);
+        expect(transport.wire, isEmpty);
+        transport.emit(const LiveCallTurnComplete(turnId: 0));
+        await pumpEventQueue();
+        audio.drain(controller.debugPlaybackTurnId);
+        await silence(2700, 2892, level: 4500);
+        expect(transport.wire, isEmpty);
+        await speak(3000, 3950);
+        expect(transport.wire.where((event) => event == 'start'), hasLength(1));
+      },
+    );
   });
 
   group('automatic mode', () {

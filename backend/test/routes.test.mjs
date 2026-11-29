@@ -169,6 +169,7 @@ test('Live Call session defaults system instruction to user preferred_language w
   }), env);
   assert.equal(session.status, 200);
   assert.match(capturedInstruction, /Default to the user's selected language \(Spanish\) unless they speak to you in another language\./);
+  assert.match(capturedInstruction, /ask one direct, optional question about their day/);
 });
 
 test('the Live Call pilot resolves four saved replies with a verified citation', async t => {
@@ -190,6 +191,61 @@ test('the Live Call pilot resolves four saved replies with a verified citation',
   assert.equal(variants.length, 4);
   assert.equal(new Set(variants).size, 4);
   assert.deepEqual(citation, { reference: 'Philippians 4:6-7', translation: 'BSB' });
+});
+
+test('reviewed Live Call starts without a Gemini session and sends the four verified replies to Gemini text', async t => {
+  const env = {
+    FIREBASE_PROJECT_ID: 'sample-project', LIVE_CALL_MODEL: 'gemini-live-test',
+    LIVE_CALL_TEST_UID: 'pilot', LIVE_CALL_MANUAL_ACTIVITY: 'true',
+  };
+  const message = 'What does the Bible say about worry and anxiety?';
+  const reply = 'Even a short prayer can give you a moment to breathe. What feels hardest to set down today?';
+  const generation = [];
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const url = new URL(input);
+    if (url.hostname === 'www.googleapis.com') return Response.json({ keys: [localJwk] });
+    assert.equal(url.hostname, 'gateway.ai.cloudflare.com');
+    assert.match(url.pathname, /gemini-3\.5-flash-lite:generateContent$/);
+    generation.push(JSON.parse(init.body));
+    return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({
+      reply, crisis: false, needsPastoralCare: true, suggestedPrayer: null,
+      detectedEmotion: 'calm', avatarExpression: 'calm', usedCitationIds: [],
+    }) }] } }] });
+  });
+  const send = (path, uid, payload, bindings = env) => app.fetch(new Request('https://api.test/v1/live-call/' + path, {
+    method: payload === undefined ? 'GET' : 'POST',
+    headers: { 'content-type': 'application/json', Authorization: localCredentials(uid, env.FIREBASE_PROJECT_ID) },
+    body: payload === undefined ? undefined : JSON.stringify(payload),
+  }), bindings);
+  assert.equal((await send('reviewed-starter', 'other')).status, 404);
+  assert.deepEqual(await (await send('reviewed-starter', 'pilot')).json(), { manualActivity: true });
+  const disabled = await send('reviewed-starter', 'pilot', undefined, {
+    ...env, LIVE_CALL_MANUAL_ACTIVITY: 'false',
+  });
+  assert.deepEqual(await disabled.json(), { manualActivity: false });
+  const saved = await (await send('reviewed-starter', 'pilot', { message })).json();
+  const earlierReplies = saved.variants.toReversed();
+  const payload = { message, earlierReplies };
+  const withKey = { ...env, GEMINI_API_KEY: 'test-key',
+    AI_GATEWAY_BASE_URL: 'https://gateway.ai.cloudflare.com/v1/test/test/google-ai-studio' };
+  assert.equal((await send('reviewed-follow-up', 'other', payload, withKey)).status, 404);
+  assert.equal((await send('reviewed-follow-up', 'pilot', {
+    ...payload, earlierReplies: [earlierReplies[0], earlierReplies[0], ...earlierReplies.slice(2)],
+  }, withKey)).status, 400);
+  assert.equal(generation.length, 0);
+  const followUp = await send('reviewed-follow-up', 'pilot', payload, withKey);
+  assert.equal(followUp.status, 200);
+  assert.deepEqual(await followUp.json(), { reply });
+  assert.equal(generation.length, 1);
+  const [request] = generation;
+  const input = JSON.parse(request.contents[0].parts[0].text);
+  assert.deepEqual(input.previousReviewedReplies, earlierReplies);
+  assert.equal(input.RETRIEVED_SCRIPTURE.length, 1);
+  assert.equal(input.RETRIEVED_SCRIPTURE[0].reference, 'Philippians 4:6-7');
+  assert.equal(input.RETRIEVED_SCRIPTURE[0].translation, 'BSB');
+  assert.match(input.RETRIEVED_SCRIPTURE[0].text, /prayer.*thanksgiving/);
+  assert.match(request.systemInstruction.parts[0].text, /Treat a simple greeting/);
+  assert.match(request.systemInstruction.parts[0].text, /Write for aloud delivery/);
 });
 
 test('signed-in reply reports are validated, owned, rate-limited and expire', async t => {
