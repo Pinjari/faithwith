@@ -600,9 +600,16 @@ test('upgrade/downgrade mid-month, Plus limit enforcement, prayers cap on reopen
   assert.match(delHtml, /Faith With/);
   assert.match(delHtml, /does not automatically cancel/i);
 
+  sqlite.prepare("INSERT INTO credit_balances(user_id, bonus_credits, updated_at) VALUES ('alice', 60, datetime('now')) ON CONFLICT(user_id) DO UPDATE SET bonus_credits=60").run();
+  sqlite.prepare("INSERT INTO credit_ledger(user_id, kind, amount, bucket, request_id, created_at) VALUES ('alice', 'pack_grant', 60, 'bonus', 'tx-alice-del', datetime('now'))").run();
+  sqlite.prepare("INSERT INTO credit_pack_grants(store_transaction_id, user_id, product_id, credits, plan_at_purchase) VALUES ('tx-alice-del', 'alice', 'faithwith_credits_small', 60, 'free')").run();
+
   const delRes = await req(env, 'DELETE', '/v1/account', { token: alice });
   assert.equal(delRes.status, 200);
   assert.equal(sqlite.prepare("SELECT id FROM users WHERE id='alice'").get(), undefined);
+  assert.equal(sqlite.prepare("SELECT user_id FROM credit_balances WHERE user_id='alice'").get(), undefined);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM credit_ledger WHERE user_id='alice'").get().n, 0);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM credit_pack_grants WHERE user_id='alice'").get().n, 0);
   rcSubscribers.set('alice', makeSub());
   await webhook({
     event: { id: 'ev-late-deleted', type: 'INITIAL_PURCHASE', event_timestamp_ms: 9000, app_user_id: 'alice', environment: 'PRODUCTION' },
