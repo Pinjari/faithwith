@@ -37,6 +37,7 @@ Target customer-facing prices (**India & US only; auto-renewing monthly; no tria
 3. Set base plan price: India ₹499 and US US$15.00 (**pending console confirmation** on tax-inclusive IN GST pricing display vs Play price-point rounding). Disable free trials / introductory pricing / promo codes.
 4. Enable Play Billing Real-Time Developer Notifications (RTDN) and connect Play service account credentials to RevenueCat.
 5. Configure Play Console Data Safety & Account Deletion URL (`https://<worker-host>/account-deletion`).
+6. Configure Play Console **App content → App access** using a dedicated `faith-with-production` Email/Password reviewer account and the **"Login with credentials"** instructions in [`mobile/README.md`](../mobile/README.md#emailpassword-access-for-qa-and-google-play-review) (never commit credentials).
 
 ### RevenueCat & Worker (Phase 1)
 1. Create Entitlement `companion_plus` and attach the Apple product ID and Google Play `<productId>:<basePlanId>` to it.

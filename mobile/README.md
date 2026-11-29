@@ -71,6 +71,25 @@ The verified toolchain for this checkout is **Flutter 3.50.1 stable / Dart 3.14.
 
 For a preview without Firebase, run `flutter run --dart-define=OFFLINE_PREVIEW=true`. This mode uses fixtures and keeps edits only until restart.
 
+### Email/Password access for QA and Google Play review
+
+The release build targets Firebase project `faith-with-production` (the default `FIREBASE_PROJECT_ID` in `lib/core/auth_gate.dart` and `mobile/.env.firebase-beta.json`). The sign-in screen keeps **Continue with Apple** (iOS) and **Continue with Google** as primary choices and hides the email/password form behind a secondary **Login with credentials** button. In-app signup, password reset, and account linking are intentionally omitted.
+
+1. **Enable the provider in `faith-with-production`:**
+   - Open [Firebase Authentication → Sign-in method](https://console.firebase.google.com/project/faith-with-production/authentication/providers).
+   - Enable **Email/Password** and save. Leave **Email link (passwordless sign-in)** disabled so sign-in never requires a one-time code.
+   - Note: Keep project-wide user creation enabled so first-time Apple and Google sign-ins continue to work; the app omits email/password self-registration, password reset, and account linking from the UI.
+2. **Manually provision separate QA and reviewer accounts:**
+   - In **Firebase Authentication → Users → Add user**, create two separate accounts with distinct emails and strong unique passwords:
+     - An **internal QA** account (use this account for destructive tests such as **Delete account**).
+     - A dedicated **Google Play reviewer** account (reusable across review passes, with no one-time code or 2FA).
+   - Never place real credentials in app source, git-tracked files, `.env` files, command logs, `HANDOFF.md`, or `MEMORY.md`. Store them only in your password manager and Play Console's **App access** fields.
+   - Standard signed-in features (onboarding, Chat, Voice Note, Bible Photo Study, Daily Devotional, Prayer Journal, Profile, Sign out, and Account deletion) work for any `faith-with-production` account. If a submitted build enables `LIVE_CALL=true`, also ensure the reviewer UID is authorized in the Worker's `LIVE_CALL_PILOT_UIDS` secret (or ship with `LIVE_CALL=false` if Live Talk is not part of the release). Do not run destructive deletion tests on the active reviewer account before review finishes.
+3. **Google Play Console → App access instructions:**
+   - In Google Play Console → **App content → App access**, choose **All or some functionality is restricted**, add the provisioned reviewer email and password, and include these instructions:
+
+     > Open the app and tap "Login with credentials" below the Google sign-in button. Enter the provided reviewer email and password, then tap "Sign in" to complete onboarding and access all app features. No one-time code or two-factor verification is required. This account may be reused across review passes.
+
 ### Try live text progress locally
 
 From `backend/`, run `npm run db:migrate:local`, then
