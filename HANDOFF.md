@@ -1,5 +1,27 @@
 # Project handoff
 
+## 2026-11-29 — Deployed the App Review backend
+
+- Deployed local `main` to `christian-companion-api`. Backend commit `2a93a35` enables sandbox purchases and leaves paywall selling disabled. The backend deploy created `26f4e713-2c94-4f7d-9bfd-e333d135bcda`. After RevenueCat setup, production serves `be8b41c2-6e80-4dfc-8ff4-433ea196d6ea` at 100%. Pre-release Worker rollback reference: `90cbde83-69a0-4dca-864a-7badac07e09c`.
+- Applied production D1 migrations `0006_voice_continuity.sql`, `0007_companion_plus.sql`, `0008_plus_storefront_limits.sql`, `0010_llm_fallback.sql`, `0011_llm_routing_policy.sql`, and `0012_live_routing_policy.sql`. Pre-migration Time Travel bookmark: `00000056-00000000-00005132-dc5e19b7092abc1280822254d7b99424`.
+- Typecheck, all 80 backend tests, and Wrangler dry run passed. Production health returned 200. Account deletion information, privacy, and terms returned 200 HTML. Anonymous billing status and account deletion returned 401. Signed-in iPhone simulator Chat returned 200. The anonymous RevenueCat webhook returned 503 before configuration and 401 on recheck after the user replaced the misnamed bindings and updated the integration.
+- Authenticated RevenueCat event delivery and a sandbox purchase remain unverified. The known npm audit finding remains unresolved. Enable paywall selling in `backend/wrangler.jsonc` and deploy before App Store submission. Continuity changes are committed locally with this entry. No GitHub push.
+
+## 2026-11-29 — Added Faith With privacy policy and terms pages
+
+- Added the requested public `GET /privacy` and `GET /terms` pages in `backend/src/legal.ts` and `backend/src/index.ts`, with anonymous-route tests in `backend/test/routes.test.mjs`. Committed those three files as `1144a83`. Continuity changes are local and uncommitted.
+- Verified `npm run typecheck` and all 80 `npm test` tests pass. The new test checks anonymous 200 responses, HTML content type, document titles, support email and absence of unresolved placeholders. Compared rendered body text to the supplied copy after substitution.
+- This change was local at the time. The App Review deployment above verified the hosted URLs.
+
+## 2026-11-29 — Installed Android `faith-with-production` Firebase config locally
+
+- **Snapshot**: local & remote `main` at `d4a7134` (`d4a71346ed8d7dddf5d956a1ab45cbc39520e474`); moved `/Users/aminpinjari/Downloads/google-services (1).json` into gitignored `mobile/android/app/google-services.json` (`0600`) and updated gitignored `mobile/.env.firebase-beta.json` (`0600`) with `FIREBASE_ANDROID_APP_ID` and `FIREBASE_ANDROID_API_KEY` while preserving all existing iOS settings. Zero secrets logged or committed; zero push/deploy.
+- **Verified**:
+  - Validated `google-services.json` matches `project_id: faith-with-production`, package `com.niyatway.biblecompanion`, matching `FIREBASE_MESSAGING_SENDER_ID`, and matching Web OAuth client (`client_type: 3`) in `.env.firebase-beta.json`.
+  - Confirmed `git check-ignore` covers both `mobile/android/app/google-services.json` and `mobile/.env.firebase-beta.json` (`git status --short` clean before continuity updates).
+  - `./.tooling/flutter/bin/flutter build apk --debug --no-pub --dart-define-from-file=.env.firebase-beta.json`: `assembleDebug` (`21.6s`) built `build/app/outputs/flutter-apk/app-debug.apk`.
+- **Pending**: signed-in Google Sign-In test on Pixel 9 Pro XL with `--dart-define-from-file=.env.firebase-beta.json`.
+
 ## 2026-11-29 — Committed all verified code to `main` and pushed to `origin/main`
 
 - **Snapshot**: consolidated all workspace changes onto `main` (`fa77761`, `553191c`, plus continuity commit; `ai-fallback` `60ecdef` and `package-rename` `e4b1d36` already ancestors of `main`; second worktree `Companion Christian Code-package-rename` clean) and pushed `main` to `git@github.com:Pinjari/faithwith.git` (`origin/main` updated from `120314c`). Zero credentials or ignored local config files committed.
