@@ -2,9 +2,13 @@ import 'dart:io';
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
+import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../app.dart';
 import '../features/companion_mark.dart';
@@ -16,11 +20,15 @@ import 'worker_api.dart';
 
 const _googleWebClient = String.fromEnvironment('GOOGLE_WEB_CLIENT_ID');
 const _googleIosClient = String.fromEnvironment('GOOGLE_IOS_CLIENT_ID');
+const _enableAppleSignIn = bool.fromEnvironment(
+  'ENABLE_APPLE_SIGN_IN',
+  defaultValue: true,
+);
 
 FirebaseOptions betaFirebaseOptions() {
   const project = String.fromEnvironment(
     'FIREBASE_PROJECT_ID',
-    defaultValue: 'christiancompanion-erp',
+    defaultValue: 'faith-with-production',
   );
   const sender = String.fromEnvironment('FIREBASE_MESSAGING_SENDER_ID');
   final apiKey = Platform.isIOS
@@ -61,6 +69,35 @@ class _AuthGateState extends State<AuthGate> {
   bool _busy = false;
   String? _error;
 
+  late final TapGestureRecognizer _termsRecognizer = TapGestureRecognizer()
+    ..onTap = () => _openExternalUrl(companionTermsUrl);
+  late final TapGestureRecognizer _privacyRecognizer = TapGestureRecognizer()
+    ..onTap = () => _openExternalUrl(companionPrivacyUrl);
+
+  @override
+  void dispose() {
+    _termsRecognizer.dispose();
+    _privacyRecognizer.dispose();
+    super.dispose();
+  }
+
+  Future<void> _openExternalUrl(String url) async {
+    await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+  }
+
+  Future<GoogleSignIn> _ensureGoogleInitialized() async {
+    if (_googleWebClient.isEmpty ||
+        (Platform.isIOS && _googleIosClient.isEmpty)) {
+      throw StateError('Google OAuth client setup is required.');
+    }
+    final google = GoogleSignIn.instance;
+    await (_googleInitialization ??= google.initialize(
+      clientId: Platform.isIOS ? _googleIosClient : null,
+      serverClientId: _googleWebClient,
+    ));
+    return google;
+  }
+
   Future<void> _signIn({required bool apple}) async {
     if (_busy) return;
     setState(() {
@@ -71,15 +108,7 @@ class _AuthGateState extends State<AuthGate> {
       if (apple) {
         await widget.auth.signInWithProvider(AppleAuthProvider());
       } else {
-        if (_googleWebClient.isEmpty ||
-            (Platform.isIOS && _googleIosClient.isEmpty)) {
-          throw StateError('Google OAuth client setup is required.');
-        }
-        final google = GoogleSignIn.instance;
-        await (_googleInitialization ??= google.initialize(
-          clientId: Platform.isIOS ? _googleIosClient : null,
-          serverClientId: _googleWebClient,
-        ));
+        final google = await _ensureGoogleInitialized();
         final account = await google.authenticate();
         final token = account.authentication.idToken;
         if (token == null) throw StateError('Google returned no ID token.');
@@ -90,13 +119,13 @@ class _AuthGateState extends State<AuthGate> {
     } on GoogleSignInException catch (error) {
       if (mounted && error.code != GoogleSignInExceptionCode.canceled) {
         setState(
-          () => _error = 'Google sign-in failed. Check your beta setup.',
+          () => _error = "Google sign-in didn't finish. Please try again.",
         );
       }
     } catch (_) {
       if (mounted)
         setState(
-          () => _error = 'Sign-in failed. Check your beta setup and try again.',
+          () => _error = "Sign-in didn't finish. Please try again.",
         );
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -114,15 +143,48 @@ class _AuthGateState extends State<AuthGate> {
   }
 
   Future<void> _deleteAccount(WorkerApi api) async {
-    await api.deleteAccount();
-    await RevenueCatBillingClient().unbindUser();
     final current = widget.auth.currentUser;
+    String? appleAuthCode;
     if (current != null) {
+      final providers = current.providerData
+          .map((info) => info.providerId)
+          .toSet();
       try {
-        await current.delete();
-      } on FirebaseAuthException catch (e) {
-        if (e.code != 'requires-recent-login') rethrow;
+        if (providers.contains('apple.com')) {
+          final cred = await current.reauthenticateWithProvider(
+            AppleAuthProvider(),
+          );
+          appleAuthCode = cred.additionalUserInfo?.authorizationCode;
+        } else if (providers.contains('google.com')) {
+          final google = await _ensureGoogleInitialized();
+          final account = await google.authenticate();
+          final token = account.authentication.idToken;
+          if (token == null) {
+            throw const AccountDeleteReauthException();
+          }
+          await current.reauthenticateWithCredential(
+            GoogleAuthProvider.credential(idToken: token),
+          );
+        }
+      } on AccountDeleteReauthException {
+        rethrow;
+      } catch (_) {
+        throw const AccountDeleteReauthException();
       }
+    }
+
+    await api.deleteAccount();
+
+    if (appleAuthCode != null) {
+      try {
+        await widget.auth.revokeTokenWithAuthorizationCode(appleAuthCode);
+      } catch (_) {
+        // Continue deletion even if Apple token revocation fails.
+      }
+    }
+
+    if (current != null) {
+      await current.delete();
     }
     await _signOut();
   }
@@ -171,6 +233,10 @@ class _AuthGateState extends State<AuthGate> {
           ),
         );
       }
+      final showApple =
+          defaultTargetPlatform == TargetPlatform.iOS && _enableAppleSignIn;
+      final theme = Theme.of(context);
+      final isDark = theme.brightness == Brightness.dark;
       return Scaffold(
         body: Center(
           child: SingleChildScrollView(
@@ -182,25 +248,82 @@ class _AuthGateState extends State<AuthGate> {
                 const SizedBox(height: 16),
                 Text(
                   'Faith With',
-                  style: Theme.of(context).textTheme.headlineMedium,
+                  style: theme.textTheme.headlineMedium,
                 ),
                 const SizedBox(height: 20),
-                FilledButton(
-                  onPressed: _busy ? null : () => _signIn(apple: false),
-                  child: const Text('Continue with Google'),
-                ),
-                if (Platform.isIOS &&
-                    const bool.fromEnvironment('ENABLE_APPLE_SIGN_IN'))
-                  OutlinedButton(
-                    onPressed: _busy ? null : () => _signIn(apple: true),
-                    child: const Text('Continue with Apple'),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 320),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (showApple) ...[
+                        FilledButton.icon(
+                          key: const Key('sign-in-apple'),
+                          style: FilledButton.styleFrom(
+                            backgroundColor:
+                                isDark ? Colors.white : Colors.black,
+                            foregroundColor:
+                                isDark ? Colors.black : Colors.white,
+                            minimumSize: const Size.fromHeight(48),
+                          ),
+                          onPressed: _busy ? null : () => _signIn(apple: true),
+                          icon: const Icon(Icons.apple, size: 22),
+                          label: const Text('Continue with Apple'),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      OutlinedButton(
+                        key: const Key('sign-in-google'),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size.fromHeight(48),
+                        ),
+                        onPressed: _busy ? null : () => _signIn(apple: false),
+                        child: const Text('Continue with Google'),
+                      ),
+                    ],
                   ),
+                ),
+                const SizedBox(height: 16),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 320),
+                  child: Text.rich(
+                    TextSpan(
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                      children: [
+                        const TextSpan(text: 'By continuing you agree to our '),
+                        TextSpan(
+                          text: 'Terms of Use',
+                          style: TextStyle(
+                            color: theme.colorScheme.primary,
+                            decoration: TextDecoration.underline,
+                          ),
+                          recognizer: _termsRecognizer,
+                        ),
+                        const TextSpan(text: ' and '),
+                        TextSpan(
+                          text: 'Privacy Policy',
+                          style: TextStyle(
+                            color: theme.colorScheme.primary,
+                            decoration: TextDecoration.underline,
+                          ),
+                          recognizer: _privacyRecognizer,
+                        ),
+                      ],
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                ),
                 if (_busy)
                   const Padding(
                     padding: EdgeInsets.all(12),
                     child: CircularProgressIndicator(),
                   ),
-                if (_error != null) Text(_error!, textAlign: TextAlign.center),
+                if (_error != null) ...[
+                  const SizedBox(height: 12),
+                  Text(_error!, textAlign: TextAlign.center),
+                ],
               ],
             ),
           ),

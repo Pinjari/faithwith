@@ -1013,7 +1013,17 @@ String quotaLimitMessage(
   return 'You reached your $kind $mode limit. Resets $when.';
 }
 
+class AccountDeleteReauthException implements Exception {
+  const AccountDeleteReauthException();
+
+  static const message =
+      'Account not deleted. Please sign in again to confirm.';
+}
+
 String requestError(Object error) {
+  if (error is AccountDeleteReauthException) {
+    return AccountDeleteReauthException.message;
+  }
   if (error is QuotaExceededException) return quotaLimitMessage(error);
   if (error is PrayerLimitException) return prayerLimitMessage(error);
   if (error is FormatException)

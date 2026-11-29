@@ -216,6 +216,33 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Hello while offline'), findsOneWidget);
   });
+
+  testWidgets('the first-use notice names Gemini', (tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workerApiProvider.overrideWith((ref) => FakeWorkerApi()),
+          firstUseNoticeStoreProvider.overrideWith(
+            (ref) => InMemoryFirstUseNoticeStore(),
+          ),
+          onboardingStoreProvider.overrideWith(
+            (ref) => InMemoryOnboardingStore(completed: true),
+          ),
+          onboardingPreferencesStoreProvider.overrideWith(
+            (ref) => InMemoryOnboardingPreferencesStore(),
+          ),
+        ],
+        child: const CompanionApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining("Google's Gemini AI service"),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Anthropic or OpenAI'), findsOneWidget);
+  });
 }
 
 class _ChatPrivacyWorker extends FakeWorkerApi {

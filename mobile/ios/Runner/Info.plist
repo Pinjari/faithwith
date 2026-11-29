@@ -7,7 +7,9 @@
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Choose a Bible page photo for companion study.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Use your microphone for Live Talk and for voice notes you send to the companion.</string>
+	<string>Faith With uses the microphone when you record a voice note or talk with the companion.</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -69,15 +71,6 @@
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
-		<string>UIInterfaceOrientationLandscapeLeft</string>
-		<string>UIInterfaceOrientationLandscapeRight</string>
-	</array>
-	<key>UISupportedInterfaceOrientations~ipad</key>
-	<array>
-		<string>UIInterfaceOrientationPortrait</string>
-		<string>UIInterfaceOrientationPortraitUpsideDown</string>
-		<string>UIInterfaceOrientationLandscapeLeft</string>
-		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 </dict>
 </plist>

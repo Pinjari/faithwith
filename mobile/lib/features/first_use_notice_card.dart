@@ -17,7 +17,7 @@ class FirstUseNoticeCard extends StatefulWidget {
     'AI can be wrong. Check anything important with trusted people and Scripture.',
   ];
   static const privacyPoints = <String>[
-    'When you send a message, voice note, or study photo, a third-party AI service processes it to produce your reply.',
+    "When you send a message, voice note, or study photo, it is sent to Google's Gemini AI service to produce your reply. If Gemini is unavailable, a backup AI provider (Anthropic or OpenAI) may be used.",
     'Chat history older than 30 days is scheduled for deletion. You can delete it sooner in Chat privacy.',
   ];
   static const dismissLabel = 'Got it';

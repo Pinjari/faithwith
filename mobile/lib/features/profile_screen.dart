@@ -46,9 +46,11 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     }
   }
 
-  Future<void> _openManageSubscription(SubscriptionController sub) async {
-    final url = sub.manageSubscriptionUrl();
-    if (url == null) return;
+  Future<void> _openExternalUrl(
+    String url, {
+    required String fallbackTitle,
+    required String fallbackMessage,
+  }) async {
     final uri = Uri.tryParse(url);
     var launched = false;
     if (uri != null) {
@@ -62,10 +64,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       await showDialog<void>(
         context: context,
         builder: (context) => AlertDialog(
-          title: const Text('Manage subscription'),
-          content: SelectableText(
-            'Open your store subscription settings to manage or cancel:\n$url',
-          ),
+          title: Text(fallbackTitle),
+          content: SelectableText(fallbackMessage),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(context).pop(),
@@ -75,6 +75,17 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         ),
       );
     }
+  }
+
+  Future<void> _openManageSubscription(SubscriptionController sub) async {
+    final url = sub.manageSubscriptionUrl();
+    if (url == null) return;
+    await _openExternalUrl(
+      url,
+      fallbackTitle: 'Manage subscription',
+      fallbackMessage:
+          'Open your store subscription settings to manage or cancel:\n$url',
+    );
   }
 
   Future<void> _showHelp() => showHelpAndResourcesDialog(context);
@@ -128,9 +139,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       }
     } catch (error) {
       if (mounted) {
+        final message = error is AccountDeleteReauthException
+            ? AccountDeleteReauthException.message
+            : requestError(error);
         ScaffoldMessenger.of(
           context,
-        ).showSnackBar(SnackBar(content: Text(requestError(error))));
+        ).showSnackBar(SnackBar(content: Text(message)));
       }
     } finally {
       if (mounted) setState(() => _deletingAccount = false);
@@ -406,6 +420,34 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   leading: const Icon(Icons.help_outline),
                   title: const Text('Help & resources'),
                   onTap: () => unawaited(_showHelp()),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  key: const Key('profile-privacy-policy'),
+                  leading: const Icon(Icons.privacy_tip_outlined),
+                  title: const Text('Privacy Policy'),
+                  onTap: () => unawaited(
+                    _openExternalUrl(
+                      companionPrivacyUrl,
+                      fallbackTitle: 'Privacy Policy',
+                      fallbackMessage:
+                          'Open in your browser:\n$companionPrivacyUrl',
+                    ),
+                  ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  key: const Key('profile-terms-of-use'),
+                  leading: const Icon(Icons.description_outlined),
+                  title: const Text('Terms of Use'),
+                  onTap: () => unawaited(
+                    _openExternalUrl(
+                      companionTermsUrl,
+                      fallbackTitle: 'Terms of Use',
+                      fallbackMessage:
+                          'Open in your browser:\n$companionTermsUrl',
+                    ),
+                  ),
                 ),
                 if (widget.onSignOut != null) ...[
                   const Divider(height: 1),

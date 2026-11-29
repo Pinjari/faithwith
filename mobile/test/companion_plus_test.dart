@@ -750,8 +750,69 @@ void main() {
       await openMenuItem(tester, 'Profile');
       expect(find.byKey(const Key('profile-upgrade')), findsNothing);
       expect(find.byKey(const Key('profile-help')), findsOneWidget);
+      expect(find.byKey(const Key('profile-privacy-policy')), findsOneWidget);
+      expect(find.byKey(const Key('profile-terms-of-use')), findsOneWidget);
       expect(find.byKey(const Key('profile-manage-subscription')), findsOneWidget);
       expect(find.byKey(const Key('profile-delete-account')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Profile shows Privacy Policy and Terms of Use and opens their URLs',
+    (tester) async {
+      final res = await pumpApp(
+        tester,
+        api: FakeWorkerApi()..billingStatusResponse = _status(),
+        store: FakeStoreBillingClient(),
+        onboarding: InMemoryOnboardingStore(completed: true),
+      );
+
+      await openMenuItem(tester, 'Profile');
+      final privacy = find.text('Privacy Policy');
+      final terms = find.text('Terms of Use');
+      expect(privacy, findsOneWidget);
+      expect(terms, findsOneWidget);
+
+      await tester.ensureVisible(privacy);
+      await tester.tap(privacy);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(terms);
+      await tester.tap(terms);
+      await tester.pumpAndSettle();
+
+      expect(
+        res.urls,
+        equals([
+          Uri.parse(companionPrivacyUrl),
+          Uri.parse(companionTermsUrl),
+        ]),
+      );
+    },
+  );
+
+  testWidgets(
+    'Profile delete account shows re-auth message when re-authentication fails',
+    (tester) async {
+      await pumpApp(
+        tester,
+        api: FakeWorkerApi()..billingStatusResponse = _status(),
+        store: FakeStoreBillingClient(),
+        onboarding: InMemoryOnboardingStore(completed: true),
+        onDeleteAccount: (_) async => throw const AccountDeleteReauthException(),
+      );
+
+      await openMenuItem(tester, 'Profile');
+      await tester.ensureVisible(find.byKey(const Key('profile-delete-account')));
+      await tester.tap(find.byKey(const Key('profile-delete-account')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('confirm-delete-account')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Account not deleted. Please sign in again to confirm.'),
+        findsOneWidget,
+      );
     },
   );
 

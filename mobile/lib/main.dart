@@ -1,5 +1,6 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -11,6 +12,7 @@ import 'features/companion_mark.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
   if (const bool.fromEnvironment('OFFLINE_PREVIEW')) {
     runApp(const ProviderScope(child: CompanionApp()));
     return;
@@ -45,7 +47,7 @@ Future<void> main() async {
                 CompanionMark(size: 72, rounded: true),
                 SizedBox(height: 16),
                 Text(
-                  'Firebase setup is required. See the beta setup guide.',
+                  "Faith With couldn't start. Please check your connection and reopen the app.",
                   textAlign: TextAlign.center,
                 ),
               ],

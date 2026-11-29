@@ -85,7 +85,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       builder: (context) => AlertDialog(
         title: const Text('Chat privacy'),
         content: const Text(
-          'A third-party AI service processes the content you send. '
+          "Google's Gemini AI service (or a backup provider, Anthropic or OpenAI) processes the content you send. "
           'Chat history older than 30 days is scheduled for deletion. '
           'Deleting Chat history clears your conversations and any older saved Chat memories. '
           'Manage the notes you approved separately in Noah’s notes. Your account, prayer journal, '
