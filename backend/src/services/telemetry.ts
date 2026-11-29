@@ -75,7 +75,7 @@ export async function recordTelemetry(
     proceedsUsdMicros?: number;
     currency?: string | null;
     amountMicros?: number;
-    limitKind?: 'daily' | 'monthly' | 'prayer';
+    limitKind?: 'daily' | 'monthly' | 'prayer' | 'weekly' | 'daily_cap';
   } & Partial<ModelUsageSample>,
 ): Promise<void> {
   const day = new Date().toISOString().slice(0, 10);

@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import type { Env } from '../index';
-import type { BillingStatus, BillingStore, PlanTier, StorefrontCode } from './quota';
-import { normalizePlusStorefront, parseDbTimestampMs } from './quota';
+import type { BillingStatus, BillingStore, PlanTier, StorefrontCode, UserQuotaRow } from './quota';
+import { isVerifiedPlus, normalizePlusStorefront, parseDbTimestampMs, readServerConfig } from './quota';
+import { grantPackPurchaseAtomic, resolvePackForProduct, revokePackGrantAtomic } from './credits';
 import { pricePhaseFromEnv, recordTelemetry } from './telemetry';
 
 export class BillingProviderOutageError extends Error {
@@ -46,10 +47,19 @@ const rcEntitlementSchema = z.object({
   store: z.string().optional(),
 });
 
+const rcNonSubscriptionSchema = z.object({
+  id: z.string().optional(),
+  store_transaction_id: z.string().optional(),
+  purchase_date: z.string().nullable().optional(),
+  is_sandbox: z.boolean().optional(),
+  store: z.string().optional(),
+});
+
 const rcSubscriberResponseSchema = z.object({
   subscriber: z.object({
     entitlements: z.record(z.string(), rcEntitlementSchema).optional().default({}),
     subscriptions: z.record(z.string(), rcSubscriptionSchema).optional().default({}),
+    non_subscriptions: z.record(z.string(), z.array(rcNonSubscriptionSchema)).optional().default({}),
   }),
 });
 
@@ -222,7 +232,7 @@ export async function fetchRevenueCatSubscriber(env: Env, uid: string): Promise<
     throw new BillingProviderOutageError('RevenueCat request failed');
   }
   if (res.status === 404) {
-    return { entitlements: {}, subscriptions: {} };
+    return { entitlements: {}, subscriptions: {}, non_subscriptions: {} };
   }
   if (!res.ok) {
     throw new BillingProviderOutageError(`RevenueCat HTTP ${res.status}`);
@@ -255,9 +265,18 @@ export async function persistBillingProjection(
   if (await isAccountDeleted(db, uid)) {
     return { deleted: true };
   }
+  const existingUser = await db
+    .prepare('SELECT billing_plan, billing_status, is_pro, pro_expires_at FROM users WHERE id=?')
+    .bind(uid)
+    .first<Pick<UserQuotaRow, 'billing_plan' | 'billing_status' | 'is_pro' | 'pro_expires_at'>>();
+  const wasPlus = existingUser ? isVerifiedPlus(existingUser) : false;
+  const shouldResetPlusAnchor = !projection.isPro || !wasPlus;
+  const hasCreditBalances = shouldResetPlusAnchor
+    ? (await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='credit_balances'").first()) !== null
+    : false;
   const verifiedStorefront = projection.storefront ?? options?.verifiedStorefront ?? null;
   const fallbackStorefront = options?.fallbackStorefront ?? null;
-  await db.batch([
+  const statements: D1PreparedStatement[] = [
     db.prepare('INSERT INTO users(id) VALUES (?) ON CONFLICT(id) DO NOTHING').bind(uid),
     db
       .prepare(
@@ -295,8 +314,59 @@ export async function persistBillingProjection(
         verifiedStorefront,
         fallbackStorefront,
       ),
-  ]);
+  ];
+  if (hasCreditBalances) {
+    statements.push(
+      db
+        .prepare(
+          `UPDATE credit_balances
+           SET plus_anchor_at = NULL, updated_at = datetime('now')
+           WHERE user_id = ?1 AND plus_anchor_at IS NOT NULL`,
+        )
+        .bind(uid),
+    );
+  }
+  await db.batch(statements);
   return { deleted: false };
+}
+
+export async function syncCreditPacksForUser(
+  env: Env,
+  uid: string,
+  user: Pick<UserQuotaRow, 'billing_plan' | 'billing_status' | 'is_pro' | 'pro_expires_at'>,
+  now = new Date(),
+): Promise<{ grantedCount: number }> {
+  if (await isAccountDeleted(env.DB, uid)) {
+    return { grantedCount: 0 };
+  }
+  const subscriber = await fetchRevenueCatSubscriber(env, uid);
+  const config = readServerConfig(env);
+  const allowSandbox = env.ALLOW_SANDBOX_PURCHASES === 'true';
+  const hasEntitlement = subscriber.entitlements[COMPANION_PLUS_ENTITLEMENT] !== undefined;
+  const isPlusNow = hasEntitlement
+    ? projectEntitlement(subscriber, { allowSandbox, now }).isPro
+    : isVerifiedPlus(user, now);
+
+  let grantedCount = 0;
+  for (const [productId, entries] of Object.entries(subscriber.non_subscriptions)) {
+    const pack = resolvePackForProduct(config, productId, isPlusNow);
+    if (!pack) continue;
+    for (const entry of entries) {
+      if (entry.is_sandbox === true && !allowSandbox) continue;
+      const txId = (entry.store_transaction_id ?? entry.id ?? '').trim();
+      if (!txId) continue;
+      const res = await grantPackPurchaseAtomic(
+        env.DB,
+        uid,
+        txId,
+        pack.productId,
+        pack.credits,
+        pack.planAtPurchase,
+      );
+      if (res.granted) grantedCount++;
+    }
+  }
+  return { grantedCount };
 }
 
 export async function reconcileUidWithRevenueCat(
@@ -372,6 +442,9 @@ const webhookSchema = z.object({
     price_in_purchased_currency: z.number().optional().nullable(),
     takehome_percentage: z.number().optional().nullable(),
     cancel_reason: z.string().optional().nullable(),
+    product_id: z.string().max(128).optional().nullable(),
+    transaction_id: z.string().max(256).optional().nullable(),
+    original_transaction_id: z.string().max(256).optional().nullable(),
   }),
 });
 
@@ -427,34 +500,80 @@ export async function processRevenueCatWebhook(
       ? nonAnonymousUids([...(event.transferred_from ?? []), ...(event.transferred_to ?? [])])
       : nonAnonymousUids([event.app_user_id, event.original_app_user_id, ...(event.aliases ?? [])]);
 
+  const config = readServerConfig(env);
   const webhookStorefront =
     normalizePlusStorefront(event.country_code) ?? normalizePlusStorefront(event.currency);
+
+  const isPackProduct = Boolean(
+    event.product_id && resolvePackForProduct(config, event.product_id, false),
+  );
+  const isPackPurchase = event.type === 'NON_RENEWING_PURCHASE' && isPackProduct;
+  const isPackRefund =
+    isPackProduct &&
+    (event.type === 'REFUND' ||
+      (event.type === 'CANCELLATION' && event.cancel_reason === 'CUSTOMER_SUPPORT'));
 
   let reconciledCount = 0;
   let ignoredStale = 0;
   let ignoredDeleted = 0;
+  let packGranted = 0;
+  let packRevoked = 0;
 
-  for (const uid of uids) {
-    if (await isAccountDeleted(db, uid)) {
-      ignoredDeleted++;
-      continue;
+  if (isPackPurchase) {
+    const txId = (event.transaction_id ?? event.original_transaction_id ?? '').trim();
+    for (const uid of uids) {
+      if (await isAccountDeleted(db, uid)) {
+        ignoredDeleted++;
+        continue;
+      }
+      if (!txId) continue;
+      const userRow = await db
+        .prepare('SELECT billing_plan, billing_status, is_pro, pro_expires_at FROM users WHERE id=?')
+        .bind(uid)
+        .first<Pick<UserQuotaRow, 'billing_plan' | 'billing_status' | 'is_pro' | 'pro_expires_at'>>();
+      const isPlusNow = userRow ? isVerifiedPlus(userRow) : false;
+      const pack = resolvePackForProduct(config, event.product_id, isPlusNow);
+      if (!pack) continue;
+      const grantRes = await grantPackPurchaseAtomic(
+        db,
+        uid,
+        txId,
+        pack.productId,
+        pack.credits,
+        pack.planAtPurchase,
+      );
+      if (grantRes.granted) packGranted++;
+      break;
     }
-    const current = await db
-      .prepare('SELECT last_billing_event_ms FROM users WHERE id=?')
-      .bind(uid)
-      .first<{ last_billing_event_ms: number | null }>();
-    if (
-      current?.last_billing_event_ms !== null &&
-      current?.last_billing_event_ms !== undefined &&
-      event.event_timestamp_ms < current.last_billing_event_ms
-    ) {
-      ignoredStale++;
-      continue;
+  } else if (isPackRefund) {
+    const txId = (event.transaction_id ?? event.original_transaction_id ?? '').trim();
+    if (txId) {
+      const revokeRes = await revokePackGrantAtomic(db, txId);
+      if (revokeRes.revoked) packRevoked++;
     }
-    await reconcileUidWithRevenueCat(env, uid, event.event_timestamp_ms, {
-      verifiedStorefront: webhookStorefront,
-    });
-    reconciledCount++;
+  } else {
+    for (const uid of uids) {
+      if (await isAccountDeleted(db, uid)) {
+        ignoredDeleted++;
+        continue;
+      }
+      const current = await db
+        .prepare('SELECT last_billing_event_ms FROM users WHERE id=?')
+        .bind(uid)
+        .first<{ last_billing_event_ms: number | null }>();
+      if (
+        current?.last_billing_event_ms !== null &&
+        current?.last_billing_event_ms !== undefined &&
+        event.event_timestamp_ms < current.last_billing_event_ms
+      ) {
+        ignoredStale++;
+        continue;
+      }
+      await reconcileUidWithRevenueCat(env, uid, event.event_timestamp_ms, {
+        verifiedStorefront: webhookStorefront,
+      });
+      reconciledCount++;
+    }
   }
 
   // Record content-free commercial telemetry for proceeds, refunds, and conversion.
@@ -530,6 +649,8 @@ export async function processRevenueCatWebhook(
     body: {
       ok: true,
       reconciledCount,
+      ...(packGranted > 0 ? { packGranted } : {}),
+      ...(packRevoked > 0 ? { packRevoked } : {}),
       ...(ignoredStale > 0 ? { ignoredStale } : {}),
       ...(ignoredDeleted > 0 ? { ignoredDeleted } : {}),
     },

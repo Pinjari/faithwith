@@ -14,14 +14,35 @@ export interface TierLimits {
   activePrayers: number;
 }
 
+export interface CreditPackDefinition {
+  id: 'small' | 'large';
+  productId: string;
+  freeCredits: number;
+  plusCredits: number;
+}
+
+export interface CreditConfig {
+  freeDailyCredits: number;
+  plusWeeklyCredits: number;
+  plusDailyCap: number;
+  costText: number;
+  costMedia: number;
+  packs: {
+    small: CreditPackDefinition;
+    large: CreditPackDefinition;
+  };
+}
+
 export interface ServerBillingConfig {
   sellingEnabled: boolean;
+  creditsEnabled: boolean;
   pricePhase: PricePhase;
   launchPrices: { INR: number; USD: number };
   safetyScreenDailyLimit: number;
   free: TierLimits;
   plus: TierLimits;
   plusByStorefront: Record<StorefrontCode, TierLimits>;
+  credits: CreditConfig;
 }
 
 export interface UserQuotaRow {
@@ -73,6 +94,19 @@ function parseIntConfig(value: string | undefined, fallback: number, name: strin
   return Number(trimmed);
 }
 
+function parsePositiveIntConfig(value: string | undefined, fallback: number, name: string): number {
+  const parsed = parseIntConfig(value, fallback, name);
+  if (parsed < 1) throw new Error(`Invalid server config ${name}`);
+  return parsed;
+}
+
+function parseProductIdConfig(value: string | undefined, fallback: string, name: string): string {
+  if (value === undefined) return fallback;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 128) throw new Error(`Invalid server config ${name}`);
+  return trimmed;
+}
+
 function parsePriceConfig(value: string | undefined, fallback: number, name: string): number {
   if (value === undefined) return fallback;
   const trimmed = value.trim();
@@ -113,6 +147,7 @@ export function readServerConfig(env: Env): ServerBillingConfig {
   };
   return {
     sellingEnabled: env.PAYWALL_SELLING_ENABLED === 'true',
+    creditsEnabled: env.CREDITS_ENABLED === 'true',
     pricePhase: phaseRaw,
     launchPrices: {
       INR: parsePriceConfig(env.LAUNCH_PRICE_INR, 499, 'LAUNCH_PRICE_INR'),
@@ -141,6 +176,27 @@ export function readServerConfig(env: Env): ServerBillingConfig {
         dailyMedia: parseIntConfig(env.PLUS_DAILY_MEDIA_LIMIT_US, plusBase.dailyMedia, 'PLUS_DAILY_MEDIA_LIMIT_US'),
         monthlyMedia: parseIntConfig(env.PLUS_MONTHLY_MEDIA_LIMIT_US, plusBase.monthlyMedia, 'PLUS_MONTHLY_MEDIA_LIMIT_US'),
         activePrayers: parseIntConfig(env.PLUS_ACTIVE_PRAYER_LIMIT_US, plusBase.activePrayers, 'PLUS_ACTIVE_PRAYER_LIMIT_US'),
+      },
+    },
+    credits: {
+      freeDailyCredits: parseIntConfig(env.FREE_DAILY_CREDITS, 3, 'FREE_DAILY_CREDITS'),
+      plusWeeklyCredits: parseIntConfig(env.PLUS_WEEKLY_CREDITS, 140, 'PLUS_WEEKLY_CREDITS'),
+      plusDailyCap: parseIntConfig(env.PLUS_DAILY_CREDIT_CAP, 40, 'PLUS_DAILY_CREDIT_CAP'),
+      costText: parsePositiveIntConfig(env.CREDIT_COST_TEXT, 1, 'CREDIT_COST_TEXT'),
+      costMedia: parsePositiveIntConfig(env.CREDIT_COST_MEDIA, 2, 'CREDIT_COST_MEDIA'),
+      packs: {
+        small: {
+          id: 'small',
+          productId: parseProductIdConfig(env.PACK_SMALL_PRODUCT_ID, 'faithwith_credits_small', 'PACK_SMALL_PRODUCT_ID'),
+          freeCredits: parsePositiveIntConfig(env.PACK_SMALL_FREE, 60, 'PACK_SMALL_FREE'),
+          plusCredits: parsePositiveIntConfig(env.PACK_SMALL_PLUS, 100, 'PACK_SMALL_PLUS'),
+        },
+        large: {
+          id: 'large',
+          productId: parseProductIdConfig(env.PACK_LARGE_PRODUCT_ID, 'faithwith_credits_large', 'PACK_LARGE_PRODUCT_ID'),
+          freeCredits: parsePositiveIntConfig(env.PACK_LARGE_FREE, 180, 'PACK_LARGE_FREE'),
+          plusCredits: parsePositiveIntConfig(env.PACK_LARGE_PLUS, 300, 'PACK_LARGE_PLUS'),
+        },
       },
     },
   };
