@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform;
+    show TargetPlatform, debugPrint, defaultTargetPlatform, kDebugMode;
 import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_sign_in/google_sign_in.dart';
@@ -175,11 +175,11 @@ class _AuthGateState extends State<AuthGate> {
 
     await api.deleteAccount();
 
-    if (appleAuthCode != null) {
+    if (appleAuthCode != null && appleAuthCode.trim().isNotEmpty) {
       try {
         await widget.auth.revokeTokenWithAuthorizationCode(appleAuthCode);
-      } catch (_) {
-        // Continue deletion even if Apple token revocation fails.
+      } catch (error) {
+        if (kDebugMode) debugPrint('Apple token revocation failed: $error');
       }
     }
 

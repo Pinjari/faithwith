@@ -1,20 +1,155 @@
+import 'package:christian_companion_app/app.dart';
 import 'package:christian_companion_app/core/auth_gate.dart';
+import 'package:christian_companion_app/core/onboarding.dart';
+import 'package:christian_companion_app/core/onboarding_preferences.dart';
 import 'package:christian_companion_app/core/theme.dart';
+import 'package:christian_companion_app/core/worker_api.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, debugDefaultTargetPlatformOverride;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support/fakes.dart';
+
 class _FakeFirebaseAuth extends Fake implements FirebaseAuth {
-  @override
-  Stream<User?> authStateChanges() => Stream<User?>.value(null);
+  _FakeFirebaseAuth([this.currentUser]);
 
   @override
-  User? get currentUser => null;
+  final User? currentUser;
+
+  @override
+  Stream<User?> authStateChanges() => Stream<User?>.value(currentUser);
+
+  final revocationAttempts = <String>[];
+  bool signedOut = false;
+
+  @override
+  Future<void> revokeTokenWithAuthorizationCode(
+    String authorizationCode,
+  ) async {
+    revocationAttempts.add(authorizationCode);
+    throw FirebaseAuthException(code: 'network-request-failed');
+  }
+
+  @override
+  Future<void> signOut() async => signedOut = true;
+}
+
+class _AppleUserInfo extends Fake implements UserInfo {
+  @override
+  String get providerId => 'apple.com';
+}
+
+class _AppleUser extends Fake implements User {
+  _AppleUser(this.authorizationCode, {this.failReauthentication = false});
+
+  final String? authorizationCode;
+  final bool failReauthentication;
+  bool deleted = false;
+
+  @override
+  String get uid => 'test-apple-user';
+
+  @override
+  List<UserInfo> get providerData => [_AppleUserInfo()];
+
+  @override
+  Future<String?> getIdToken([bool forceRefresh = false]) async => null;
+
+  @override
+  Future<UserCredential> reauthenticateWithProvider(
+    AuthProvider provider,
+  ) async {
+    expect(provider, isA<AppleAuthProvider>());
+    if (failReauthentication) {
+      throw FirebaseAuthException(code: 'network-request-failed');
+    }
+    return _AppleCredential(authorizationCode);
+  }
+
+  @override
+  Future<void> delete() async => deleted = true;
+}
+
+class _AppleCredential extends Fake implements UserCredential {
+  _AppleCredential(String? authorizationCode)
+    : additionalUserInfo = _AppleAdditionalUserInfo(authorizationCode);
+
+  @override
+  final AdditionalUserInfo additionalUserInfo;
+}
+
+class _AppleAdditionalUserInfo extends Fake implements AdditionalUserInfo {
+  _AppleAdditionalUserInfo(this.authorizationCode);
+
+  @override
+  final String? authorizationCode;
+}
+
+Future<CompanionApp> _pumpSignedInApp(
+  WidgetTester tester,
+  FirebaseAuth auth,
+) async {
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        onboardingStoreProvider.overrideWith(
+          (ref) => InMemoryOnboardingStore(),
+        ),
+        onboardingPreferencesStoreProvider.overrideWith(
+          (ref) => InMemoryOnboardingPreferencesStore(),
+        ),
+      ],
+      child: MaterialApp(home: AuthGate(auth: auth)),
+    ),
+  );
+  await tester.pump();
+  return tester.widget<CompanionApp>(find.byType(CompanionApp));
 }
 
 void main() {
+  const code = 'test-authorization-code';
+  for (final (description, authorizationCode, expectedAttempts) in [
+    ('the authorization code is missing', null, const <String>[]),
+    ('the authorization code is blank', '  ', const <String>[]),
+    ('token revocation fails', code, const [code]),
+  ]) {
+    testWidgets('Apple deletion continues when $description', (tester) async {
+      final user = _AppleUser(authorizationCode);
+      final auth = _FakeFirebaseAuth(user);
+      final api = FakeWorkerApi();
+      final app = await _pumpSignedInApp(tester, auth);
+
+      await app.onDeleteAccount!(api);
+
+      expect(auth.revocationAttempts, expectedAttempts);
+      expect(api.deleteAccountCalled, isTrue);
+      expect(user.deleted, isTrue);
+      expect(auth.signedOut, isTrue);
+    });
+  }
+
+  testWidgets('Apple deletion stops when reauthentication fails', (
+    tester,
+  ) async {
+    final user = _AppleUser(code, failReauthentication: true);
+    final auth = _FakeFirebaseAuth(user);
+    final api = FakeWorkerApi();
+    final app = await _pumpSignedInApp(tester, auth);
+
+    await expectLater(
+      app.onDeleteAccount!(api),
+      throwsA(isA<AccountDeleteReauthException>()),
+    );
+
+    expect(auth.revocationAttempts, isEmpty);
+    expect(api.deleteAccountCalled, isFalse);
+    expect(user.deleted, isFalse);
+    expect(auth.signedOut, isFalse);
+  });
+
   testWidgets(
     'sign-in screen on iOS shows Apple first with matching dimensions and legal text',
     (tester) async {
