@@ -679,11 +679,14 @@ class SubscriptionController extends ChangeNotifier {
     final prod = _product;
     final worker = api;
     if (prod == null || worker == null) return false;
-    if (uid != null) await storeClient.bindUser(uid!);
 
     _uiState = PurchaseUiState.purchasing;
     _message = null;
     _notify();
+
+    try {
+      if (uid != null) await storeClient.bindUser(uid!);
+    } catch (_) {}
 
     final outcome = await storeClient.purchase(prod);
     if (outcome.managementUrl != null) _managementUrl = outcome.managementUrl;
@@ -748,11 +751,14 @@ class SubscriptionController extends ChangeNotifier {
     if (isBusy) return false;
     final worker = api;
     if (worker == null) return false;
-    if (uid != null) await storeClient.bindUser(uid!);
 
     _uiState = PurchaseUiState.purchasing;
     _message = null;
     _notify();
+
+    try {
+      if (uid != null) await storeClient.bindUser(uid!);
+    } catch (_) {}
 
     final outcome = await storeClient.purchase(product);
     if (outcome.managementUrl != null) _managementUrl = outcome.managementUrl;
