@@ -1,5 +1,124 @@
 # Project handoff
 
+## 2026-11-30 — Committed and built iOS 1.0.0+3
+
+- Created local commits `f4aca6b` for the selling flag already running on Worker `f4e8b7a0`, `5a981c7` for the Apple revocation guidance and reviewer email sign-in code, tests and docs, and `05c821e` for the version in `mobile/pubspec.yaml`.
+- Backend typecheck and 80 tests passed. Flutter analysis was clean and all 504 tests passed. The release config remained gitignored, and the pre-commit diff scan found no real credentials.
+- Built `mobile/build/ios/archive/Runner.xcarchive` and `mobile/build/ios/ipa/Faith With.ipa` with the ignored release config and no added `LIVE_CALL` define, superseding the earlier failed build 3 attempt. Both app plists matched `com.niyatway.biblecompanion`, version `1.0.0`, build `3`, device family `[1]`, `UIInterfaceOrientationPortrait` only, and `ITSAppUsesNonExemptEncryption=false`. The IPA timestamp advanced to 00:41:41 IST.
+- Build and continuity record are local. No push, App Store Connect upload, or backend deployment. Native Apple deletion, live reviewer sign-in, and sandbox purchase remain pending. Flutter warned that `flutter_tts` lacks Swift Package Manager support.
+
+## 2026-11-30 — Saved Companion Plus storefronts and monthly pricing
+
+- App Store Connect draft `companion_plus_monthly` now has all 175 current storefronts, US$15.00/month in the United States, and ₹499/month in India. Both exact tiers were available. Used Apple's suggested local tiers elsewhere and left automatic inclusion of future storefronts off. Confirmed the storefront count and the two prices before saving, then verified App Store Connect showed all countries selected and a saved current pricing schedule.
+- Saved the Companion Plus subscription group's English (U.S.) display name and verified the localization row. The group and product remain in Prepare for Submission. Product description and review screenshot remain pending. RevenueCat mapping remains pending because the browser session reached the RevenueCat sign-in screen. No build upload, review submission, listing edits, or deployment. Notes are uncommitted.
+
+## 2026-11-30 — Started the Companion Plus App Store draft
+
+- App Store Connect showed the Paid Apps Agreement as Active. Created the `Companion Plus` group and saved `Companion Plus Monthly` (`companion_plus_monthly`, one month). The Faith With iOS 1.0 record was in Prepare for Submission, with no uploaded TestFlight builds and no selected build.
+- The user subsequently approved all currently available App Store countries and regions, India ₹499/month, and US$15.00/month with US$14.99 approved if the exact US price is unavailable. This supersedes the India/US-only plan for the App Store draft. Chrome access was unavailable when resuming, so availability, pricing, group and product localization, RevenueCat App Store product mapping, and sandbox checkout remain pending. The product had no App Store mapping in RevenueCat when checked.
+- App listing screenshots, description, keywords, support URL, copyright, category, content rights, age rating, privacy setup, app price and availability, and reviewer details were still incomplete when checked. Listing content was deferred at the user's request. No build upload or submission. Continuity notes are local and uncommitted.
+
+## 2026-11-30 — Explained Firebase test-account setup
+
+- Provided console steps to enable Email/Password in `faith-with-production`, create separate QA and reviewer accounts, verify release sign-in, and enter reviewer credentials under Play Console App access. Explained the separate tester list for Play test-track installation and the effect of a project-wide signup restriction on first-time social sign-ins.
+- Checked the current release configuration and existing setup notes against official Firebase, Identity Platform, and Play Console guidance. Only these uncommitted continuity notes changed. Console configuration, account creation, and live sign-in remain unverified.
+
+## 2026-11-30 — Verified credentials UI on Pixel 9 Pro XL and iPhone 17 simulator
+
+- **Snapshot**: `main` at `bdb176a`, uncommitted local working tree; no source edits since the credentials implementation above.
+- **Verified on devices**:
+  - **Physical Pixel 9 Pro XL** (`adb-47031FDAS00C0D-ARgeS3._adb-tls-connect._tcp`, Android 17 / API 37): installed and launched `mobile/build/app/outputs/flutter-apk/app-release.apk` (`com.niyatway.biblecompanion/.MainActivity`). Confirmed via `uiautomator dump` and screenshots that Apple is hidden, `Continue with Google` and `Login with credentials` render with Email/Password hidden; tapping `Login with credentials` reveals `Email`, masked `Password` (`password="true"`), `Sign in`, and `Back to sign-in options`; tapping `Sign in` empty shows `Enter your email address.` and `Enter your password.`; tapping `Back to sign-in options` restores the initial screen.
+  - **iPhone 17 simulator** (`86B8AAB6-179B-4B82-9300-BCE2B4F02D68`, iOS 26.5; no physical iPhone attached): built `mobile/build/ios/iphonesimulator/Runner.app` (`Xcode build done. 55.4s`) with `--dart-define-from-file=.env.firebase-beta.json`, installed, and launched (`com.niyatway.biblecompanion`). Screenshot confirmed `Continue with Apple`, `Continue with Google`, and `Login with credentials` with Email/Password hidden initially.
+- **Pending**: Physical iPhone runtime check and live credential sign-in/deletion against `faith-with-production` once Email/Password is enabled and QA/reviewer accounts are provisioned.
+
+## 2026-11-30 — Added sign-in-only email/password credentials flow for QA and Play review
+
+- **Snapshot**: `main` at `bdb176a`; uncommitted working tree preserving pre-existing Apple manual revocation, `backend/wrangler.jsonc`, and `mobile/pubspec.yaml` (`1.0.0+3`) edits; zero credentials committed or logged; zero push or deploy.
+- **Changes made**:
+  - `mobile/lib/core/auth_gate.dart`: kept Apple (iOS) and Google sign-in primary, added secondary `"Login with credentials"` button revealing an Email/Password `Form` only when tapped and a `"Back to sign-in options"` control to return; validates email format and nonempty password, masks password (`obscureText: true`), blocks duplicate in-flight submissions via `_busy`, calls `widget.auth.signInWithEmailAndPassword` through the existing `authStateChanges()` / `OnboardingStoryFlow` pipeline, maps credential failure codes (`user-not-found`, `wrong-password`, `invalid-credential`, `invalid-email`, `user-disabled`, `INVALID_LOGIN_CREDENTIALS`) to the generic `"Invalid email or password. Please try again."` message, omits signup/reset/linking UI, and adds `_PasswordReauthDialog` + `EmailAuthProvider.credential` reauthentication in `_deleteAccount` before `api.deleteAccount()`, `current.delete()`, and `_signOut()`.
+  - `mobile/test/auth_gate_test.dart`: updated `_FakeFirebaseAuth` to support `signInWithEmailAndPassword`, dynamic `authStateChanges()`, and `_PasswordUser` reauthentication; added 8 widget tests covering hidden form & provider visibility, reveal/mask/back & absence of signup/reset UI, email/password validation, duplicate-tap prevention + onboarding routing + sign-out, generic invalid-credential errors across error codes, and password reauthentication success/failure/cancel before account deletion.
+  - `mobile/README.md`, `docs/16_COMPANION_PLUS_STORE_CHECKLIST.md`: documented enabling **Email/Password** (with passwordless email-link off) in `faith-with-production`, manually provisioning separate QA and reusable Play reviewer accounts without storing credentials in code/repo/logs/notes, and copy-ready Google Play Console → App access instructions referencing `"Login with credentials"`.
+- **Verified**:
+  - `./.tooling/flutter/bin/flutter analyze --no-pub`: `No issues found!`.
+  - `./.tooling/flutter/bin/flutter test --no-pub test/auth_gate_test.dart`: `15/15` passed (`0` failed, `0` skipped).
+  - `./.tooling/flutter/bin/flutter test --no-pub --reporter compact`: `504/504` passed (`0` failed, `0` skipped, using fake Firebase Auth and Worker doubles).
+  - `./.tooling/flutter/bin/flutter build apk --release --no-pub --dart-define-from-file=.env.firebase-beta.json`: `assembleRelease` `56.2s`, built `mobile/build/app/outputs/flutter-apk/app-release.apk` (`61.8MB`; uses debug signing fallback while `mobile/android/key.properties` is absent).
+  - `git diff --check`: clean.
+- **Pending (requires Firebase / Play Console access)**:
+  - `firebase login:list` reported no authorized account and no provisioned test account was available in the workspace, so live Android release-build sign-in, onboarding, and password-account deletion against `faith-with-production` remain unverified at runtime.
+  - User needs to enable Email/Password in `faith-with-production`, manually provision separate QA and Play reviewer accounts, verify sign-in on `app-release.apk` (with `Pixel_9_Pro_XL` attached via ADB) using the QA account, and paste the reviewer credentials + App access instructions into Google Play Console.
+
+## 2026-11-30 — Checked the Apple revocation fix and attempted iOS 1.0.0+3
+
+- Confirmed the existing manual revocation notice and tests were already in the working tree and that the signed `1.0.0 (2)` IPA contains the notice. Bumped `mobile/pubspec.yaml` to `1.0.0+3`. Flutter analysis was clean and all 496 tests passed before the archive started.
+- The archive failed while separate email/password changes were being written to `auth_gate.dart`. The compiler could not find `_PasswordReauthDialog` at that point. The class is now present. The exported IPA remains `1.0.0 (2)`. The build bump is uncommitted. The release scope for a retry is pending. No push or upload.
+
+## 2026-11-30 — Checked App Store submission readiness without uploading
+
+- Reverified the local IPA signature and ZIP integrity and confirmed bundle `com.niyatway.biblecompanion`, version `1.0.0 (2)`, iOS 27.2 SDK, iOS 15 minimum, the Sign in with Apple entitlement, and compiled manual revocation instructions. The local project is now `1.0.0+3` with email sign-in changes in progress. Build 2 predates that login option.
+- Live `/health`, `/privacy`, `/terms`, and `/account-deletion` each returned 200. Anonymous billing status returned 401 as expected. The earlier 496-test and authenticated webhook results remain historical. Native Apple deletion and App Store sandbox checkout remain unverified.
+- App Store Connect redirected to sign-in. Current build-number availability, Paid Apps Agreement status, listing metadata, and first subscription readiness could not be verified. Last recorded agreement status was `Pending User Info`. Confirm the agreement is in effect, the RevenueCat Apple purchase credential is valid, the monthly subscription and group are ready to submit with the app, and reviewers have a tested sign-in. Apple directs developers to test on-device and lists no separate physical-device deletion proof to attach. No code, upload, submission, deployment, or paywall change. Notes are uncommitted.
+
+## 2026-11-30 — Added Apple manual revocation guidance and rebuilt iOS 1.0.0+2
+
+- `mobile/lib/core/auth_gate.dart` shows manual Apple revocation steps on the sign-in screen after account deletion when the authorization code is missing or blank, or automatic revocation throws. It includes an Apple Support link. Successful revocation omits the notice, and failed reauthentication still stops deletion. This resolves the manual guidance gap in the preceding review.
+- `mobile/test/auth_gate_test.dart` verifies the three fallback conditions, successful revocation, and reauthentication failure. Flutter analysis was clean and all 496 tests passed. The dedicated simulator still required an Apple Account in Settings, so native Apple sign-in and revocation remain unverified. A direct check of the Apple Support URL was rate-limited. The notice includes the steps in the app.
+- Rebuilt `mobile/build/ios/ipa/Faith With.ipa` as a signed App Store IPA with version `1.0.0 (2)`. Verified ZIP integrity, the exported signature, the Sign in with Apple entitlement, and the compiled fallback text. Source, tests, and notes are local and uncommitted. No upload, deployment, or paywall change. Selling was already enabled by the preceding deployment.
+
+## 2026-11-30 — Drafted the email sign-in implementation prompt
+
+- Request and outcome: Delivered a copy-ready prompt to plan and implement Firebase email/password sign-in for pre-provisioned QA and Google Play reviewer accounts. The prompt keeps the form hidden until the credentials button is tapped, defers in-app email registration, and preserves existing social sign-in and account deletion behavior.
+- Verified against the current `mobile/lib/core/auth_gate.dart`, `mobile/test/auth_gate_test.dart`, account deletion path, and official Firebase and Google Play documentation. Only `HANDOFF.md` and `MEMORY.md` changed for this task. Those edits are uncommitted and existing source edits were preserved.
+- Remaining: App implementation, Firebase provider setup, test account provisioning, and release-build verification belong to the implementation task. Removing in-app registration does not enforce a provider-level registration restriction.
+
+## 2026-11-29 — Reviewed the iOS build and production selling change
+
+- The best-effort deletion flow and one-line selling flag match the requested behavior. Reran all 19 targeted Flutter account and Companion Plus tests. Read version `1.0.0 (2)` and the expected bundle, device, orientation, and encryption metadata directly from both the archive and IPA. Rechecked production version `f4e8b7a0-97bc-437c-b9e1-ebdd8801dd7f` at 100% and public HTTP statuses 200, 200, and 401.
+- Apple's TN3194 directs apps to guide users through manual Apple access revocation when credentials are unavailable. The app currently completes deletion silently if it cannot revoke access. Manual guidance, disposable-account Apple deletion, signed-in Profile and billing 200, and sandbox checkout remain open. This review changed only the uncommitted continuity notes. The deployed flag is still uncommitted locally.
+
+## 2026-11-29 — Built iOS 1.0.0+2 and enabled Companion Plus selling
+
+- Account deletion re-authenticates first, deletes Worker data, attempts Apple revocation when a nonblank code is available, then deletes the Firebase user and signs out. A failed re-authentication aborts deletion. Mobile source and tests are in `5aefc9e` and the build bump is in `bdb176a`. Flutter analysis was clean and all 495 tests passed.
+- Built and exported the signed archive at `mobile/build/ios/archive/Runner.xcarchive` and IPA at `mobile/build/ios/ipa/Faith With.ipa` without `LIVE_CALL`. The archive plist matched bundle `com.niyatway.biblecompanion`, version `1.0.0`, build `2`, iPhone only, portrait only, and non-exempt encryption `false`. Archive signature verification and IPA ZIP integrity passed.
+- Deployed `backend/wrangler.jsonc` with only `PAYWALL_SELLING_ENABLED` changed. Production serves Worker version `f4e8b7a0-97bc-437c-b9e1-ebdd8801dd7f` at 100%. Rollback is `be8b41c2-6e80-4dfc-8ff4-433ea196d6ea`. Backend typecheck, all 80 tests, Wrangler dry run, and the deployed binding comparison passed. Anonymous smoke checks returned `/health` 200, `/privacy` 200, and `/v1/billing/status` 401.
+- The production tail captured the anonymous billing 401 control request. The iPhone 17 simulator was signed out, so the signed-in billing 200 and Profile upgrade check remain pending. Stopped the tail after waiting for sign-in. Backend config and continuity notes are locally uncommitted. No GitHub push or App Store Connect upload. Disposable-account Apple deletion and a sandbox purchase remain unverified.
+
+## 2026-11-29 — Verified account deletion locally without an Apple device
+
+- Reviewed current source at `bdb176a` (`1.0.0+2`) and reran 19 Flutter account and Profile tests and all 80 Worker tests. The Flutter tests use fake Firebase and provider responses. The Worker test uses local SQLite and verifies the authenticated deletion route removes the user and a late RevenueCat webhook does not recreate it. No real Apple revocation or Firebase user deletion was exercised.
+- Commit `5aefc9e` superseded the earlier strict guard. Current code completes deletion after a missing code or failed revocation without offering a manual Apple revocation path. Apple's TN3194 calls for directing users to manual revocation when usable credentials are unavailable. This gap remains before submission. The local IPA is still `1.0.0 (1)` and does not represent current `1.0.0+2` source.
+- No app source change, upload, deployment, paywall change, rebuild, or commit for this verification. Continuity notes are uncommitted.
+
+## 2026-11-29 — Diagnosed the simulator Apple Account sign-in failure
+
+- The latest iPhone 17 iOS 26.5 attempt showed native AuthenticationServices error 1000. Apple Account sign-in in iOS Settings then logged an unavailable simulator `secureDeviceId`, missing Apple attestation headers, HTTP 401, and a failed Apple identity check-in. No Firebase authentication error was observed. Apple's public status feed listed no incidents for these sign-in services when checked.
+- Both locally installed simulator runtimes now have evidence of an Apple Account check-in failure. Apple authentication and account deletion remain unverified end to end. A regular disposable Apple Account with two-factor authentication on a physical iPhone is the remaining test route. No app source, account, production setting, or deployment changed. Notes uncommitted.
+
+## 2026-11-29 — Tried Apple deletion on an iOS 26.5 simulator
+
+- Built the local fix as a simulator debug app, then installed and launched it on a clean iPhone 17 simulator named `Faith With Apple Deletion Test`. Tapping Continue with Apple reached Apple's native prompt requiring an Apple Account in Settings. The dedicated simulator is left at that prompt. The previously signed-in simulator was not used for deletion.
+- No disposable Apple Account was authenticated, so the confirmation, token revocation, and account deletion could not be exercised end to end. The existing widget tests still cover missing-code and revocation-error behavior. No source change, deployment, upload, paywall change, or commit.
+
+## 2026-11-29 — Rebuilt the signed IPA with the Apple deletion fix
+
+- Exported a new signed App Store IPA from the local working tree with the Apple revocation guard. The new `mobile/build/ios/ipa/Faith With.ipa` replaces the earlier export. It is Faith With `1.0.0 (1)`, bundle `com.niyatway.biblecompanion`, built with the iOS 27.2 SDK and minimum iOS 15.
+- Flutter archive and App Store export passed. The exported IPA passed ZIP integrity and deep strict signature verification. Its signed app has the Sign in with Apple entitlement and debugging is disabled. Flutter warned about future Swift Package Manager support for `flutter_tts`. The 493-test pass is from the source-fix run below.
+- For an on-device check without uploading, run the same source as a development-signed release build on a paired iPhone. Use a disposable Sign in with Apple account. Verify cancellation preserves the account, successful deletion signs out and removes the Firebase user and test data, and Apple access is revoked before signing in again. Runtime verification remains pending. Source and notes are local and uncommitted. No upload, deployment, or paywall change.
+
+## 2026-11-29 — Required Apple token revocation before account deletion
+
+- Superseded by the best-effort behavior in iOS build `1.0.0+2`.
+- Updated `mobile/lib/core/auth_gate.dart` so an Apple-linked account must obtain a nonblank authorization code and successfully revoke its Apple token before deleting Worker data or the Firebase user. A missing code or failed revocation uses the existing retry message. The Google path retains its prior behavior.
+- Added two regression tests in `mobile/test/auth_gate_test.dart` using the deletion callback from the signed-in app. Both verify that deletion fails before any Worker deletion, Firebase deletion, or sign-out. Flutter analysis, all 493 tests, and `git diff --check` passed.
+- Source, tests, and notes are local and uncommitted. The signed rebuild above includes this fix. A disposable Apple account test remains pending. No deployment or paywall change.
+
+## 2026-11-29 — Reviewed iOS 1.0.0+1 production readiness
+
+- Reviewed mobile code commit `4910c7b` and the existing release candidate. Flutter analysis, all 491 Flutter tests, archive signature verification, and the IPA integrity check passed. Archive metadata reports the iOS 27.2 SDK and minimum iOS 15. No App Store Connect upload or validation ran.
+- Production health and the three public legal pages returned 200. Anonymous billing status, account deletion, and webhook requests returned 401. Prior signed-in Chat and authenticated RevenueCat test delivery each returned 200.
+- Hold App Store submission. The Apple account-deletion flow can report success after skipping token revocation when the authorization code is missing or revocation throws. The tests exercise the UI and a mocked deletion callback. A disposable Apple account still needs a signed-build end-to-end deletion and revocation check. Companion Plus still needs confirmation of the Paid Apps Agreement and RevenueCat's Apple credential, a sandbox purchase, and the planned paywall enablement before submission.
+- No app, backend, or production settings changed. Review notes are local and uncommitted.
+
 ## 2026-11-29 — iOS App Store release fixes & 1.0.0+1 IPA build
 
 - **Snapshot**: `main` at `4910c7b` (`iOS release fixes: Apple token revocation, sign-in layout, iPhone portrait, 1.0.0`); `backend/` untouched; `mobile/.env.firebase-beta.json` remains gitignored (`REVENUECAT_IOS_API_KEY` set with `appl_` key, `ENABLE_APPLE_SIGN_IN: true`, no `LIVE_CALL`); zero secrets logged or committed; no GitHub push or App Store Connect upload.
