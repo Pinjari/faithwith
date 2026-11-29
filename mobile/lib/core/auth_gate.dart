@@ -14,6 +14,8 @@ import '../app.dart';
 import '../features/companion_mark.dart';
 import 'first_use_notice.dart';
 import 'live_call/voice_continuity.dart';
+import 'onboarding.dart';
+import 'onboarding_preferences.dart';
 import 'reply_language.dart';
 import 'subscription.dart';
 import 'worker_api.dart';
@@ -58,8 +60,17 @@ FirebaseOptions betaFirebaseOptions() {
 }
 
 class AuthGate extends StatefulWidget {
-  const AuthGate({required this.auth, super.key});
+  const AuthGate({
+    required this.auth,
+    this.onboardingStoreBuilder,
+    this.onboardingPreferencesStoreBuilder,
+    super.key,
+  });
+
   final FirebaseAuth auth;
+  final OnboardingStore Function(String uid)? onboardingStoreBuilder;
+  final OnboardingPreferencesStore Function(String uid)?
+  onboardingPreferencesStoreBuilder;
 
   @override
   State<AuthGate> createState() => _AuthGateState();
@@ -298,14 +309,32 @@ class _AuthGateState extends State<AuthGate> {
       }
       final user = snapshot.data;
       if (user != null) {
+        final encodedUid = Uri.encodeComponent(user.uid);
         return ProviderScope(
           key: ValueKey(user.uid),
           overrides: [
             currentUidProvider.overrideWith((ref) => user.uid),
             selectedReplyLanguageProvider.overrideWith((ref) => null),
+            onboardingStoreProvider.overrideWith(
+              (ref) =>
+                  widget.onboardingStoreBuilder?.call(user.uid) ??
+                  FileOnboardingStore(
+                    fileName: 'onboarding_complete_$encodedUid',
+                    newAccountOfferFileName:
+                        'new_account_offer_pending_$encodedUid',
+                    legacyMarkerNames: ['chat_privacy_v2_$encodedUid'],
+                  ),
+            ),
+            onboardingPreferencesStoreProvider.overrideWith(
+              (ref) =>
+                  widget.onboardingPreferencesStoreBuilder?.call(user.uid) ??
+                  FileOnboardingPreferencesStore(
+                    fileName: 'onboarding_preferences_$encodedUid.json',
+                  ),
+            ),
             firstUseNoticeStoreProvider.overrideWith(
               (ref) => FileFirstUseNoticeStore(
-                fileName: 'chat_privacy_v2_${Uri.encodeComponent(user.uid)}',
+                fileName: 'chat_privacy_v2_$encodedUid',
               ),
             ),
             // Consent is scoped to this account too. The ProviderScope key
@@ -313,7 +342,7 @@ class _AuthGateState extends State<AuthGate> {
             // switch, so another account can never read the previous one.
             voiceContinuityStoreProvider.overrideWith(
               (ref) => FileVoiceContinuityStore(
-                fileName: 'voice_continuity_${Uri.encodeComponent(user.uid)}',
+                fileName: 'voice_continuity_$encodedUid',
               ),
             ),
             workerApiProvider.overrideWith((ref) {

@@ -31,11 +31,13 @@ abstract class OnboardingStore {
 class FileOnboardingStore implements OnboardingStore {
   FileOnboardingStore({
     this.fileName = 'onboarding_complete',
+    this.newAccountOfferFileName = 'new_account_offer_pending',
     this.legacyMarkerNames = const ['first_use_notice_seen'],
     Future<Directory?> Function()? directory,
   }) : _directory = directory;
 
   final String fileName;
+  final String newAccountOfferFileName;
 
   /// Files written by the pre-onboarding build that prove prior use.
   final List<String> legacyMarkerNames;
@@ -79,7 +81,7 @@ class FileOnboardingStore implements OnboardingStore {
 
   bool _hasNewAccountOfferMarker(File file) {
     try {
-      return File('${file.parent.path}/new_account_offer_pending').existsSync();
+      return File('${file.parent.path}/$newAccountOfferFileName').existsSync();
     } catch (_) {
       return false;
     }
@@ -87,7 +89,9 @@ class FileOnboardingStore implements OnboardingStore {
 
   void _writeNewAccountOfferMarker(File file) {
     try {
-      File('${file.parent.path}/new_account_offer_pending').writeAsStringSync('1');
+      File(
+        '${file.parent.path}/$newAccountOfferFileName',
+      ).writeAsStringSync('1');
     } catch (_) {}
   }
 

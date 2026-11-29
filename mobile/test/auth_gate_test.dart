@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:christian_companion_app/app.dart';
 import 'package:christian_companion_app/core/auth_gate.dart';
@@ -10,7 +11,6 @@ import 'package:christian_companion_app/features/onboarding/onboarding_story_flo
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, debugDefaultTargetPlatformOverride;
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -85,17 +85,17 @@ class _PasswordUserInfo extends Fake implements UserInfo {
 class _PasswordUser extends Fake implements User {
   _PasswordUser({
     required this.email,
+    this.uid = 'test-password-user',
     this.failReauthentication = false,
   });
 
   @override
   final String? email;
+  @override
+  final String uid;
   final bool failReauthentication;
   final reauthenticatedCredentials = <AuthCredential>[];
   bool deleted = false;
-
-  @override
-  String get uid => 'test-password-user';
 
   @override
   List<UserInfo> get providerData => [_PasswordUserInfo()];
@@ -175,16 +175,13 @@ Future<CompanionApp> _pumpSignedInApp(
 ) async {
   addTearDown(auth._authChanges.close);
   await tester.pumpWidget(
-    ProviderScope(
-      overrides: [
-        onboardingStoreProvider.overrideWith(
-          (ref) => InMemoryOnboardingStore(),
-        ),
-        onboardingPreferencesStoreProvider.overrideWith(
-          (ref) => InMemoryOnboardingPreferencesStore(),
-        ),
-      ],
-      child: MaterialApp(home: AuthGate(auth: auth)),
+    MaterialApp(
+      home: AuthGate(
+        auth: auth,
+        onboardingStoreBuilder: (_) => InMemoryOnboardingStore(),
+        onboardingPreferencesStoreBuilder: (_) =>
+            InMemoryOnboardingPreferencesStore(),
+      ),
     ),
   );
   await tester.pump();
@@ -356,21 +353,22 @@ void main() {
     WidgetTester tester,
     _FakeFirebaseAuth auth, {
     bool onboardingCompleted = false,
+    OnboardingStore Function(String uid)? onboardingStoreBuilder,
+    OnboardingPreferencesStore Function(String uid)?
+    onboardingPreferencesStoreBuilder,
   }) async {
     addTearDown(auth._authChanges.close);
     await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          onboardingStoreProvider.overrideWith(
-            (ref) => InMemoryOnboardingStore(completed: onboardingCompleted),
-          ),
-          onboardingPreferencesStoreProvider.overrideWith(
-            (ref) => InMemoryOnboardingPreferencesStore(),
-          ),
-        ],
-        child: MaterialApp(
-          theme: CompanionTheme.light(),
-          home: AuthGate(auth: auth),
+      MaterialApp(
+        theme: CompanionTheme.light(),
+        home: AuthGate(
+          auth: auth,
+          onboardingStoreBuilder:
+              onboardingStoreBuilder ??
+              (_) => InMemoryOnboardingStore(completed: onboardingCompleted),
+          onboardingPreferencesStoreBuilder:
+              onboardingPreferencesStoreBuilder ??
+              (_) => InMemoryOnboardingPreferencesStore(),
         ),
       ),
     );
@@ -627,6 +625,125 @@ void main() {
       expect(api.deleteAccountCalled, isFalse);
       expect(user.deleted, isFalse);
       expect(auth.signedOut, isFalse);
+    },
+  );
+
+  testWidgets(
+    'new credential login still enters onboarding even when prior global or other-UID markers exist',
+    (tester) async {
+      final dir = Directory.systemTemp.createTempSync('auth-gate-onboarding-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+
+      // Simulate prior global and another user's completion files on the device.
+      File('${dir.path}/onboarding_complete').writeAsStringSync('done');
+      File('${dir.path}/first_use_notice_seen').writeAsStringSync('seen');
+      File('${dir.path}/onboarding_complete_uid-alpha').writeAsStringSync('done');
+      File('${dir.path}/chat_privacy_v2_uid-legacy').writeAsStringSync('seen');
+
+      final auth = _FakeFirebaseAuth()
+        ..signInHandler = (email, _) async {
+          final uid = switch (email) {
+            'new@example.com' => 'uid-new',
+            'alpha@example.com' => 'uid-alpha',
+            _ => 'uid-legacy',
+          };
+          final user = _PasswordUser(email: email, uid: uid);
+          return _SimpleUserCredential(user);
+        };
+
+      await pumpAuthGate(
+        tester,
+        auth,
+        onboardingStoreBuilder: (uid) {
+          final encoded = Uri.encodeComponent(uid);
+          return FileOnboardingStore(
+            fileName: 'onboarding_complete_$encoded',
+            newAccountOfferFileName: 'new_account_offer_pending_$encoded',
+            legacyMarkerNames: ['chat_privacy_v2_$encoded'],
+            directory: () async => dir,
+          );
+        },
+      );
+
+      // 1. Fresh account enters OnboardingStoryFlow instead of jumping inside app.
+      await tester.tap(find.byKey(const Key('sign-in-credentials')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('credentials-email')),
+        'new@example.com',
+      );
+      await tester.enterText(
+        find.byKey(const Key('credentials-password')),
+        'pass123',
+      );
+      await tester.tap(find.byKey(const Key('credentials-submit')));
+      await tester.pump();
+      // Propagate authStateChanges manually like _FakeFirebaseAuth default.
+      final newUser = _PasswordUser(email: 'new@example.com', uid: 'uid-new');
+      auth._currentUser = newUser;
+      auth._authChanges.add(newUser);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.byType(OnboardingStoryFlow), findsOneWidget);
+      expect(find.byKey(const Key('home-greeting')), findsNothing);
+
+      // Skipping onboarding writes only this UID's markers, then reaches Home.
+      await tester.tap(find.byKey(const Key('onboarding-skip')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byType(OnboardingStoryFlow), findsNothing);
+      expect(find.byKey(const Key('home-greeting')), findsOneWidget);
+      expect(
+        File('${dir.path}/onboarding_complete_uid-new').existsSync(),
+        isTrue,
+      );
+      expect(
+        File('${dir.path}/new_account_offer_pending_uid-new').existsSync(),
+        isTrue,
+      );
+
+      // 2. Returning user with completed per-UID onboarding lands directly in app.
+      final app = tester.widget<CompanionApp>(find.byType(CompanionApp));
+      await app.onSignOut!();
+      await tester.pumpAndSettle();
+
+      final alphaUser = _PasswordUser(
+        email: 'alpha@example.com',
+        uid: 'uid-alpha',
+      );
+      auth._currentUser = alphaUser;
+      auth._authChanges.add(alphaUser);
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(find.byType(OnboardingStoryFlow), findsNothing);
+      expect(find.byKey(const Key('home-greeting')), findsOneWidget);
+
+      // 3. Legacy per-UID chat user migrates without re-running onboarding.
+      final app2 = tester.widget<CompanionApp>(find.byType(CompanionApp));
+      await app2.onSignOut!();
+      await tester.pumpAndSettle();
+
+      final legacyUser = _PasswordUser(
+        email: 'legacy@example.com',
+        uid: 'uid-legacy',
+      );
+      auth._currentUser = legacyUser;
+      auth._authChanges.add(legacyUser);
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(find.byType(OnboardingStoryFlow), findsNothing);
+      expect(find.byKey(const Key('home-greeting')), findsOneWidget);
+      expect(
+        File('${dir.path}/onboarding_complete_uid-legacy').existsSync(),
+        isTrue,
+      );
+
+      // Drain bounded path_provider lookup timers created by CompanionScreen stores.
+      await tester.pump(const Duration(seconds: 3));
     },
   );
 }
