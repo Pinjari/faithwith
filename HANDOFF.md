@@ -1,5 +1,19 @@
 # Project handoff
 
+## 2026-11-29 — Consolidated `ai-fallback` and `package-rename` locally into `main` (`3094ddf`)
+
+- **Snapshot**: local `main` at `3094ddf` (`Merge ai-fallback and package-rename into main`, ahead of `origin/main` `120314c`; zero push or deploy). Preserved local branches `ai-fallback` (`60ecdef`) and `package-rename` (`e4b1d36`, in worktree `Companion Christian Code-package-rename`).
+- **Included changes**:
+  - Committed all previously unstaged `ai-fallback` work (`60ecdef`: reviewed Live Talk follow-up endpoint & client deferral/cached playback, greeting & prompt updates, routing docs, and continuity notes) and fast-forwarded `main` from `120314c` through `2eff50a`, `24f5f93`, `e54fa25`, `7347323`, `b92a179`, and `60ecdef`.
+  - Merged `package-rename` (`e4b1d36`: `5676a0a`, `21f8d93`, `3095cff`, `e4b1d36`) into `main` (`3094ddf`), resolving conflicts in `mobile/README.md`, `HANDOFF.md`, and `MEMORY.md` while keeping all production `com.niyatway.biblecompanion` identifiers, Gradle release signing loader, moved Kotlin files, iOS bundle IDs, `auth_gate.dart` iOS default, `configure_firebase_beta.py`, and updated docs.
+- **Verified checks on merged `main` (`3094ddf` tree before merge commit)**:
+  - `git diff --cached --check`: passed (`0` issues); `grep` for stale `com.example` / `christianCompanionApp` across code & config (excluding `HANDOFF.md`, `MEMORY.md`, `docs/`): `ZERO_CODE_MATCHES`.
+  - `plutil -lint mobile/ios/Runner/Info.plist` (`OK`), `xmllint --noout mobile/android/app/src/main/AndroidManifest.xml` (exit `0`), `python3 -m py_compile mobile/tool/configure_firebase_beta.py` (exit `0`).
+  - Backend: `WRANGLER_WRITE_LOGS=false npm run typecheck` (`wrangler types` + `tsc --noEmit` clean), `npm test` **79/79** passed (`0` failed, `0` skipped), `node --test test/liveRelay.runtime.mjs` **1/1** passed.
+  - Mobile Flutter: `./.tooling/flutter/bin/flutter analyze --no-pub` **0 issues**, `./.tooling/flutter/bin/flutter test --no-pub --reporter compact` **478/478** passed (`0` failed, `0` skipped).
+  - Android Gradle: `./gradlew :app:testDebugUnitTest :app:compileDebugKotlin` `BUILD SUCCESSFUL`, `com.niyatway.biblecompanion.ReplyStartTrackerTest` **5/5** passed (`0` failed, `0` skipped).
+- **Pending for hosted rollout & device/store release**: register `com.niyatway.biblecompanion` Firebase apps and replace local `google-services.json` / add `GoogleService-Info.plist` + `android/key.properties`, deploy Worker + migrations `0010`–`0012` (and any unapplied store/billing migrations), run physical device & store sandbox verification (`T1`–`T11`), and push `main` when explicitly ready.
+
 ## 2026-11-29 — Fixed and committed Live Talk release gate (`b92a179`)
 
 - **Snapshot**: branch `ai-fallback`, HEAD `b92a179` (`b92a1798e8fbaa5200a033895782710398810a4e`, `Allow opt-in LIVE_CALL on supported Android release builds`) on top of `7347323`, with all pre-existing unrelated working-tree edits preserved unstaged (`backend/`, `docs/`, `prompts/`, `mobile/README.md`, reviewed-reply & deferral edits, `HANDOFF.md`, `MEMORY.md`). Zero backend changes, OpenAI calls, pushes, or deployments.
