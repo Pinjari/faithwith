@@ -1,5 +1,9 @@
 # Project handoff
 
+## 2026-11-30 — Deployed credits backend with `CREDITS_ENABLED="false"`
+- Applied `0014_credits.sql` and deployed `79766995-84a6-42df-aa31-5dfea2afaed0` over `f4e8b7a0-97bc-437c-b9e1-ebdd8801dd7f`; pre-migration D1 bookmark `00000061-00000000-00005132-60222f9d1c117b19f2985b011bd546ce`.
+- Verified npm install, typecheck, 86/86 tests, dry run, health/privacy 200, unauthenticated billing routes 401 and app chat 200. Tails closed. Feature activation awaits separate authorization after Apple approval. Continuity notes uncommitted because Git metadata is read-only.
+
 ## 2026-11-30 — Implemented server credits & pack billing behind `CREDITS_ENABLED` (`credits-v1.1`)
 
 - **Snapshot**: branch `credits-v1.1` (extending Flutter credits commit `9ce5736`); code/test/doc commits `e050ad6`, `14a6b0a`, `d043803`, `e45ee41`, `a90b95e`; `mobile/` untouched; no remote push, no `wrangler d1 migrations apply --remote`, and no deployment.
