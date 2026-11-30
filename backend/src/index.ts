@@ -47,6 +47,7 @@ export type Env = {
   MODEL_FAST?: string; MODEL_DEEP?: string;
   LIVE_CALL_MODEL?: string; LIVE_CALL_TEST_UID?: string; LIVE_CALL_PILOT_UIDS?: string;
   LIVE_CALL_ADDITIONAL_PILOT_UID?: string;
+  LIVE_CALL_ACCESS?: string; LIVE_CALL_FREE_DAILY_STARTS?: string;
   LIVE_CALL_MANUAL_ACTIVITY?: string;
   FREE_DAILY_TEXT_LIMIT?: string; FREE_MONTHLY_TEXT_LIMIT?: string;
   FREE_DAILY_MEDIA_LIMIT?: string; FREE_MONTHLY_MEDIA_LIMIT?: string;
@@ -799,30 +800,47 @@ function isLiveCallPilot(c: Ctx) {
     LIVE_CALL_PILOT_UIDS?.split(',').some(entry => entry.trim() === uid) === true);
 }
 
-function requireLiveCallPilot(c: Ctx) {
-  const { LIVE_CALL_MODEL } = c.env;
-  if (!LIVE_CALL_MODEL || !isLiveCallPilot(c))
+function requireLiveCallAccess(c: Ctx) {
+  const { LIVE_CALL_MODEL, LIVE_CALL_ACCESS } = c.env;
+  const uid = c.get('uid');
+  const allowed = LIVE_CALL_ACCESS === 'all' ? Boolean(uid) : isLiveCallPilot(c);
+  if (!LIVE_CALL_MODEL || !allowed)
     throw new HTTPException(404, { message: 'Live Call unavailable' });
   return LIVE_CALL_MODEL;
+}
+
+function freeLiveCallDailyStarts(raw: string | undefined): number {
+  const trimmed = raw?.trim();
+  const parsed = trimmed && /^-?\d+$/.test(trimmed) ? Number(trimmed) : 2;
+  return Math.min(10, Math.max(0, parsed));
 }
 
 async function reserveLiveCallStart(c: Ctx, uid: string) {
   const day = new Date().toISOString().slice(0, 10);
   const { DB } = c.env;
-  const [, reservation] = await DB.batch([
-    ensureUser(DB, uid),
-    DB.prepare(`INSERT INTO live_call_usage (user_id, usage_date, starts) VALUES (?, ?, 1)
-      ON CONFLICT(user_id, usage_date) DO UPDATE SET starts=starts+1 WHERE starts<10
-      RETURNING starts`).bind(uid, day),
-  ]);
-  if (!reservation.results.length) {
+  let dailyLimit = 10;
+  if (!isLiveCallPilot(c)) {
+    const user = await loadOrCreateUser(DB, uid);
+    if (!isVerifiedPlus(user)) {
+      dailyLimit = freeLiveCallDailyStarts(c.env.LIVE_CALL_FREE_DAILY_STARTS);
+    }
+  }
+  const throwQuota = () => {
     const reset = Date.parse(day) + 86_400_000;
     throw new ApiError(429, 'Daily Live Talk limit reached', { code: 'live_call_quota' },
       { 'Retry-After': String(Math.max(1, Math.ceil((reset - Date.now()) / 1000))) });
-  }
+  };
+  if (dailyLimit <= 0) throwQuota();
+  const [, reservation] = await DB.batch([
+    ensureUser(DB, uid),
+    DB.prepare(`INSERT INTO live_call_usage (user_id, usage_date, starts) VALUES (?, ?, 1)
+      ON CONFLICT(user_id, usage_date) DO UPDATE SET starts=starts+1 WHERE starts<?
+      RETURNING starts`).bind(uid, day, dailyLimit),
+  ]);
+  if (!reservation.results.length) throwQuota();
 }
-app.use(voiceMemory, async (c, next) => { requireLiveCallPilot(c); await next(); });
-app.use(voiceMemory + '/*', async (c, next) => { requireLiveCallPilot(c); await next(); });
+app.use(voiceMemory, async (c, next) => { requireLiveCallAccess(c); await next(); });
+app.use(voiceMemory + '/*', async (c, next) => { requireLiveCallAccess(c); await next(); });
 
 app.put(voiceMemory + '/consent', async c => {
   const { enabled } = await body(c, z.object({ enabled: z.boolean() }).strict());
@@ -872,19 +890,19 @@ app.put(voiceMemory + '/latest', async c => {
 });
 
 app.get('/v1/live-call/reviewed-starter', c => {
-  requireLiveCallPilot(c);
+  requireLiveCallAccess(c);
   return c.json({ manualActivity: c.env.LIVE_CALL_MANUAL_ACTIVITY === 'true' });
 });
 
 app.post('/v1/live-call/reviewed-starter', async c => {
-  requireLiveCallPilot(c);
+  requireLiveCallAccess(c);
   const { message } = await body(c, z.object({ message: text(400) }).strict());
   const starter = reviewedLiveCallStarter(message);
   return starter ? c.json(starter) : c.body(null, 204);
 });
 
 app.post('/v1/live-call/reviewed-follow-up', async c => {
-  requireLiveCallPilot(c);
+  requireLiveCallAccess(c);
   const { message, earlierReplies } = await body(c, z.object({
     message: text(400), earlierReplies: z.array(text(600)).length(4),
   }).strict());
@@ -907,8 +925,7 @@ app.post('/v1/live-call/reviewed-follow-up', async c => {
 });
 
 app.get('/v1/live-call/relay', async c => {
-  if (!isLiveCallPilot(c))
-    throw new HTTPException(404, { message: 'Live Call unavailable' });
+  requireLiveCallAccess(c);
   if (c.req.header('Upgrade')?.toLowerCase() !== 'websocket')
     throw new HTTPException(426, { message: 'WebSocket upgrade required' });
   const voices = c.req.queries('voice');
@@ -923,7 +940,7 @@ app.get('/v1/live-call/relay', async c => {
 
 app.post('/v1/live-call/session', async c => {
   const { GEMINI_API_KEY, LIVE_CALL_MANUAL_ACTIVITY, DB } = c.env;
-  const LIVE_CALL_MODEL = requireLiveCallPilot(c);
+  const LIVE_CALL_MODEL = requireLiveCallAccess(c);
   if (!GEMINI_API_KEY || !/^gemini-[\w.-]+$/.test(LIVE_CALL_MODEL))
     throw new HTTPException(503, { message: 'Live Call unavailable' });
   const manualActivity = LIVE_CALL_MANUAL_ACTIVITY === 'true' && c.req.query('activityDetection') === 'manual';

@@ -1997,3 +1997,88 @@ if (process.env.LIVE_ANTHROPIC_SMOKE === '1') {
     assert.deepEqual(history.all(), saved);
   });
 }
+
+test('LIVE_CALL_ACCESS=all opens Live Talk routes to signed-in users with Free/Plus daily start limits', async t => {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  migrate(sqlite);
+  const baseEnv = {
+    DB: localD1(sqlite),
+    FIREBASE_PROJECT_ID: 'sample-project',
+    GEMINI_API_KEY: 'test-key',
+    LIVE_CALL_MODEL: 'gemini-live-test',
+    LIVE_CALL_TEST_UID: 'pilot',
+  };
+  let providerCalls = 0;
+  t.mock.method(globalThis, 'fetch', async input => {
+    if (new URL(input).hostname === 'www.googleapis.com') {
+      return Response.json({ keys: [localJwk] }, { headers: { 'cache-control': 'public, max-age=3600' } });
+    }
+    providerCalls++;
+    return Response.json({ name: 'auth_tokens/open-token' });
+  });
+
+  const session = (uid, bindings) => app.fetch(new Request('https://api.test/v1/live-call/session', {
+    method: 'POST',
+    headers: uid ? { Authorization: localCredentials(uid, baseEnv.FIREBASE_PROJECT_ID) } : {},
+  }), bindings);
+  const relay = (uid, bindings) => app.fetch(new Request('https://api.test/v1/live-call/relay', {
+    headers: { Authorization: localCredentials(uid, baseEnv.FIREBASE_PROJECT_ID) },
+  }), bindings);
+  const continuity = (uid, bindings) => app.fetch(new Request('https://api.test/v1/live-call/continuity/latest', {
+    headers: { Authorization: localCredentials(uid, baseEnv.FIREBASE_PROJECT_ID) },
+  }), bindings);
+  const reviewedStarter = (uid, bindings) => app.fetch(new Request('https://api.test/v1/live-call/reviewed-starter', {
+    headers: { Authorization: localCredentials(uid, baseEnv.FIREBASE_PROJECT_ID) },
+  }), bindings);
+
+  // Pilot-only stays the default when LIVE_CALL_ACCESS is unset or not 'all'.
+  assert.equal((await session('free-user', baseEnv)).status, 404);
+  assert.equal((await relay('free-user', baseEnv)).status, 404);
+  assert.equal((await session('free-user', { ...baseEnv, LIVE_CALL_ACCESS: 'pilot' })).status, 404);
+
+  const openEnv = { ...baseEnv, LIVE_CALL_ACCESS: 'all' };
+  // Unset LIVE_CALL_MODEL still 404s even when LIVE_CALL_ACCESS=all.
+  assert.equal((await session('free-user', { ...openEnv, LIVE_CALL_MODEL: undefined })).status, 404);
+  assert.equal((await relay('free-user', { ...openEnv, LIVE_CALL_MODEL: undefined })).status, 404);
+  assert.equal((await session(null, openEnv)).status, 401);
+
+  // Non-pilot users pass the access gate across session, relay, continuity, and reviewed-starter.
+  assert.equal((await relay('free-user', openEnv)).status, 426);
+  assert.equal((await continuity('free-user', openEnv)).status, 200);
+  assert.equal((await reviewedStarter('free-user', openEnv)).status, 200);
+
+  // Free user gets default 2 starts/UTC day; 3rd start gets 429 live_call_quota.
+  assert.equal((await session('free-user', openEnv)).status, 200);
+  assert.equal((await session('free-user', openEnv)).status, 200);
+  const callsBeforeThird = providerCalls;
+  const thirdFree = await session('free-user', openEnv);
+  assert.equal(thirdFree.status, 429);
+  assert.equal((await thirdFree.json()).code, 'live_call_quota');
+  assert.ok(Number(thirdFree.headers.get('Retry-After')) > 0);
+  assert.equal(providerCalls, callsBeforeThird);
+
+  // LIVE_CALL_FREE_DAILY_STARTS=0 (and negative clamped to 0) rejects Free user straight away.
+  const zeroFree = await session('zero-free-user', { ...openEnv, LIVE_CALL_FREE_DAILY_STARTS: '0' });
+  assert.equal(zeroFree.status, 429);
+  assert.equal((await zeroFree.json()).code, 'live_call_quota');
+  assert.ok(Number(zeroFree.headers.get('Retry-After')) > 0);
+  const clampedLow = await session('clamped-low-user', { ...openEnv, LIVE_CALL_FREE_DAILY_STARTS: '-3' });
+  assert.equal(clampedLow.status, 429);
+
+  // LIVE_CALL_FREE_DAILY_STARTS clamps at 10.
+  for (let i = 0; i < 10; i++) {
+    assert.equal((await session('clamped-high-user', { ...openEnv, LIVE_CALL_FREE_DAILY_STARTS: '99' })).status, 200);
+  }
+  assert.equal((await session('clamped-high-user', { ...openEnv, LIVE_CALL_FREE_DAILY_STARTS: '99' })).status, 429);
+
+  // Verified Plus user gets 10 starts/UTC day even when LIVE_CALL_FREE_DAILY_STARTS=0.
+  sqlite.prepare(`INSERT INTO users (id, billing_plan, billing_status, is_pro, pro_expires_at)
+    VALUES ('plus-user', 'plus', 'active', 1, '2099-01-01T00:00:00Z')`).run();
+  for (let i = 0; i < 10; i++) {
+    assert.equal((await session('plus-user', { ...openEnv, LIVE_CALL_FREE_DAILY_STARTS: '0' })).status, 200);
+  }
+  const eleventhPlus = await session('plus-user', { ...openEnv, LIVE_CALL_FREE_DAILY_STARTS: '0' });
+  assert.equal(eleventhPlus.status, 429);
+  assert.equal((await eleventhPlus.json()).code, 'live_call_quota');
+});
