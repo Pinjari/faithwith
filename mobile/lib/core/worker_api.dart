@@ -1,10 +1,11 @@
 import 'dart:convert';
-import 'dart:io' show Platform;
+import 'dart:io' show File, FileMode, Platform;
 
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
+import 'package:flutter/foundation.dart' show compute, kDebugMode, kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'bible/bible_models.dart';
 import 'chat_suggestions.dart';
 import 'chat_time.dart';
 import 'reply_feedback.dart';
@@ -1173,7 +1174,317 @@ class WorkerApi {
     }
     return id;
   }
+
+  // ── Bible Reader API ───────────────────────────────────────────────────────
+
+  Never _throwBibleError(DioException error, {bool featureOffOn404 = false}) {
+    final status = error.response?.statusCode;
+    final data = error.response?.data;
+    String? code;
+    if (data is Map) {
+      final raw = data['code'] ?? data['error'];
+      if (raw is String) code = raw;
+    }
+    if (status == 404) {
+      if (featureOffOn404) throw const BibleFeatureDisabledException();
+      throw const BibleNotFoundException();
+    }
+    if (status == 403 && code == 'bible_offline_not_allowed') {
+      throw const BibleOfflineNotAllowedException();
+    }
+    if (status == 409 && code == 'bible_annotation_limit') {
+      throw const BibleAnnotationLimitException();
+    }
+    if (status == 429) {
+      if (code == 'bible_download_limit') {
+        throw const BibleDownloadLimitException();
+      }
+      final retryHeader = error.response?.headers.value('retry-after');
+      final retry = int.tryParse(retryHeader ?? '') ?? 60;
+      throw BibleRateLimitException(retryAfterSeconds: retry.clamp(1, 300));
+    }
+    throw error;
+  }
+
+  Future<BibleVersionsCatalog> bibleVersions() async {
+    try {
+      final response = await _dio.get<Json>('/v1/bible/versions');
+      final data = response.data;
+      if (data == null) throw const BibleFormatException('Empty versions payload');
+      return BibleVersionsCatalog.fromJson(data);
+    } on DioException catch (e) {
+      _throwBibleError(e, featureOffOn404: true);
+    }
+  }
+
+  /// Returns `null` when [etag] matches and the server responds with `304`.
+  Future<BibleChapter?> bibleChapter(
+    String versionId,
+    String book,
+    int chapter, {
+    String? etag,
+  }) async {
+    try {
+      final response = await _dio.get<dynamic>(
+        '/v1/bible/${Uri.encodeComponent(versionId)}/${Uri.encodeComponent(book)}/$chapter',
+        options: Options(
+          responseType: ResponseType.plain,
+          headers: {
+            if (etag != null && etag.isNotEmpty) 'If-None-Match': etag,
+          },
+          validateStatus: (status) =>
+              status != null && ((status >= 200 && status < 300) || status == 304),
+        ),
+      );
+      if (response.statusCode == 304) return null;
+      final resEtag = response.headers.value('etag');
+      final body = response.data;
+      if (body is String) {
+        if (body.length > 50000) {
+          return await compute(
+            _parseChapterInIsolate,
+            (raw: body, etag: resEtag),
+          );
+        }
+        return parseChapterJsonString(body, etag: resEtag);
+      }
+      if (body is Map) {
+        return BibleChapter.fromJson(
+          Map<String, dynamic>.from(body),
+          etag: resEtag,
+        );
+      }
+      throw const BibleFormatException('Unexpected chapter response type');
+    } on DioException catch (e) {
+      _throwBibleError(e);
+    }
+  }
+
+  Future<BibleSearchPage> bibleSearch(
+    String version,
+    String query, {
+    String scope = 'all',
+    int limit = 25,
+    String? cursor,
+  }) async {
+    try {
+      final response = await _dio.get<Json>(
+        '/v1/bible/search',
+        queryParameters: {
+          'version': version,
+          'q': query,
+          'scope': scope,
+          'limit': limit.toString(),
+          if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+        },
+      );
+      final data = response.data;
+      if (data == null) throw const BibleFormatException('Empty search payload');
+      return BibleSearchPage.fromJson(data);
+    } on DioException catch (e) {
+      _throwBibleError(e);
+    }
+  }
+
+  Future<void> bibleDownload(
+    String versionId,
+    File target, {
+    int resumeFrom = 0,
+    CancelToken? cancelToken,
+    void Function(int received, int total)? onProgress,
+  }) async {
+    try {
+      final response = await _dio.get<ResponseBody>(
+        '/v1/bible/${Uri.encodeComponent(versionId)}/download',
+        cancelToken: cancelToken,
+        options: Options(
+          responseType: ResponseType.stream,
+          receiveTimeout: const Duration(minutes: 5),
+          headers: {
+            if (resumeFrom > 0) 'Range': 'bytes=$resumeFrom-',
+          },
+          validateStatus: (status) =>
+              status != null && (status == 200 || status == 206),
+        ),
+      );
+      final body = response.data;
+      if (body == null) throw const BibleFormatException('Empty download stream');
+      final isPartial = response.statusCode == 206 && resumeFrom > 0;
+      final contentLen =
+          int.tryParse(response.headers.value('content-length') ?? '') ?? 0;
+      final total = isPartial ? resumeFrom + contentLen : contentLen;
+      if (!target.parent.existsSync()) {
+        target.parent.createSync(recursive: true);
+      }
+      final sink = target.openWrite(
+        mode: isPartial ? FileMode.append : FileMode.write,
+      );
+      var received = isPartial ? resumeFrom : 0;
+      try {
+        await for (final chunk in body.stream) {
+          sink.add(chunk);
+          received += chunk.length;
+          onProgress?.call(received, total);
+        }
+        await sink.flush();
+      } finally {
+        await sink.close();
+      }
+    } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel) rethrow;
+      _throwBibleError(e);
+    }
+  }
+
+  Future<({List<BibleAnnotation> items, int serverTime})> bibleAnnotations({
+    int since = 0,
+  }) async {
+    try {
+      final response = await _dio.get<Json>(
+        '/v1/bible/annotations',
+        queryParameters: {'since': since.toString()},
+      );
+      final data = response.data;
+      if (data == null) {
+        throw const BibleFormatException('Empty annotations payload');
+      }
+      final rawItems = data['items'];
+      if (rawItems is! List) {
+        throw const BibleFormatException('Invalid annotations items list');
+      }
+      final items = rawItems
+          .map((e) => BibleAnnotation.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(growable: false);
+      final serverTime = (data['serverTime'] as num?)?.toInt() ?? since;
+      return (items: items, serverTime: serverTime);
+    } on DioException catch (e) {
+      _throwBibleError(e);
+    }
+  }
+
+  Future<({List<BibleAnnotation> items, int serverTime})> syncBibleAnnotations(
+    List<BibleAnnotation> items,
+  ) async {
+    try {
+      final response = await _dio.post<Json>(
+        '/v1/bible/annotations/sync',
+        data: {'items': [for (final i in items) i.toJson()]},
+        options: Options(contentType: Headers.jsonContentType),
+      );
+      final data = response.data;
+      if (data == null) {
+        throw const BibleFormatException('Empty annotations sync payload');
+      }
+      final rawItems = data['items'];
+      if (rawItems is! List) {
+        throw const BibleFormatException('Invalid annotations sync items list');
+      }
+      final synced = rawItems
+          .map((e) => BibleAnnotation.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(growable: false);
+      final serverTime = (data['serverTime'] as num?)?.toInt() ?? 0;
+      return (items: synced, serverTime: serverTime);
+    } on DioException catch (e) {
+      _throwBibleError(e);
+    }
+  }
+
+  Future<BibleReadingState> bibleState() async {
+    try {
+      final response = await _dio.get<Json>('/v1/bible/state');
+      final data = response.data;
+      if (data == null) throw const BibleFormatException('Empty state payload');
+      return BibleReadingState.fromJson(data);
+    } on DioException catch (e) {
+      _throwBibleError(e);
+    }
+  }
+
+  Future<void> saveBibleState(BibleReadingState state) async {
+    try {
+      await _dio.put<void>(
+        '/v1/bible/state',
+        data: state.toServerJson(),
+        options: Options(contentType: Headers.jsonContentType),
+      );
+    } on DioException catch (e) {
+      _throwBibleError(e);
+    }
+  }
+
+  Future<void> addBibleHistory(String versionId, String book, int chapter) async {
+    try {
+      await _dio.post<void>(
+        '/v1/bible/history',
+        data: {'versionId': versionId, 'book': book, 'chapter': chapter},
+        options: Options(contentType: Headers.jsonContentType),
+      );
+    } on DioException catch (e) {
+      _throwBibleError(e);
+    }
+  }
+
+  Future<List<BiblePlan>> biblePlans() async {
+    try {
+      final response = await _dio.get<Json>('/v1/bible/plans');
+      final data = response.data;
+      if (data == null || data['plans'] is! List) {
+        throw const BibleFormatException('Invalid plans payload');
+      }
+      return (data['plans'] as List)
+          .map((e) => BiblePlan.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(growable: false);
+    } on DioException catch (e) {
+      _throwBibleError(e);
+    }
+  }
+
+  Future<List<BiblePlanProgress>> biblePlanProgress() async {
+    try {
+      final response = await _dio.get<Json>('/v1/bible/plans/progress');
+      final data = response.data;
+      if (data == null || data['progress'] is! List) {
+        throw const BibleFormatException('Invalid plan progress payload');
+      }
+      return (data['progress'] as List)
+          .map(
+            (e) =>
+                BiblePlanProgress.fromJson(Map<String, dynamic>.from(e as Map)),
+          )
+          .toList(growable: false);
+    } on DioException catch (e) {
+      _throwBibleError(e);
+    }
+  }
+
+  Future<void> saveBiblePlanProgress(BiblePlanProgress progress) async {
+    try {
+      await _dio.put<void>(
+        '/v1/bible/plans/${Uri.encodeComponent(progress.planId)}/progress',
+        data: {
+          'startedOn': progress.startedOn,
+          'completedDays': progress.completedDays,
+        },
+        options: Options(contentType: Headers.jsonContentType),
+      );
+    } on DioException catch (e) {
+      _throwBibleError(e);
+    }
+  }
+
+  Future<void> deleteBiblePlanProgress(String planId) async {
+    try {
+      await _dio.delete<void>(
+        '/v1/bible/plans/${Uri.encodeComponent(planId)}/progress',
+      );
+    } on DioException catch (e) {
+      _throwBibleError(e);
+    }
+  }
 }
+
+BibleChapter _parseChapterInIsolate(({String raw, String? etag}) args) =>
+    parseChapterJsonString(args.raw, etag: args.etag);
 
 String formatResetTime(DateTime? resetAt, {bool use24Hour = false}) {
   if (resetAt == null) return 'the next reset';

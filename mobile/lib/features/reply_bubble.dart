@@ -1,8 +1,14 @@
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/bible/bible_models.dart';
+import '../core/bible/bible_reference_parser.dart';
+import '../core/bible/bible_repository.dart';
+import '../core/bible/bible_sync.dart';
 import '../core/motion.dart';
+import '../core/navigation.dart';
 import '../core/theme.dart';
 import '../core/typing_reveal.dart';
 import '../core/worker_api.dart';
@@ -563,6 +569,37 @@ class CitationCard extends StatelessWidget {
                           color: colors.onSurface,
                         ),
                       ),
+                      if (_canOpenInContext(context)) ...[
+                        const SizedBox(height: 6),
+                        Align(
+                          alignment: AlignmentDirectional.centerEnd,
+                          child: TextButton.icon(
+                            key: const Key('citation-read-in-context'),
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
+                              minimumSize: const Size(44, 36),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: () => _openInContext(context),
+                            icon: Icon(
+                              Icons.open_in_new_rounded,
+                              size: 14,
+                              color: accent,
+                            ),
+                            label: Text(
+                              'Read in context',
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                color: accent,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -572,5 +609,39 @@ class CitationCard extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  BibleRef? _parseCitation(BuildContext context) {
+    List<BibleBook> books = defaultBibleCanonBooks;
+    try {
+      final container = ProviderScope.containerOf(context, listen: false);
+      final repo = container.read(bibleRepositoryProvider);
+      if (!repo.isFeatureVisible) return null;
+      final bsb = repo.catalog?.versionById(
+        translation.trim().isEmpty ? 'BSB' : translation.trim().toUpperCase(),
+      );
+      if (bsb != null && bsb.books.isNotEmpty) {
+        books = bsb.books;
+      }
+    } catch (_) {
+      // Standalone CitationCard widget tests without ProviderScope still parse
+      // against the canonical book list.
+    }
+    final ver = translation.trim().isEmpty
+        ? 'BSB'
+        : translation.trim().toUpperCase();
+    return parseBibleReference(reference, books, versionId: ver);
+  }
+
+  bool _canOpenInContext(BuildContext context) => _parseCitation(context) != null;
+
+  void _openInContext(BuildContext context) {
+    final parsed = _parseCitation(context);
+    if (parsed == null) return;
+    try {
+      final container = ProviderScope.containerOf(context, listen: false);
+      container.read(bibleTargetRefProvider.notifier).state = parsed;
+      container.read(selectedTabProvider.notifier).state = AppTab.bible;
+    } catch (_) {}
   }
 }

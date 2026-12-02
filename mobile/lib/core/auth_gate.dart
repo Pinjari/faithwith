@@ -12,6 +12,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../app.dart';
 import '../features/companion_mark.dart';
+import 'bible/bible_store.dart';
 import 'credits_intro.dart';
 import 'first_use_notice.dart';
 import 'live_call/voice_continuity.dart';
@@ -65,6 +66,7 @@ class AuthGate extends StatefulWidget {
     required this.auth,
     this.onboardingStoreBuilder,
     this.onboardingPreferencesStoreBuilder,
+    this.bibleStoreBuilder,
     super.key,
   });
 
@@ -72,6 +74,7 @@ class AuthGate extends StatefulWidget {
   final OnboardingStore Function(String uid)? onboardingStoreBuilder;
   final OnboardingPreferencesStore Function(String uid)?
   onboardingPreferencesStoreBuilder;
+  final BibleStore Function()? bibleStoreBuilder;
 
   @override
   State<AuthGate> createState() => _AuthGateState();
@@ -228,6 +231,8 @@ class _AuthGateState extends State<AuthGate> {
 
   Future<void> _signOut() async {
     await RevenueCatBillingClient().unbindUser();
+    await (widget.bibleStoreBuilder?.call() ?? FileBibleStore())
+        .clearPersonalData();
     await widget.auth.signOut();
     if (_googleInitialization != null) {
       try {
@@ -282,6 +287,7 @@ class _AuthGateState extends State<AuthGate> {
     }
 
     await api.deleteAccount();
+    await (widget.bibleStoreBuilder?.call() ?? FileBibleStore()).clearAllData();
 
     if (appleAuthCode != null && appleAuthCode.trim().isNotEmpty) {
       try {
@@ -351,6 +357,10 @@ class _AuthGateState extends State<AuthGate> {
                 fileName: 'voice_continuity_$encodedUid',
               ),
             ),
+            if (widget.bibleStoreBuilder != null)
+              bibleStoreProvider.overrideWith(
+                (ref) => widget.bibleStoreBuilder!(),
+              ),
             workerApiProvider.overrideWith((ref) {
               final dio = WorkerApi.createClient();
               ref.onDispose(() => dio.close(force: true));

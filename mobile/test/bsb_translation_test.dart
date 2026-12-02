@@ -81,7 +81,7 @@ void main() {
 
     expect(find.byKey(const Key('bsb-translation-note')), findsOneWidget);
     expect(
-      find.textContaining('currently use the Berean Standard Bible (BSB)'),
+      find.textContaining('Berean Standard Bible (BSB). The Bible reader offers more translations.'),
       findsOneWidget,
     );
     // The translation setting is still offered.

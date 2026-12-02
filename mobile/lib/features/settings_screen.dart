@@ -4,7 +4,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/audio_focus.dart';
+import '../core/bible/bible_repository.dart';
 import '../core/chat_time.dart';
+import 'bible/bible_theme.dart';
+import 'bible/bible_versions_sheet.dart';
 import '../core/live_call/live_call_controller.dart'
     show
         liveCallEnabledProvider,
@@ -238,9 +241,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     key: const Key('bsb-translation-note'),
     padding: const EdgeInsets.only(top: 6),
     child: Text(
-      'Verified Scripture citations and the daily verse currently use the '
-      'Berean Standard Bible (BSB). Your translation preference is saved '
-      'and applied as more translations become available.',
+      'Verified Scripture citations in chat and the daily verse use the '
+      'Berean Standard Bible (BSB). The Bible reader offers more translations.',
       style: Theme.of(context).textTheme.bodySmall,
     ),
   );
@@ -365,6 +367,30 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             (value) => setState(() => _translation = value),
           ),
           _bsbNote(context),
+          if (ref.watch(bibleRepositoryProvider).isFeatureVisible) ...[
+            const SizedBox(height: CompanionTheme.space3),
+            FutureBuilder<int>(
+              future: ref.read(bibleRepositoryProvider).totalOfflineBytes(),
+              builder: (context, snap) => _SettingsCard(
+                children: [
+                  ListTile(
+                    key: const Key('settings-bible-downloads'),
+                    leading: const Icon(Icons.download_for_offline_outlined),
+                    title: const Text('Bible downloads'),
+                    subtitle: Text(
+                      '${formatStorageMb(snap.data ?? 0)} stored offline',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const BibleDownloadsScreen(),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: CompanionTheme.space4),
           _picker(
             'Reply language',

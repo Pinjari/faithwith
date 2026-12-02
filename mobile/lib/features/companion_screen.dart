@@ -8,6 +8,9 @@ import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/audio_focus.dart';
+import '../core/bible/bible_models.dart';
+import '../core/bible/bible_repository.dart';
+import '../core/bible/bible_sync.dart';
 import '../core/chat_suggestions.dart';
 import '../core/chat_time.dart';
 import '../core/first_use_notice.dart';
@@ -19,6 +22,7 @@ import '../core/onboarding_preferences.dart';
 import '../core/read_aloud.dart';
 import '../core/reply_feedback.dart';
 import '../core/subscription.dart';
+import '../core/theme.dart';
 import '../core/worker_api.dart';
 import 'companion_mark.dart';
 import 'credit_pack_sheet.dart';
@@ -1128,6 +1132,17 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
       _typingReplyIds.clear();
       ref.read(_messages.notifier).state = const [];
     });
+    ref.listen<String?>(chatDraftPrefillProvider, (previous, next) {
+      if (next != null && next.isNotEmpty) {
+        _composer.text = next;
+        _composer.selection = TextSelection.collapsed(offset: next.length);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            ref.read(chatDraftPrefillProvider.notifier).state = null;
+          }
+        });
+      }
+    });
     ref.listen<bool>(chatFocusedProvider, (previous, next) {
       if (!next) {
         unawaited(ref.read(readAloudProvider).stop());
@@ -1292,6 +1307,7 @@ class _CompanionScreenState extends ConsumerState<CompanionScreen> {
                                     color: colors.onSurface,
                                   ),
                                 ),
+                                _HomeContinueReadingRow(),
                               ],
                             ),
                           ),
@@ -2605,6 +2621,79 @@ class _SuggestionCarousel extends StatelessWidget {
                       ),
                     ),
                   ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HomeContinueReadingRow extends ConsumerWidget {
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final repo = ref.watch(bibleRepositoryProvider);
+    final sync = ref.watch(bibleSyncProvider);
+    final lastRead = sync.lastRead;
+    if (!repo.isFeatureVisible || lastRead == null) {
+      return const SizedBox.shrink();
+    }
+    final versionId = lastRead.versionId ?? 'BSB';
+    final version = repo.catalog?.versionById(versionId);
+    final bookName = version?.bookById(lastRead.book)?.name ?? lastRead.book;
+    final abbr = version?.abbreviation ?? versionId;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final accent = CompanionTheme.scriptureAccent(context);
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 16),
+      child: Center(
+        child: PressScale(
+          child: InkWell(
+            key: const Key('home-continue-reading'),
+            borderRadius: BorderRadius.circular(CompanionTheme.radiusMd),
+            onTap: () {
+              ref.read(bibleTargetRefProvider.notifier).state = BibleRef(
+                versionId: versionId,
+                book: lastRead.book,
+                chapter: lastRead.chapter,
+                verse: lastRead.verse,
+              );
+              ref.read(selectedTabProvider.notifier).state = AppTab.bible;
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: colors.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(CompanionTheme.radiusMd),
+                border: Border.all(
+                  color: colors.outlineVariant.withValues(alpha: 0.7),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.menu_book_outlined, size: 16, color: accent),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      'Continue reading · $bookName ${lastRead.chapter} ($abbr)',
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: colors.onSurface,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    Icons.chevron_right,
+                    size: 18,
+                    color: colors.onSurfaceVariant,
+                  ),
                 ],
               ),
             ),

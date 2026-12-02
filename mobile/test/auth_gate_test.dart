@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:christian_companion_app/app.dart';
 import 'package:christian_companion_app/core/auth_gate.dart';
+import 'package:christian_companion_app/core/bible/bible_store.dart';
 import 'package:christian_companion_app/core/onboarding.dart';
 import 'package:christian_companion_app/core/onboarding_preferences.dart';
 import 'package:christian_companion_app/core/theme.dart';
@@ -181,6 +182,7 @@ Future<CompanionApp> _pumpSignedInApp(
         onboardingStoreBuilder: (_) => InMemoryOnboardingStore(),
         onboardingPreferencesStoreBuilder: (_) =>
             InMemoryOnboardingPreferencesStore(),
+        bibleStoreBuilder: () => FileBibleStore(inMemoryOnly: true),
       ),
     ),
   );
@@ -369,6 +371,7 @@ void main() {
           onboardingPreferencesStoreBuilder:
               onboardingPreferencesStoreBuilder ??
               (_) => InMemoryOnboardingPreferencesStore(),
+          bibleStoreBuilder: () => FileBibleStore(inMemoryOnly: true),
         ),
       ),
     );

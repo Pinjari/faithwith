@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:christian_companion_app/core/bible/bible_models.dart';
 import 'package:christian_companion_app/core/chat_suggestions.dart';
 import 'package:christian_companion_app/core/subscription.dart';
 import 'package:christian_companion_app/core/worker_api.dart';
@@ -380,6 +381,41 @@ class FakeWorkerApi extends WorkerApi {
     deleteAccountCalled = true;
     return const {'deleted': true};
   }
+
+  @override
+  Future<BibleVersionsCatalog> bibleVersions() async =>
+      throw const BibleFeatureDisabledException();
+
+  @override
+  Future<({List<BibleAnnotation> items, int serverTime})> bibleAnnotations({
+    int since = 0,
+  }) async => (items: const <BibleAnnotation>[], serverTime: since);
+
+  @override
+  Future<({List<BibleAnnotation> items, int serverTime})> syncBibleAnnotations(
+    List<BibleAnnotation> items,
+  ) async => (items: const <BibleAnnotation>[], serverTime: 0);
+
+  @override
+  Future<BibleReadingState> bibleState() async => const BibleReadingState();
+
+  @override
+  Future<void> saveBibleState(BibleReadingState state) async {}
+
+  @override
+  Future<void> addBibleHistory(String versionId, String book, int chapter) async {}
+
+  @override
+  Future<List<BiblePlan>> biblePlans() async => const [];
+
+  @override
+  Future<List<BiblePlanProgress>> biblePlanProgress() async => const [];
+
+  @override
+  Future<void> saveBiblePlanProgress(BiblePlanProgress progress) async {}
+
+  @override
+  Future<void> deleteBiblePlanProgress(String planId) async {}
 }
 
 class FakeStoreBillingClient implements StoreBillingClient {

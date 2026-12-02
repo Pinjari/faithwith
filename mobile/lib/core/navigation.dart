@@ -15,6 +15,7 @@ abstract final class AppTab {
   static const journal = 1;
   static const profile = 2;
   static const settings = 3;
+  static const bible = 4;
 }
 
 /// Focused Chat: after the first send (or Continue last chat) the Home

@@ -4,6 +4,8 @@ import 'dart:math' as math;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'core/bible/bible_repository.dart';
+import 'core/bible/bible_sync.dart';
 import 'core/motion.dart';
 import 'core/navigation.dart';
 import 'core/onboarding.dart';
@@ -11,6 +13,7 @@ import 'core/onboarding_preferences.dart';
 import 'core/subscription.dart';
 import 'core/theme.dart';
 import 'core/worker_api.dart';
+import 'features/bible/bible_screen.dart';
 import 'features/companion_screen.dart';
 import 'features/onboarding/onboarding_story_flow.dart';
 import 'features/prayer_journal_screen.dart';
@@ -71,6 +74,7 @@ class _HomeState extends ConsumerState<_Home> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       ref.read(subscriptionControllerProvider).handleAppResumed();
+      unawaited(ref.read(bibleSyncProvider).syncNow());
     }
   }
 
@@ -112,8 +116,9 @@ class _HomeState extends ConsumerState<_Home> with WidgetsBindingObserver {
   }
 
   Widget _buildShell() {
-    const titles = ['', 'Prayer Journal', 'Profile', 'Settings'];
+    const titles = ['', 'Prayer Journal', 'Profile', 'Settings', 'Bible'];
     final index = ref.watch(selectedTabProvider);
+    final showBible = ref.watch(bibleRepositoryProvider).isFeatureVisible;
     final focused = index == AppTab.chat && ref.watch(chatFocusedProvider);
     final atHome = index == AppTab.chat && !focused;
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
@@ -164,6 +169,8 @@ class _HomeState extends ConsumerState<_Home> with WidgetsBindingObserver {
           ),
           actions: [
             _ShellMenu(
+              showBible: showBible,
+              onBible: () => _go(AppTab.bible),
               onJournal: () => _go(AppTab.journal),
               onProfile: () => _go(AppTab.profile),
               onSettings: () => _go(AppTab.settings),
@@ -192,6 +199,7 @@ class _HomeState extends ConsumerState<_Home> with WidgetsBindingObserver {
                 onDeleteAccount: widget.onDeleteAccount,
               ),
               const SettingsScreen(),
+              const BibleScreen(),
             ],
           ),
         ),
@@ -204,6 +212,8 @@ class _HomeState extends ConsumerState<_Home> with WidgetsBindingObserver {
 /// anchored to the trigger button.
 class _ShellMenu extends ConsumerWidget {
   const _ShellMenu({
+    required this.showBible,
+    required this.onBible,
     required this.onJournal,
     required this.onProfile,
     required this.onSettings,
@@ -211,6 +221,8 @@ class _ShellMenu extends ConsumerWidget {
     required this.onContinueLast,
   });
 
+  final bool showBible;
+  final VoidCallback onBible;
   final VoidCallback onJournal;
   final VoidCallback onProfile;
   final VoidCallback onSettings;
@@ -248,6 +260,14 @@ class _ShellMenu extends ConsumerWidget {
           label: 'Continue last chat',
           enabled: true,
           onTap: onContinueLast,
+        ),
+      if (showBible)
+        _FloatingNavItem(
+          itemKey: const Key('menu-bible'),
+          icon: Icons.menu_book_outlined,
+          label: 'Bible',
+          enabled: true,
+          onTap: onBible,
         ),
       _FloatingNavItem(
         itemKey: const Key('menu-journal'),
