@@ -364,7 +364,9 @@ test('offline USFM importer emits deterministic bundles and escaped, importable 
   for (const file of readdirSync(input).sort()) hash.update(readFileSync(join(input, file)));
   assert.equal(build.edition, hash.digest('hex').slice(0, 12));
   assert.deepEqual(build.skipped.map(f => f.id), ['TOB']);
+  assert.deepEqual(build.missingVerses, ['GEN 2:2', 'PSA 1:2']);
   const out = join(dir, 'BSB');
+  assert.equal(readFileSync(join(out, 'missing-verses.txt'), 'utf8'), 'GEN 2:2\nPSA 1:2\n');
   const bytes = readFileSync(join(out, 'bundle.json.gz'));
   assert.equal(build.bytes, bytes.length);
   assert.equal(build.sha256, createHash('sha256').update(bytes).digest('hex'));
@@ -373,6 +375,7 @@ test('offline USFM importer emits deterministic bundles and escaped, importable 
   const bundle = JSON.parse(gunzipSync(bytes));
   assert.deepEqual(bundle.books.map(b => b.id), ['GEN', 'PSA']);
   const [gen, ps] = bundle.books.map(b => b.chapters[0]);
+  const gen2 = bundle.books[0].chapters[1];
   assert.equal(gen.edition, build.edition);
   assert.ok(!Object.hasOwn(gen, 'prev') && !Object.hasOwn(gen, 'next'));
   assert.deepEqual(gen.blocks.map(b => b.type), ['heading', 'paragraph', 'poetry', 'poetry', 'break', 'paragraph', 'paragraph']);
@@ -387,6 +390,10 @@ test('offline USFM importer emits deterministic bundles and escaped, importable 
   assert.equal(gen.verses[2], 'The note says, “Bring the lantern.”');
   assert.deepEqual(ps.blocks[0], { type: 'heading', text: 'A tune for a paper kite' });
   assert.equal(ps.blocks[1].indent, 3);
+  for (const [chapter, verses] of [[gen2, [1, 3]], [ps, [1, 3, 4, 6]]]) {
+    assert.deepEqual(Object.keys(chapter.verses).map(Number), verses);
+    assert.deepEqual(chapter.blocks.flatMap(block => block.items ?? []).map(item => item.v), verses);
+  }
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());
   migrate(sqlite);
@@ -396,12 +403,21 @@ test('offline USFM importer emits deterministic bundles and escaped, importable 
   load('fts-001.sql');
   assert.equal(sqlite.prepare('SELECT enabled FROM bible_versions').get().enabled, 0);
   assert.deepEqual(JSON.parse(sqlite.prepare("SELECT json FROM bible_chapters WHERE book_id='GEN' AND chapter=1").get().json), gen);
+  assert.deepEqual(JSON.parse(sqlite.prepare("SELECT json FROM bible_chapters WHERE book_id='GEN' AND chapter=2").get().json), gen2);
+  const ftsVerses = sqlite.prepare('SELECT verse FROM bible_fts WHERE book_id=? AND chapter=? ORDER BY verse');
+  assert.deepEqual(ftsVerses.all('GEN', 2).map(row => row.verse), [1, 3]);
+  assert.deepEqual(ftsVerses.all('PSA', 1).map(row => row.verse), [1, 3, 4, 6]);
   assert.equal(sqlite.prepare("SELECT text FROM bible_fts WHERE bible_fts MATCH 'cafe' ORDER BY book_order").get().text, gen.verses[1]);
   assert.ok(JSON.parse(sqlite.prepare("SELECT aliases_json FROM bible_books WHERE book_id='GEN'").get().aliases_json).includes('genesis'));
   load('enable.sql');
   assert.equal(sqlite.prepare('SELECT enabled FROM bible_versions').get().enabled, 1);
-  writeFileSync(join(input, '01-GEN.usfm'), '\\id GEN\n\\c 1\n\\v 1\n\\p\n\\v 2 Example\n');
-  assert.match(spawnSync(process.execPath, [...args, '--allow-partial'], { encoding: 'utf8' }).stderr, /empty verse/);
   writeFileSync(join(input, '01-GEN.usfm'), '\\id GEN\n\\c 1\n\\v 2 Example\n\\v 1 Another\n');
   assert.match(spawnSync(process.execPath, [...args, '--allow-partial'], { encoding: 'utf8' }).stderr, /invalid verse/);
+  // The Psalms fixture contributes one missing verse toward the version-wide limit.
+  writeFileSync(join(input, '01-GEN.usfm'), '\\id GEN\n\\c 1\n\\v 1 Example\n\\v 41 Another\n');
+  assert.equal(JSON.parse(execFileSync(process.execPath, [...args, '--allow-partial'])).missingVerses.length, 40);
+  writeFileSync(join(input, '01-GEN.usfm'), '\\id GEN\n\\c 1\n\\v 1 Example\n\\v 42 Another\n');
+  const overflow = spawnSync(process.execPath, [...args, '--allow-partial'], { encoding: 'utf8' });
+  assert.equal(overflow.status, 1);
+  assert.match(overflow.stderr, /more than 40 missing verses/);
 });

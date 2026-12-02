@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import app from '../src/index.ts';
-import { localMidnightUtc, nextDailyResetIso, monthBoundsUtc } from '../src/services/quota.ts';
+import { localMidnightUtc, nextDailyResetIso, monthBoundsUtc, plusLimitsForStorefront, readServerConfig } from '../src/services/quota.ts';
 
 function migrateRange(sqlite, minPrefix = '0000', maxPrefix = '9999') {
   const dir = new URL('../migrations/', import.meta.url);
@@ -812,6 +812,19 @@ test('crisis text, crisis voice, and model-flagged crisis turns never decrement 
   assert.equal(cvModel.usage.monthlyMediaRemaining, 4);
   assert.deepEqual(totals('crisis-model-uid'), { dt: 0, mt: 0, dm: 0, mm: 0 });
   assert.equal((await (await req(env, 'GET', '/v1/billing/status', { token: uModel })).json()).offerEligible, false);
+});
+
+test('IN and US Plus limits fall back to the configured base limits without storefront overrides', () => {
+  const config = readServerConfig({
+    PLUS_DAILY_TEXT_LIMIT: '26',
+    PLUS_MONTHLY_TEXT_LIMIT: '501',
+    PLUS_DAILY_MEDIA_LIMIT: '6',
+    PLUS_MONTHLY_MEDIA_LIMIT: '101',
+    PLUS_ACTIVE_PRAYER_LIMIT: '102',
+  });
+  const base = { dailyText: 26, monthlyText: 501, dailyMedia: 6, monthlyMedia: 101, activePrayers: 102 };
+  assert.deepEqual(config.plus, base);
+  for (const storefront of ['IN', 'US']) assert.deepEqual(plusLimitsForStorefront(config, storefront), base);
 });
 
 test('per-storefront Plus limits (IN vs US), Free calendar-month reset, SANDBOX webhook, REFUND/EXPIRATION, and media/prayer Plus enforcement', async t => {

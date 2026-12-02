@@ -66,7 +66,7 @@ function textRuns(runs) {
   return { text, wj };
 }
 
-function parseBook(source, filename, version, edition, skipped) {
+function parseBook(source, filename, version, edition, skipped, missingVerses) {
   const id = /^\\id\s+([A-Z0-9]{3})(?=\s|$)/m.exec(source)?.[1];
   if (!id) throw new Error(`${filename}: missing USFM book ID`);
   if (!bookIds.has(id)) {
@@ -107,8 +107,14 @@ function parseBook(source, filename, version, edition, skipped) {
     chapter.verses[verse] = prior ? prior + ' ' + text : text;
   }
 
+  function recordMissing(first, last) {
+    if (missingVerses.length + last - first + 1 > 40)
+      throw new Error(`${version.id}: more than 40 missing verses (at ${id} ${chapter.chapter}:${first})`);
+    for (let n = first; n <= last; n++) missingVerses.push(`${id} ${chapter.chapter}:${n}`);
+  }
+
   function checkVerse() {
-    if (verse > 0 && !chapter.verses[verse]) throw new Error(`${id} ${chapter.chapter}:${verse}: empty verse`);
+    if (verse > 0 && !chapter.verses[verse]) recordMissing(verse, lastVerse);
   }
 
   for (let i = 0; i < tokens.length; i++) {
@@ -155,6 +161,7 @@ function parseBook(source, filename, version, edition, skipped) {
       const last = Number(number?.[2] ?? first);
       if (!number || !Number.isSafeInteger(last) || first <= lastVerse || last < first)
         throw new Error(`${id} ${chapter.chapter}: invalid verse after ${lastVerse}`);
+      recordMissing(lastVerse + 1, first - 1);
       // shortcut: a USFM verse bridge renders once at its first verse, extend the app contract if separate labels are needed.
       verse = first;
       lastVerse = last;
@@ -205,9 +212,10 @@ function build() {
   for (const [, bytes] of inputs) hash.update(bytes);
   const edition = hash.digest('hex').slice(0, 12);
   const skipped = [];
+  const missingVerses = [];
   const books = new Map();
   for (const [filename, bytes] of inputs) {
-    const book = parseBook(decode.decode(bytes), filename, version, edition, skipped);
+    const book = parseBook(decode.decode(bytes), filename, version, edition, skipped, missingVerses);
     if (!book) continue;
     if (books.has(book.id)) throw new Error(`Duplicate book ${book.id}`);
     books.set(book.id, book);
@@ -265,6 +273,7 @@ aliases_json=excluded.aliases_json, sort_order=excluded.sort_order;\n`);
   for (const file of readdirSync(out).filter(name => /^(enable|(?:chapters|fts)-\d+)\.sql$/.test(name)))
     rmSync(join(out, file));
   writeFileSync(join(out, 'bundle.json.gz'), gzip);
+  writeFileSync(join(out, 'missing-verses.txt'), missingVerses.map(reference => reference + '\n').join(''));
   writeFileSync(join(out, 'catalog.sql'), catalog.join(''));
   writeBatches(out, 'chapters', chapters, 100, 1,
     'INSERT OR REPLACE INTO bible_chapters (version_id, book_id, chapter, edition, json) VALUES ');
@@ -275,7 +284,7 @@ aliases_json=excluded.aliases_json, sort_order=excluded.sort_order;\n`);
   bundle_bytes=${gzip.length}, bundle_sha256=${sql(checksum)}, updated_at=${now}
   WHERE id=${id} AND edition=${sql(edition)};\n`);
   console.log(JSON.stringify({ version: version.id, edition, books: books.size, chapters: chapters.length,
-    verses: verses.length, skipped, bytes: gzip.length, sha256: checksum }));
+    verses: verses.length, skipped, missingVerses, bytes: gzip.length, sha256: checksum }));
 }
 
 try {
