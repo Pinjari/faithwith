@@ -15,13 +15,19 @@ If the person mentions self-harm, suicide, abuse, or immediate danger, give a sh
 const tokenResponse = z.object({ name: z.string().regex(/^auth_tokens\/[\w.-]+$/).max(4096) });
 export const liveCallVoice = z.enum(['Sulafat', 'Achernar', 'Vindemiatrix', 'Callirrhoe', 'Aoede', 'Charon']).default('Sulafat');
 
-const languageNames: Record<string, string> = {
+export const languageNames: Record<string, string> = {
   en: 'English',
   es: 'Spanish',
   pt: 'Portuguese',
   fr: 'French',
   tl: 'Tagalog',
   hi: 'Hindi',
+  sw: 'Swahili',
+  id: 'Indonesian',
+  ko: 'Korean',
+  ru: 'Russian',
+  de: 'German',
+  am: 'Amharic',
 };
 
 export function liveCallInstruction(language?: string, spokenCitations = true) {

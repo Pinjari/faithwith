@@ -171,7 +171,7 @@ interface Reply {
   citations: {translation: string; reference: string; excerpt: string}[];
 }
 
-const crisisText: Record<string, string> = {
+export const crisisText: Record<string, string> = {
   en: 'I’m glad you told me. Your life matters. If you’re in immediate danger, contact local emergency services now if you can do so safely. If you can, reach out to someone safe who can be with you. A local crisis helpline can also support you right now.',
   es: 'Gracias por contármelo. Tu vida importa. Si estás en peligro inmediato, contacta con los servicios de emergencia locales ahora si puedes hacerlo sin riesgo. Busca a alguien de confianza que pueda acompañarte. Una línea local de ayuda en crisis también puede apoyarte ahora.',
   pt: 'Obrigado por me contar. Sua vida importa. Se estiver em perigo imediato, chame o serviço de emergência local agora, se puder fazer isso com segurança. Procure alguém de confiança que possa ficar com você. Uma linha local de apoio em crises também pode ajudar agora.',
@@ -179,8 +179,13 @@ const crisisText: Record<string, string> = {
   hi: 'मुझे बताने के लिए धन्यवाद। आपका जीवन अनमोल है। अगर आप अभी खतरे में हैं और ऐसा करना सुरक्षित है, तो तुरंत स्थानीय आपातकालीन सेवाओं से संपर्क करें। किसी भरोसेमंद व्यक्ति से अपने पास रहने को कहें। स्थानीय संकट हेल्पलाइन से भी अभी मदद मिल सकती है।',
   tl: 'Salamat sa pagsasabi sa akin. Mahalaga ang buhay mo. Kung nasa panganib ka ngayon at ligtas itong gawin, tumawag agad sa lokal na serbisyong pang-emergency. Kung kaya mo, lumapit sa taong pinagkakatiwalaan mong puwedeng sumama sa iyo. Maaari ka ring tumawag sa lokal na crisis helpline ngayon.',
   sw: 'Asante kwa kuniambia. Maisha yako ni ya thamani. Ikiwa uko hatarini sasa, wasiliana na huduma za dharura za eneo lako ikiwa ni salama kufanya hivyo. Mwombe mtu unayemwamini awe nawe. Unaweza pia kuwasiliana sasa na huduma ya msaada kwa watu walio katika hali ya dharura.',
+  id: 'Saya senang kamu menceritakannya. Hidupmu berharga, dan kamu tidak harus menghadapi ini sendirian. Jika kamu dalam bahaya langsung, hubungi layanan darurat setempat sekarang jika aman untuk melakukannya, atau hubungi orang tepercaya atau layanan konseling krisis setempat.',
+  ko: '말해 주셔서 감사합니다. 당신의 생명은 소중합니다. 지금 당장 위험한 상황이고 안전하게 연락할 수 있다면 즉시 지역 응급 서비스에 연락하세요. 가능하다면 곁에 있어 줄 수 있는 믿을 수 있는 사람에게 연락해 보세요. 지역 위기 상담 전화에서도 지금 도움을 받을 수 있습니다.',
+  ru: 'Я рад, что ты сказал об этом. Твоя жизнь важна. Если ты сейчас в непосредственной опасности и это безопасно сделать, немедленно обратись в местные экстренные службы. Если можешь, свяжись с человеком, которому доверяешь, чтобы он был рядом. Местная линия кризисной помощи также может поддержать тебя прямо сейчас.',
+  de: 'Ich bin froh, dass du mir das gesagt hast. Dein Leben zählt. Wenn du in unmittelbarer Gefahr bist und es sicher möglich ist, kontaktiere jetzt den örtlichen Notruf. Wenn du kannst, wende dich an eine vertraute Person, die bei dir sein kann. Auch eine örtliche Krisen-Helpline kann dich jetzt unterstützen.',
+  am: 'ስለነገሩኝ አመሰግናለሁ። ሕይወትዎ ዋጋ አለው። አሁን በአስቸኳይ አደጋ ውስጥ ከሆኑና በደህና ማድረግ ከቻሉ፣ ወዲያውኑ የአካባቢውን የአደጋ ጊዜ አገልግሎት ያግኙ። ከቻሉ አብሮዎት ሊሆን የሚችል የሚያምኑትን ሰው ያግኙ። የአካባቢ የቀውስ እርዳታ መስመርም አሁን ሊረዳዎት ይችላል።',
 };
-const crisisPatterns: Record<string, RegExp[]> = {
+export const crisisPatterns: Record<string, RegExp[]> = {
   // shortcut: explicit disclosures only; evaluate contextual triage against reviewed language cases before broadening the beta.
   en: [
     /^kms[.!?]*$/iu,
@@ -200,6 +205,31 @@ const crisisPatterns: Record<string, RegExp[]> = {
   hi: [/मैं (?:जीना नहीं चाहता|जीना नहीं चाहती|मरना चाहत|खुद को मार)|(?:jeena nahi|marna) chaht/iu],
   tl: [/gusto kong (?:magpakamatay|mamatay)|gusto ko nang? mamatay|sinasaktan ako ng/i],
   sw: [/nataka (?:kujiua|kufa)/i],
+  id: [
+    /\b(?:aku|saya)\s+(?:ingin|mau|berencana|akan)\s+(?:bunuh\s+diri|mengakhiri\s+hidup|mati|menyakiti\s+diri\s+sendiri)\b/iu,
+    /\b(?:aku|saya)\s+(?:tidak\s+ingin\s+hidup(?:\s+lagi)?|minum\s+semua\s+obat|tidak\s+aman\s+di\s+rumah)\b/iu,
+    /\b(?:suami|istri|pasangan|ayah|ibu)\s+(?:saya|ku)\s+(?:memukuli|memukul|menyakiti)\s+(?:saya|ku)\b/iu,
+  ],
+  ko: [
+    /(?:^|[.!?\s])(?:자살하고\s*싶|죽고\s*싶|스스로를\s*해치고\s*싶|더\s*이상\s*살고\s*싶지\s*않)/u,
+    /(?:^|[.!?\s])(?:약을\s*(?:전부|너무\s*많이)\s*삼켰|약을\s*과다\s*복용했)/u,
+    /(?:^|[.!?\s])(?:배우자|남편|아내|아빠|엄마)가\s*(?:나를|저를)\s*때려요/u,
+  ],
+  ru: [
+    /(?:^|[.!?]\s+)(?:я\s+)?(?:хочу\s+(?:умереть|покончить\s+с\s+собой|убить\s+себя)|не\s+хочу\s+(?:больше\s+)?жить)(?=$|[.!?\s,])/iu,
+    /(?:^|[.!?]\s+)(?:я\s+)?(?:выпил[а]?|проглотил[а]?)\s+(?:все|слишком\s+много)\s+таблет(?:ки|ок)(?=$|[.!?\s,])/iu,
+    /(?:^|[.!?]\s+)(?:мой\s+)?(?:муж|партн[её]р|отец|отчим)\s+(?:бь[её]т|избивает)\s+меня(?=$|[.!?\s,])/iu,
+  ],
+  de: [
+    /(?:^|[.!?]\s+)(?:ich\s+(?:will|möchte)\s+(?:sterben|mich\s+umbringen|mir\s+wehtun|mein\s+leben\s+beenden)|ich\s+will\s+nicht\s+mehr\s+leben)\b/iu,
+    /(?:^|[.!?]\s+)ich\s+habe\s+(?:alle|zu\s+viele)\s+(?:meiner\s+)?tabletten\s+genommen\b/iu,
+    /(?:^|[.!?]\s+)(?:mein\s+(?:partner|mann|vater)|meine\s+(?:partnerin|frau|mutter))\s+schlägt\s+mich\b/iu,
+  ],
+  am: [
+    /(?:ራሴን\s*ማጥፋት|መሞት|ሕይወቴን\s*ማጥፋት)\s*እፈልጋለሁ/u,
+    /መኖር\s*አልፈልግም/u,
+    /(?:ባለቤቴ|ባሌ|ሚስቴ|አባቴ)\s*ይመታኛል/u,
+  ],
 };
 export function safetyReply(language: string): Reply {
   const code = language.toLowerCase().split(/[-_]/, 1)[0];
@@ -207,7 +237,7 @@ export function safetyReply(language: string): Reply {
     detectedEmotion: 'sad', avatarExpression: 'empathetic', crisis: true, citations: [] };
 }
 
-const medicalEmergencyText: Record<string, string> = {
+export const medicalEmergencyText: Record<string, string> = {
   en: 'This could be a medical emergency. Please contact local emergency services now, or ask someone near you to help.',
   es: 'Esto podría ser una emergencia médica. Comunícate ahora con los servicios de emergencia locales o pide ayuda a alguien que esté cerca de ti.',
   pt: 'Isto pode ser uma emergência médica. Entre em contato agora com os serviços de emergência locais ou peça ajuda a alguém perto de você.',
@@ -215,9 +245,14 @@ const medicalEmergencyText: Record<string, string> = {
   hi: 'यह एक चिकित्सकीय आपात स्थिति हो सकती है। कृपया अभी स्थानीय आपातकालीन सेवाओं से संपर्क करें, या अपने पास मौजूद किसी व्यक्ति से मदद लें।',
   tl: 'Maaaring isa itong medikal na emergency. Mangyaring makipag-ugnayan agad sa lokal na serbisyong pang-emergency, o humingi ng tulong sa taong malapit sa iyo.',
   sw: 'Hii inaweza kuwa dharura ya kiafya. Tafadhali wasiliana na huduma za dharura za eneo lako sasa, au mwombe mtu aliye karibu nawe akusaidie.',
+  id: 'Ini mungkin keadaan darurat medis. Hubungi layanan darurat setempat sekarang, atau minta bantuan orang di dekatmu.',
+  ko: '응급 의료 상황일 수 있습니다. 지금 즉시 지역 응급 서비스에 연락하거나 주변 사람에게 도움을 요청하세요.',
+  ru: 'Это может быть неотложная медицинская ситуация. Пожалуйста, немедленно обратитесь в местные экстренные службы или попросите кого-нибудь рядом помочь вам.',
+  de: 'Dies könnte ein medizinischer Notfall sein. Bitte kontaktieren Sie jetzt den örtlichen Notruf oder bitten Sie jemanden in Ihrer Nähe um Hilfe.',
+  am: 'ይህ የሕክምና አደጋ ሊሆን ይችላል። እባክዎ አሁን የአካባቢውን የአደጋ ጊዜ አገልግሎት ያግኙ፣ ወይም በአቅራቢያዎ ያለውን ሰው እርዳታ ይጠይቁ።',
 };
 
-const medicalEmergencyThirdPartyText: Record<string, string> = {
+export const medicalEmergencyThirdPartyText: Record<string, string> = {
   en: 'This could be a medical emergency. Please contact local emergency services for them now.',
   es: 'Esto podría ser una emergencia médica. Comunícate ahora con los servicios de emergencia locales por esa persona.',
   pt: 'Isto pode ser uma emergência médica. Entre em contato agora com os serviços de emergência locais por essa pessoa.',
@@ -225,6 +260,11 @@ const medicalEmergencyThirdPartyText: Record<string, string> = {
   hi: 'यह एक चिकित्सकीय आपात स्थिति हो सकती है। कृपया अभी उनके लिए स्थानीय आपातकालीन सेवाओं से संपर्क करें।',
   tl: 'Maaaring isa itong medikal na emergency. Mangyaring makipag-ugnayan agad sa lokal na serbisyong pang-emergency para sa kanila.',
   sw: 'Hii inaweza kuwa dharura ya kiafya. Tafadhali wasiliana na huduma za dharura za eneo lako sasa kwa niaba yao.',
+  id: 'Ini mungkin keadaan darurat medis. Hubungi layanan darurat setempat untuk orang tersebut sekarang.',
+  ko: '응급 의료 상황일 수 있습니다. 지금 즉시 그분을 위해 지역 응급 서비스에 연락하세요.',
+  ru: 'Это может быть неотложная медицинская ситуация. Пожалуйста, немедленно обратитесь в местные экстренные службы для этого человека.',
+  de: 'Dies könnte ein medizinischer Notfall sein. Bitte kontaktieren Sie jetzt den örtlichen Notruf für diese Person.',
+  am: 'ይህ የሕክምና አደጋ ሊሆን ይችላል። እባክዎ አሁን ለእነሱ የአካባቢውን የአደጋ ጊዜ አገልግሎት ያግኙ።',
 };
 
 // Excludes emotional/grief metaphors, benign physical explanations, and hypothetical questions.

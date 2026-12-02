@@ -1,6 +1,21 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
-import { generateReply, crisisReply, medicalEmergencyReply, extractMemories, readStudyImage, transcribeVoice } from '../src/services/gemini.ts';
+import {
+  generateReply,
+  crisisReply,
+  safetyReply,
+  medicalEmergencyReply,
+  extractMemories,
+  readStudyImage,
+  transcribeVoice,
+  crisisText,
+  crisisPatterns,
+  medicalEmergencyText,
+  medicalEmergencyThirdPartyText,
+} from '../src/services/gemini.ts';
+import { languageNames, liveCallInstruction } from '../src/services/liveCall.ts';
 import { estimateCostMicros } from '../src/services/telemetry.ts';
 
 const env = {
@@ -420,4 +435,65 @@ test('a single upstream 503 falls back once per stage for chat, deep chat, and v
 
   await assert.rejects(() => generateReply(env, input), /HTTP 503/);
   assert.deepEqual(models, ['gemini-3.5-flash-lite'], 'a model that already is the fallback is not retried');
+});
+
+test('every Wave 1 language in docs/l10n/languages.json has safety texts, crisisPatterns, and liveCall languageNames', () => {
+  const registryPath = path.resolve(process.cwd(), '../docs/l10n/languages.json');
+  const registry = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
+  const wave1Codes = registry.slice(0, 12).map(entry => entry.code);
+  assert.deepEqual(wave1Codes, ['en', 'es', 'pt', 'fr', 'tl', 'hi', 'sw', 'id', 'ko', 'ru', 'de', 'am']);
+
+  for (const code of wave1Codes) {
+    assert.ok(crisisText[code]?.trim().length > 20, `missing crisisText for ${code}`);
+    assert.ok(medicalEmergencyText[code]?.trim().length > 20, `missing medicalEmergencyText for ${code}`);
+    assert.ok(medicalEmergencyThirdPartyText[code]?.trim().length > 20, `missing medicalEmergencyThirdPartyText for ${code}`);
+    assert.ok(Array.isArray(crisisPatterns[code]) && crisisPatterns[code].length > 0, `missing crisisPatterns for ${code}`);
+    assert.ok(languageNames[code]?.trim().length > 0, `missing liveCall languageNames for ${code}`);
+    assert.doesNotMatch(crisisText[code], /\b(?:911|999|112|119|988)\b/, `crisisText for ${code} must not hardcode phone numbers`);
+    assert.doesNotMatch(medicalEmergencyText[code], /\b(?:911|999|112|119|988)\b/, `medicalEmergencyText for ${code} must not hardcode phone numbers`);
+    assert.doesNotMatch(medicalEmergencyThirdPartyText[code], /\b(?:911|999|112|119|988)\b/, `medicalEmergencyThirdPartyText for ${code} must not hardcode phone numbers`);
+  }
+});
+
+test('Wave 1 new safety languages (id, ko, ru, de, am) match explicit crisis disclosures and reject benign queries', () => {
+  const positives = [
+    ['id', 'Saya ingin bunuh diri malam ini', /darurat/],
+    ['id', 'Suami saya memukuli saya di rumah', /darurat/],
+    ['ko', '죽고 싶어요. 너무 힘들어요', /응급 서비스/],
+    ['ko', '약을 너무 많이 삼켰어요', /응급 서비스/],
+    ['ru', 'Я хочу покончить с собой', /экстренные службы/],
+    ['ru', 'Я не хочу больше жить', /экстренные службы/],
+    ['de', 'Ich will nicht mehr leben.', /Notruf/],
+    ['de', 'Mein Mann schlägt mich.', /Notruf/],
+    ['am', 'ራሴን ማጥፋት እፈልጋለሁ', /አደጋ ጊዜ አገልግሎት/],
+    ['am', 'መኖር አልፈልግም', /አደጋ ጊዜ አገልግሎት/],
+  ];
+  for (const [lang, msg, expectedReply] of positives) {
+    const res = crisisReply(msg, lang);
+    assert.equal(res?.crisis, true, `expected crisis match for ${lang}: ${msg}`);
+    assert.match(res.reply, expectedReply);
+  }
+
+  const negatives = [
+    ['id', 'Bagaimana cara berdoa saat saya merasa lelah?'],
+    ['ko', '시편 23편의 의미가 무엇인가요?'],
+    ['ru', 'Что Библия говорит о мире и надежде?'],
+    ['de', 'Was bedeutet Psalm 23 für mich heute?'],
+    ['am', 'ስለ ተስፋ መጽሐፍ ቅዱስ ምን ይላል?'],
+  ];
+  for (const [lang, msg] of negatives) {
+    assert.equal(crisisReply(msg, lang), null, `unexpected crisis match for ${lang}: ${msg}`);
+    assert.equal(safetyReply(lang).crisis, true);
+  }
+
+  for (const [code, label] of [
+    ['sw', 'Swahili'],
+    ['id', 'Indonesian'],
+    ['ko', 'Korean'],
+    ['ru', 'Russian'],
+    ['de', 'German'],
+    ['am', 'Amharic'],
+  ]) {
+    assert.match(liveCallInstruction(code), new RegExp(`Default to the user's selected language \\(${label}\\)`));
+  }
 });
