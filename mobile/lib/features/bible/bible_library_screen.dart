@@ -276,88 +276,122 @@ Future<void> showBibleNoteEditorSheet(
   required String initialText,
   required Future<void> Function(String text) onSave,
   Future<void> Function()? onDelete,
-}) async {
-  final controller = TextEditingController(text: initialText);
-  Timer? autosave;
-
-  await showModalBottomSheet<void>(
+}) {
+  return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
-    builder: (sheetContext) {
-      return Padding(
-        padding: EdgeInsets.fromLTRB(
-          20,
-          16,
-          20,
-          MediaQuery.viewInsetsOf(sheetContext).bottom + 20,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Note · $refLabel',
-                    style: Theme.of(sheetContext).textTheme.titleMedium,
-                  ),
+    builder: (_) => _NoteEditorSheet(
+      refLabel: refLabel,
+      initialText: initialText,
+      onSave: onSave,
+      onDelete: onDelete,
+    ),
+  );
+}
+
+class _NoteEditorSheet extends StatefulWidget {
+  const _NoteEditorSheet({
+    required this.refLabel,
+    required this.initialText,
+    required this.onSave,
+    this.onDelete,
+  });
+
+  final String refLabel;
+  final String initialText;
+  final Future<void> Function(String text) onSave;
+  final Future<void> Function()? onDelete;
+
+  @override
+  State<_NoteEditorSheet> createState() => _NoteEditorSheetState();
+}
+
+class _NoteEditorSheetState extends State<_NoteEditorSheet> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialText,
+  );
+  Timer? _autosave;
+
+  @override
+  void dispose() {
+    _autosave?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        16,
+        20,
+        MediaQuery.viewInsetsOf(context).bottom + 20,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Note · ${widget.refLabel}',
+                  style: Theme.of(context).textTheme.titleMedium,
                 ),
-                if (onDelete != null)
-                  IconButton(
-                    tooltip: 'Delete note',
-                    icon: const Icon(Icons.delete_outline),
-                    onPressed: () async {
-                      autosave?.cancel();
-                      await onDelete();
-                      if (sheetContext.mounted) {
-                        Navigator.of(sheetContext).pop();
-                      }
-                    },
-                  ),
-                FilledButton(
-                  key: const Key('note-save'),
+              ),
+              if (widget.onDelete != null)
+                IconButton(
+                  tooltip: 'Delete note',
+                  icon: const Icon(Icons.delete_outline),
                   onPressed: () async {
-                    autosave?.cancel();
-                    final text = controller.text.trim();
-                    if (text.isNotEmpty) {
-                      await onSave(text);
-                    }
-                    if (sheetContext.mounted) {
-                      Navigator.of(sheetContext).pop();
+                    _autosave?.cancel();
+                    await widget.onDelete!();
+                    if (context.mounted) {
+                      Navigator.of(context).pop();
                     }
                   },
-                  child: const Text('Done'),
                 ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              key: const Key('note-editor-field'),
-              controller: controller,
-              autofocus: true,
-              maxLength: 2000,
-              maxLines: 6,
-              minLines: 4,
-              decoration: const InputDecoration(
-                hintText: 'Write your thoughts or prayer…',
+              FilledButton(
+                key: const Key('note-save'),
+                onPressed: () async {
+                  _autosave?.cancel();
+                  final text = _controller.text.trim();
+                  if (text.isNotEmpty) {
+                    await widget.onSave(text);
+                  }
+                  if (context.mounted) {
+                    Navigator.of(context).pop();
+                  }
+                },
+                child: const Text('Done'),
               ),
-              onChanged: (value) {
-                autosave?.cancel();
-                autosave = Timer(const Duration(milliseconds: 800), () {
-                  final text = value.trim();
-                  if (text.isNotEmpty) unawaited(onSave(text));
-                });
-              },
+            ],
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            key: const Key('note-editor-field'),
+            controller: _controller,
+            autofocus: true,
+            maxLength: 2000,
+            maxLines: 6,
+            minLines: 4,
+            decoration: const InputDecoration(
+              hintText: 'Write your thoughts or prayer…',
             ),
-          ],
-        ),
-      );
-    },
-  );
-  autosave?.cancel();
-  controller.dispose();
+            onChanged: (value) {
+              _autosave?.cancel();
+              _autosave = Timer(const Duration(milliseconds: 800), () {
+                final text = value.trim();
+                if (text.isNotEmpty) unawaited(widget.onSave(text));
+              });
+            },
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class BibleHistoryScreen extends ConsumerWidget {
