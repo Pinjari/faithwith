@@ -5,7 +5,7 @@
 - Deployed `l10n-backend-safety` at `d9e6055` from the isolated `cc-l10n-deploy` worktree. The Worker ships Indonesian, Korean, Russian, German, and Amharic crisis and medical text plus the expanded Live Talk language names. Verified that `bible-reader`, `833061f`, and `402af0c` are ancestors.
 - Production serves `eef6149b-3b66-4a7a-8f93-263c39b794e6` at 100%. The pre-deploy version and rollback target is `2f2ee751-9f88-4270-bd0d-5b779d773181`. Wrangler used `keep_vars=true`; the deployed version reports `BIBLE_ENABLED=true`. Rollback was unnecessary.
 - `npm ci`, `npm run typecheck`, all 106 backend tests, and Wrangler dry run passed. Production `/health`, `/privacy`, `/terms`, and `/account-deletion` each returned 200. Wrangler tail observed successful invocations for all four with zero errors or exceptions.
-- Signed-in Korean and German chat, and Indonesian and Amharic crisis checks, remain unverified. The handoff documents QA account provisioning but gives no usable test-account sign-in method. `npm ci` reported four high-severity audit findings. Dependency changes were outside this deployment.
+- On 2026-12-03 the user confirmed the deployed update is working. The confirmation did not specify results for the signed-in Korean and German chat or Indonesian and Amharic crisis checks. No additional smoke tests were run for this documentation follow-up. `npm ci` reported four high-severity audit findings. Dependency changes were outside this deployment.
 - Only `HANDOFF.md` and `MEMORY.md` were updated in the local rollout record commit on `l10n-backend-safety`. No push.
 
 ## 2026-12-02 — Bible reader production rollout (B3b)

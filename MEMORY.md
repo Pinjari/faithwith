@@ -3,7 +3,7 @@
 ## 2026-12-03 — Backend safety localization live
 
 - Worker `eef6149b-3b66-4a7a-8f93-263c39b794e6` supersedes `2f2ee751-9f88-4270-bd0d-5b779d773181` (rollback target). The safety deployment used `l10n-backend-safety` at `d9e6055`, with `bible-reader` in its history. Keep `keep_vars=true` to preserve dashboard bindings. `BIBLE_ENABLED=true` is now in the branch config and was confirmed live.
-- Install, typecheck, 106 backend tests, and Wrangler dry run passed. Four public endpoints returned 200 and tail showed no errors for those requests. Live authenticated localization checks still need a provisioned QA account. Rollout notes are committed locally. No push.
+- Install, typecheck, 106 backend tests, and Wrangler dry run passed. Four public endpoints returned 200 and tail showed no errors for those requests. On 2026-12-03 the user confirmed the deployed update is working. Individual signed-in localization smoke results were not reported. Rollout notes are committed locally. No push.
 
 ## 2026-12-02 — Bible reader live on production
 - Worker `0a5b81f9-e0ac-4d87-a94a-850a13b11ec9` supersedes the blocked rollout. Removing ten dashboard storefront duplicates reduced the live configuration to 54 variables before deploy and 56 after deploy. Keep `keep_vars=true` to preserve dashboard Firebase and Live Talk settings. Pass `--var BIBLE_ENABLED:true` while the repo default is false.
