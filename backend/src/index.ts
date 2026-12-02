@@ -197,6 +197,20 @@ app.use('/v1/*', (c, next) => {
   const limit = c.req.path === '/v1/voice' ? voiceLimit : c.req.path === '/v1/vision' ? visionLimit : jsonLimit;
   return limit(c, next);
 });
+function logRequestFailure(error: unknown) {
+  const failure = failureLog(error);
+  const limit = error instanceof Error
+    ? /Your account has exceeded D1's free tier daily row (read|write) limit\b/i.exec(error.message)?.[1]?.toLowerCase()
+    : undefined;
+  if (!limit) {
+    console.error(JSON.stringify({ event: 'request_failed', ...failure }));
+    return undefined;
+  }
+  console.error(JSON.stringify({ event: 'request_failed', ...failure, reason: `d1_daily_${limit}_limit` }));
+  const now = new Date();
+  return Math.ceil((new Date(now).setUTCHours(24, 0, 0, 0) - now.getTime()) / 1000);
+}
+
 app.onError((err, c) => {
   if (err instanceof ApiError) {
     if (err.extraHeaders) {
@@ -207,7 +221,8 @@ app.onError((err, c) => {
   if (err instanceof HTTPException) return c.json({ error: err.message }, err.status);
   // Content-free: the record names the failure class, model stage and model only — never user text,
   // media, transcripts or provider URLs.
-  console.error(JSON.stringify({ event: 'request_failed', ...failureLog(err) }));
+  const retryAfterSeconds = logRequestFailure(err);
+  if (retryAfterSeconds !== undefined) c.header('Retry-After', String(retryAfterSeconds));
   return c.json({ error: 'Service unavailable' }, 503);
 });
 registerBibleRoutes(app, body, ensureUser, (status, code, headers) => {
@@ -1029,8 +1044,8 @@ function streamChat(c: Ctx, run: (progress: ChatProgress) => ReturnType<typeof r
             console.warn(JSON.stringify({ event: 'stream_client_closed', ...failureLog(err), reason: 'client_disconnected' }));
             return;
           }
-          console.error(JSON.stringify({ event: 'request_failed', ...failureLog(err) }));
-          emit('error', streamErrorBody(err));
+          const retryAfterSeconds = logRequestFailure(err);
+          emit('error', { ...streamErrorBody(err), retryAfterSeconds });
         } finally {
           clearInterval(heartbeat);
           if (!cancelled.signal.aborted) controller.close();

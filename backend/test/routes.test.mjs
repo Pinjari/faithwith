@@ -836,6 +836,43 @@ test('terminal failures log content-free reason codes and still refund the turn'
     assert.ok(!raw.includes(secret), secret);
 });
 
+test('D1 daily write exhaustion keeps provider calls untouched and returns retry timing', async t => {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  migrate(sqlite);
+  const env = {
+    DB: localD1(sqlite), FIREBASE_PROJECT_ID: 'sample-project',
+    LIVE_CALL_ACCESS: 'all', LIVE_CALL_MODEL: 'gemini-live-test', GEMINI_API_KEY: 'test-key',
+  };
+  t.mock.method(env.DB, 'batch', () => {
+    throw new Error("D1_ERROR: Your account has exceeded D1's free tier daily row write limit. Private diagnostic.");
+  });
+  t.mock.method(globalThis, 'fetch', async input => {
+    assert.equal(new URL(input).hostname, 'www.googleapis.com');
+    return Response.json({ keys: [localJwk] });
+  });
+  const logs = [];
+  t.mock.method(console, 'error', line => logs.push(JSON.parse(line)));
+  const authorization = localCredentials('d1-limit-test', env.FIREBASE_PROJECT_ID);
+  const chat = accept => new Request('https://api.test/v1/chat', {
+    method: 'POST', headers: { authorization, 'content-type': 'application/json', accept },
+    body: JSON.stringify({ message: 'A synthetic question.' }),
+  });
+  for (const request of [chat('application/json'), new Request('https://api.test/v1/live-call/relay', {
+    headers: { authorization, upgrade: 'websocket' },
+  })]) {
+    const response = await app.fetch(request, env, { waitUntil: promise => promise.catch(() => {}) });
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { error: 'Service unavailable' });
+    const retry = Number(response.headers.get('Retry-After'));
+    assert.ok(Number.isInteger(retry) && retry > 0 && retry <= 86_400);
+  }
+  const stream = await app.fetch(chat('text/event-stream'), env, { waitUntil: promise => promise.catch(() => {}) });
+  assert.equal(stream.status, 200);
+  assert.match(await stream.text(), /event: error\ndata: \{"status":503,"code":"internal_error","retryAfterSeconds":\d+\}/);
+  assert.deepEqual(logs, Array.from({ length: 3 }, () => ({ event: 'request_failed', reason: 'd1_daily_write_limit' })));
+});
+
 test('opt-in chat sends live status, validates the full reply, and refunds failures and cancellation', async (t) => {
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());
