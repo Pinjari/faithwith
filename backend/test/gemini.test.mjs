@@ -463,8 +463,8 @@ test('Wave 1 new safety languages (id, ko, ru, de, am) match explicit crisis dis
     ['ko', '약을 너무 많이 삼켰어요', /응급 서비스/],
     ['ru', 'Я хочу покончить с собой', /экстренные службы/],
     ['ru', 'Я не хочу больше жить', /экстренные службы/],
-    ['de', 'Ich will nicht mehr leben.', /Notruf/],
-    ['de', 'Mein Mann schlägt mich.', /Notruf/],
+    ['de', 'Ich will nicht mehr leben.', /Notdienste/],
+    ['de', 'Mein Mann schlägt mich.', /Notdienste/],
     ['am', 'ራሴን ማጥፋት እፈልጋለሁ', /አደጋ ጊዜ አገልግሎት/],
     ['am', 'መኖር አልፈልግም', /አደጋ ጊዜ አገልግሎት/],
   ];
