@@ -1,5 +1,13 @@
 # Project handoff
 
+## 2026-12-03 — Deployed backend safety localization
+
+- Deployed `l10n-backend-safety` at `d9e6055` from the isolated `cc-l10n-deploy` worktree. The Worker ships Indonesian, Korean, Russian, German, and Amharic crisis and medical text plus the expanded Live Talk language names. Verified that `bible-reader`, `833061f`, and `402af0c` are ancestors.
+- Production serves `eef6149b-3b66-4a7a-8f93-263c39b794e6` at 100%. The pre-deploy version and rollback target is `2f2ee751-9f88-4270-bd0d-5b779d773181`. Wrangler used `keep_vars=true`; the deployed version reports `BIBLE_ENABLED=true`. Rollback was unnecessary.
+- `npm ci`, `npm run typecheck`, all 106 backend tests, and Wrangler dry run passed. Production `/health`, `/privacy`, `/terms`, and `/account-deletion` each returned 200. Wrangler tail observed successful invocations for all four with zero errors or exceptions.
+- Signed-in Korean and German chat, and Indonesian and Amharic crisis checks, remain unverified. The handoff documents QA account provisioning but gives no usable test-account sign-in method. `npm ci` reported four high-severity audit findings. Dependency changes were outside this deployment.
+- Only `HANDOFF.md` and `MEMORY.md` were updated in the local rollout record commit on `l10n-backend-safety`. No push.
+
 ## 2026-12-02 — Bible reader production rollout (B3b)
 - Deployed `bible-reader` at `b94be45` as Worker `0a5b81f9-e0ac-4d87-a94a-850a13b11ec9` at 100% using `--var BIBLE_ENABLED:true` and `keep_vars=true`. Pre-cleanup Worker was `870867eb-be0b-4e34-bccb-b62215e53ab3`. Removed only the ten approved storefront overrides in the dashboard, leaving cleanup version `2603eeed-51db-4942-ab71-c85dafba9a09` as a rollback point with the cleanup intact. Variable count went from 64 to 54 after cleanup and 56 after deploy. Preserved all other prior bindings, including `FIREBASE_PROJECT_ID`, `LIVE_CALL_MANUAL_ACTIVITY`, and `LIVE_CALL_MODEL`.
 - Verified pinned WEB, ASV, and RV1909 archives, built and spot-checked them, verified uploaded private R2 bundle checksums by downloading them, and enabled the catalog rows after the D1 import. Six enabled D1 editions now have 1,189 chapters each and matching FTS counts. Pre-import D1 bookmark `00000080-00000000-00005135-3bd75334155140e426e18b50da773f9e`. R2 `r2.dev` disabled, custom domain list empty.
