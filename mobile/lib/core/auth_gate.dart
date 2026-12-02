@@ -312,7 +312,7 @@ class _AuthGateState extends State<AuthGate> {
     stream: _authStates,
     builder: (context, snapshot) {
       if (snapshot.connectionState == ConnectionState.waiting) {
-        return const Scaffold(body: Center(child: CircularProgressIndicator()));
+        return const CompanionSplashScreen();
       }
       final user = snapshot.data;
       if (user != null) {

@@ -14,6 +14,7 @@ import 'core/subscription.dart';
 import 'core/theme.dart';
 import 'core/worker_api.dart';
 import 'features/bible/bible_screen.dart';
+import 'features/companion_mark.dart';
 import 'features/companion_screen.dart';
 import 'features/onboarding/onboarding_story_flow.dart';
 import 'features/prayer_journal_screen.dart';
@@ -83,7 +84,7 @@ class _HomeState extends ConsumerState<_Home> with WidgetsBindingObserver {
     if (_onboardingDoneLocal) return _buildShell();
     final onboardingDone = ref.watch(onboardingCompletedProvider);
     if (onboardingDone.isLoading) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      return const CompanionSplashScreen();
     }
     if (onboardingDone.valueOrNull != true) {
       return OnboardingStoryFlow(onDone: _completeOnboarding);

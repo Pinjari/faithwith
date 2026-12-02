@@ -14,6 +14,7 @@ import 'package:christian_companion_app/core/onboarding_preferences.dart';
 import 'package:christian_companion_app/core/worker_api.dart';
 import 'package:christian_companion_app/features/bible/bible_screen.dart';
 import 'package:christian_companion_app/features/bible/bible_search_screen.dart';
+import 'package:christian_companion_app/features/companion_mark.dart';
 import 'package:christian_companion_app/features/reply_bubble.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -363,5 +364,61 @@ void main() {
 
     expect(container.read(selectedTabProvider), AppTab.bible);
     expect(find.text('John 2'), findsOneWidget);
+  });
+
+  testWidgets('note a verse saves cleanly without controller disposal assertion', (tester) async {
+    final store = FileBibleStore(inMemoryOnly: true);
+    final api = FakeBibleApi();
+    final repo = BibleRepository(store: store, api: api);
+    final sync = BibleSyncController(store: store, api: api);
+    await tester.runAsync(() async {
+      await repo.init();
+      await sync.init(syncAfterLoad: false);
+      await sync.markOfflineOfferSeen();
+    });
+
+    await tester.pumpWidget(
+      _wrapWithApp(
+        store: store,
+        api: api,
+        repoOverride: repo,
+        syncOverride: sync,
+        initialTab: AppTab.bible,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('1').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('sel-note')));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const Key('note-editor-field')),
+      'Grace in the morning light.',
+    );
+    await tester.tap(find.byKey(const Key('note-save')));
+    await tester.pumpAndSettle();
+
+    expect(
+      sync.annotations.any(
+        (a) =>
+            a.kind == BibleAnnotationKind.note &&
+            a.note == 'Grace in the morning light.',
+      ),
+      isTrue,
+    );
+  });
+
+  testWidgets('CompanionSplashScreen renders animated app icon and respects reduced motion', (tester) async {
+    await tester.pumpWidget(
+      const MediaQuery(
+        data: MediaQueryData(disableAnimations: true),
+        child: MaterialApp(home: CompanionSplashScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('companion-splash-screen')), findsOneWidget);
+    expect(find.byType(CompanionMark), findsOneWidget);
   });
 }

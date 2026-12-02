@@ -180,3 +180,79 @@ class _WavePainter extends CustomPainter {
       oldDelegate.phase != phase ||
       oldDelegate.animate != animate;
 }
+
+/// Calm animated splash/loading screen displaying the app icon with a gentle
+/// breathing pulse while authentication or initial state loads.
+class CompanionSplashScreen extends StatefulWidget {
+  const CompanionSplashScreen({super.key});
+
+  @override
+  State<CompanionSplashScreen> createState() => _CompanionSplashScreenState();
+}
+
+class _CompanionSplashScreenState extends State<CompanionSplashScreen>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1800),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _controller.stop();
+      _controller.value = 0.0;
+    } else if (!_controller.isAnimating) {
+      _controller.repeat(reverse: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return Scaffold(
+      key: const Key('companion-splash-screen'),
+      body: Center(
+        child: AnimatedBuilder(
+          animation: _controller,
+          builder: (context, child) {
+            final t = reduceMotion
+                ? 0.0
+                : Curves.easeInOutSine.transform(_controller.value);
+            final scale = 0.96 + (0.06 * t);
+            final glowAlpha = 0.14 + (0.20 * t);
+            return Transform.scale(
+              scale: scale,
+              child: Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  boxShadow: [
+                    BoxShadow(
+                      color: _markBorder.withValues(alpha: glowAlpha),
+                      blurRadius: 28 + (14 * t),
+                      spreadRadius: 2 + (4 * t),
+                    ),
+                  ],
+                ),
+                child: child,
+              ),
+            );
+          },
+          child: const CompanionMark(
+            size: 88,
+            rounded: true,
+            semanticLabel: 'Faith With',
+          ),
+        ),
+      ),
+    );
+  }
+}
