@@ -210,8 +210,8 @@ app.onError((err, c) => {
   console.error(JSON.stringify({ event: 'request_failed', ...failureLog(err) }));
   return c.json({ error: 'Service unavailable' }, 503);
 });
-registerBibleRoutes(app, body, ensureUser, (status, code, message = '', headers) => {
-  throw new ApiError(status, message, { code }, headers);
+registerBibleRoutes(app, body, ensureUser, (status, code, headers) => {
+  throw new ApiError(status, '', { code }, headers);
 });
 app.get('/health', c => {
   c.header('Cache-Control', 'no-store');

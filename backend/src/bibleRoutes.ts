@@ -12,7 +12,7 @@ import { biblePlans } from './services/biblePlans';
 type Ctx = Context<AppEnv>;
 type ReadBody = <T extends z.ZodTypeAny>(c: Ctx, schema: T) => Promise<z.output<T>>;
 type EnsureUser = (db: D1Database, uid: string) => D1PreparedStatement;
-type ApiFailure = (status: 403 | 404 | 409 | 429, code: string, message?: string, headers?: Record<string, string>) => never;
+type ApiFailure = (status: 403 | 404 | 409 | 429, code: string, headers?: Record<string, string>) => never;
 
 type Version = {
   id: string; abbreviation: string; name: string; language: string; direction: string; edition: string;
@@ -79,7 +79,7 @@ export function registerBibleRoutes(app: Hono<AppEnv>, body: ReadBody, ensureUse
   const missing = () => fail(404, 'bible_not_found');
   async function rateLimit(c: Ctx, limiter?: RateLimit) {
     if (limiter && !(await limiter.limit({ key: c.get('uid') })).success)
-      fail(429, 'bible_rate_limited', 'Please slow down a little.', { 'Retry-After': '60' });
+      fail(429, 'bible_rate_limited', { 'Retry-After': '60' });
   }
 
   app.get(path + '/versions', async c => {

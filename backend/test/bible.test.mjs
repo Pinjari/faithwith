@@ -138,7 +138,7 @@ test('Bible rate limiters use the signed-in UID, match the contract and leave ot
     const response = await request('GET', base + path);
     assert.equal(response.status, 429);
     assert.equal(response.headers.get('retry-after'), '60');
-    assert.deepEqual(await response.json(), { code: 'bible_rate_limited', error: 'Please slow down a little.' });
+    assert.deepEqual(await response.json(), { code: 'bible_rate_limited' });
   }
   assert.equal((await request('GET', base + '/plans')).status, 200);
 });
