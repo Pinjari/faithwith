@@ -4,7 +4,7 @@ export const privacyHtml = `<!doctype html>
 <title>Faith With — Privacy Policy</title></head>
 <body style="font-family:system-ui,-apple-system,sans-serif;max-width:640px;margin:40px auto;padding:0 20px;line-height:1.5">
 <h1>Faith With Privacy Policy</h1>
-<p>Effective date: 29th Nov 2026</p>
+<p>Effective date: 3rd Dec 2026</p>
 <p>Faith With ("the app") is provided by Niyatway, trading as Niyatway, Bengaluru, Karnataka, India ("we", "us"). This policy explains what data the app collects, why we collect it, who processes it, and the choices you have. Questions: support@niyatway.com.</p>
 <h2>1. Who can use Faith With</h2>
 <p>Faith With is for adults aged 18 and over. We do not knowingly collect data from anyone under 18. If you believe a minor has created an account, contact us and we will delete it.</p>
@@ -14,14 +14,15 @@ export const privacyHtml = `<!doctype html>
   <li>Profile and preferences: display name, preferred language, denomination, preferred Bible translation, and time zone.</li>
   <li>What you send to the companion: chat messages, voice notes, and photos of Bible pages or study notes, together with the companion's replies.</li>
   <li>Saved content: Prayer Journal entries, notes you approve for the companion to remember ("Noah's notes"), and replies you report to us.</li>
+  <li>Bible reading data: verses you highlight or bookmark, notes you write on verses, your last reading position, the last 50 chapters you read, reading-plan progress and reader settings. Bible searches are used only to return results and are not stored.</li>
   <li>Subscription details: whether you have Companion Plus, which store you bought it from, renewal and expiry dates, and purchase events. We never receive your card or payment details. Apple or Google handles payment.</li>
   <li>Usage records: message and media counts used to apply daily and monthly limits, and content-free service records such as AI token counts, cost estimates, error types, app platform and store country. These records do not contain your messages.</li>
 </ul>
 <p>We do not collect your precise location, contacts or advertising identifiers, and we do not track you across other companies' apps or websites.</p>
 <h2>3. How we use your data</h2>
 <ul>
-  <li>To provide the companion: generate replies, transcribe voice notes, read study photos and show Scripture.</li>
-  <li>To keep your account, preferences, chat history, Prayer Journal and notes.</li>
+  <li>To provide the companion: generate replies, transcribe voice notes, read study photos, and show Scripture in chat and in the Bible reader.</li>
+  <li>To keep your account, preferences, chat history, Prayer Journal, notes, and Bible highlights, bookmarks, notes, reading position and plans, and to sync them across your devices.</li>
   <li>To apply Free and Companion Plus limits and to verify subscriptions.</li>
   <li>To keep the service safe: recognize crisis language and show support resources, prevent abuse and fix problems.</li>
 </ul>
@@ -45,6 +46,8 @@ export const privacyHtml = `<!doctype html>
   <li>Reported replies: up to 30 days.</li>
   <li>Content-free usage records: up to 90 days.</li>
   <li>Account, profile, Prayer Journal and Noah's notes: until you delete them or delete your account.</li>
+  <li>Bible highlights, bookmarks, verse notes and reading-plan progress: until you delete them or delete your account. Reading history: your last 50 chapters. Items you delete are removed from our servers within 90 days.</li>
+  <li>Bible translations you download are stored only on your device. Remove them in the Bible reader's Downloads screen; signing out keeps them, deleting your account removes them from that device.</li>
   <li>Billing records: as long as needed for accounting, tax and dispute handling.</li>
   <li>After you delete your account, we keep only your internal account ID and the deletion date, so that a late notification from an app store cannot recreate your account.</li>
 </ul>
@@ -68,13 +71,13 @@ export const termsHtml = `<!doctype html>
 <title>Faith With — Terms of Use</title></head>
 <body style="font-family:system-ui,-apple-system,sans-serif;max-width:640px;margin:40px auto;padding:0 20px;line-height:1.5">
 <h1>Faith With Terms of Use</h1>
-<p>Effective date: 29th Nov 2026</p>
+<p>Effective date: 3rd Dec 2026</p>
 <h2>1. Agreement</h2>
 <p>These terms are an agreement between you and Niyatway, trading as Niyatway ("we", "us"). By using Faith With you agree to these terms and to our Privacy Policy at <a href="https://christian-companion-api.habitpause.workers.dev/privacy">https://christian-companion-api.habitpause.workers.dev/privacy</a>. If you do not agree, do not use the app.</p>
 <h2>2. Eligibility</h2>
 <p>You must be 18 or older to use Faith With.</p>
 <h2>3. What Faith With is</h2>
-<p>Faith With offers an AI companion, Noah, for Christian encouragement, prayer and Bible study. Scripture text shown in the app comes from the Berean Standard Bible, which is in the public domain. The companion's replies are generated by artificial intelligence.</p>
+<p>Faith With offers an AI companion, Noah, for Christian encouragement, prayer and Bible study. Verified Scripture cards in chat use the Berean Standard Bible (public domain). The Bible reader offers public-domain and openly licensed translations: Berean Standard Bible, World English Bible, American Standard Version, Reina-Valera 1909, Louis Segond 1910, and the Hindi Indian Revised Version (CC BY-SA 4.0, unmodified). Each translation's licence is shown in the app. The companion's replies are generated by artificial intelligence.</p>
 <h2>4. Not professional or emergency help</h2>
 <p>Noah is not a pastor, doctor, therapist, counselor or lawyer. Replies are not professional medical, mental health, legal, financial or pastoral advice and are not a substitute for your church or professional care. AI can be wrong or incomplete, so check anything important with trusted people and Scripture. If you are in danger or thinking about harming yourself, contact local emergency services right away (112 in India, 911 or 988 in the United States).</p>
 <h2>5. Your account</h2>

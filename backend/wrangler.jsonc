@@ -57,7 +57,7 @@
     "PACK_LARGE_PRODUCT_ID": "faithwith_credits_large",
     "LIVE_CALL_ACCESS": "all",
     "LIVE_CALL_FREE_DAILY_STARTS": "2",
-    "BIBLE_ENABLED": "false",
+    "BIBLE_ENABLED": "true",
     "BIBLE_DAILY_DOWNLOADS": "6"
   },
 
