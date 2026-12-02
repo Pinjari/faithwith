@@ -14,7 +14,7 @@
       "type": "usfm-zip",
       "url": "https://ebible.org/Scriptures/engbsb_usfm.zip",
       "ebibleId": "engbsb",
-      "sha256": null
+      "sha256": "75ca91d5a5c69ca4cbdeabdb03ea1a458db20cf3966abe15d86df086acf7fbc4"
     }
   },
   {
@@ -32,7 +32,7 @@
       "type": "usfm-zip",
       "url": "https://ebible.org/Scriptures/engwebp_usfm.zip",
       "ebibleId": "engwebp",
-      "sha256": null
+      "sha256": "a78b49d0faf717d128ff95ed89c237722197eaf70ba4f0c169d708795a43964d"
     }
   },
   {
@@ -69,7 +69,7 @@
       "type": "usfm-zip",
       "url": "https://ebible.org/Scriptures/eng-asv_usfm.zip",
       "ebibleId": "eng-asv",
-      "sha256": null
+      "sha256": "00b7b6c76cb1eb67b22ca51bd5ac13c2df526c13e1c38e78b862a7a2367f7071"
     }
   },
   {
@@ -87,7 +87,7 @@
       "type": "usfm-zip",
       "url": "https://ebible.org/Scriptures/spaRV1909_usfm.zip",
       "ebibleId": "spaRV1909",
-      "sha256": null
+      "sha256": "56937c2be9ad278aed91370d6a15a98fe976f275d0cbaa6e26910291d949c7a5"
     }
   },
   {
@@ -105,7 +105,7 @@
       "type": "usfm-zip",
       "url": "https://ebible.org/Scriptures/fraLSG_usfm.zip",
       "ebibleId": "fraLSG",
-      "sha256": null
+      "sha256": "64c4fe2a84d92f958deb0d1add4247d126a21c8a51e5b3058338f661a42d4900"
     }
   },
   {
@@ -142,7 +142,7 @@
       "type": "usfm-zip",
       "url": "https://ebible.org/Scriptures/hin2017_usfm.zip",
       "ebibleId": "hin2017",
-      "sha256": null
+      "sha256": "7fe5d5b089c42e3f1b1f533a8042a757aed773880f1e3e824fc905f8dd7f1f0a"
     }
   },
   {
@@ -160,7 +160,7 @@
       "type": "usfm-zip",
       "url": "https://ebible.org/Scriptures/porblt_usfm.zip",
       "ebibleId": "porblt",
-      "sha256": null
+      "sha256": "88513d3c0e852f219ca64d040591b640858e8f8292fe9ef503bdcc94ca88811b"
     },
     "note": "The eBible source is New Testament only and cannot pass the 66-book import."
   }

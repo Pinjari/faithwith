@@ -1,5 +1,56 @@
 # Project handoff
 
+## 2026-12-02 — Bible reader production rollout (B3b)
+- Deployed `bible-reader` at `b94be45` as Worker `0a5b81f9-e0ac-4d87-a94a-850a13b11ec9` at 100% using `--var BIBLE_ENABLED:true` and `keep_vars=true`. Pre-cleanup Worker was `870867eb-be0b-4e34-bccb-b62215e53ab3`. Removed only the ten approved storefront overrides in the dashboard, leaving cleanup version `2603eeed-51db-4942-ab71-c85dafba9a09` as a rollback point with the cleanup intact. Variable count went from 64 to 54 after cleanup and 56 after deploy. Preserved all other prior bindings, including `FIREBASE_PROJECT_ID`, `LIVE_CALL_MANUAL_ACTIVITY`, and `LIVE_CALL_MODEL`.
+- Verified pinned WEB, ASV, and RV1909 archives, built and spot-checked them, verified uploaded private R2 bundle checksums by downloading them, and enabled the catalog rows after the D1 import. Six enabled D1 editions now have 1,189 chapters each and matching FTS counts. Pre-import D1 bookmark `00000080-00000000-00005135-3bd75334155140e426e18b50da773f9e`. R2 `r2.dev` disabled, custom domain list empty.
+- Typecheck and 103/103 tests passed in the preflight. Dry run and all eight public smoke checks passed. Wrangler tail observed zero `request_failed` for one minute. Signed-in smoke was skipped per user request. No application code edits or Git writes in B3b. The earlier manifest hash edit and these continuity notes remain uncommitted. Keep passing `--var BIBLE_ENABLED:true` until the config default is committed as true. See the sibling `bible-reader-logs` directory for both rollout logs.
+
+## 2026-12-02 — Worker variable budget and Bible variant verses
+- Committed `b94be45` on `bible-reader`. Removed the ten matching IN/US storefront overrides from `backend/wrangler.jsonc` (56 → 46 configured variables). The base limits and optional storefront types still apply, and the quota test covers both storefront fallbacks.
+- The USFM builder now records empty markers and gaps in numbered verses, omits them from the bundle and FTS, and reports them in its JSON summary and `missing-verses.txt`. A version with more than 40 missing verses fails. Updated the importer test and GEN/PSA fixtures.
+- Verified `npm run types`, `npm run typecheck`, `npm test` (103/103), and `git diff --check`. The generated declaration is gitignored. Strict local builds of WEB (5 missing), ASV (16), and RV1909 (18) each yielded 1,189 chapters. BSB, LSG, and HIN-IRV rebuilt byte-for-byte against the B3 bundles.
+- Updates the B1 rollout status below. B3 already loaded BSB, LSG, and HIN-IRV into production D1 and private R2, but its Worker deploy was rejected at 66 variables. Production is still pending a deployment and hosted smoke test. Existing dashboard overrides need to be accounted for because `keep_vars` is true. No deployment, remote Wrangler commands, or push in this task. The earlier manifest edit and staged voice-preview renames were preserved, and continuity notes remain unstaged.
+
+## 2026-12-02 — Bible reader backend (B1)
+- Committed the backend on `bible-reader` as `bc39f45` with contract correction `b33f679`. Added the feature flag and private R2/rate-limit bindings, migration `0016_bible.sql`, authenticated Bible routes, canonical plans, offline USFM importer, and fixture tests. Existing chat citations remain BSB-only. Voice-preview changes and the existing staged renames were preserved. These continuity notes are unstaged.
+- Verified Wrangler 4.166.0 types, `npm run db:migrate:local`, `npm run typecheck`, and `npm test` (102 passed, including 14 Bible tests). A disposable Wrangler Worker with synthetic Firebase auth and invented local D1/R2 content returned chapter/search 200, unauthenticated 401, and correctly streamed full gzip (200) and resumed bytes (206). ZIP and directory builds produced byte-identical bundles. No deployment, hosted migration, push, or translation archive download.
+- `BIBLE_ENABLED` defaults to `false` and real content is not loaded. Run B3 next to confirm rights and archive hashes, provision private R2, import verified 66-book editions, and enable the feature. POR-BLT's listed eBible source is NT-only, TAB's exact USFM archive is pending, and KJV distribution needs a UK Crown-rights decision.
+
+## 2026-11-30 — Guarded resume refresh against in-flight billingStatus & added photo 429 test (`credits-v1.1`)
+- **Snapshot**: branch `credits-v1.1` (HEAD `cf6173b`, committed only `mobile/lib/core/subscription.dart` and `mobile/test/credits_test.dart`; other uncommitted voice-preview / `build_release.sh` working-tree and index changes left untouched); no remote push.
+- **User request & objective**: Add an in-flight `_loadingStatus` guard to `SubscriptionController.handleAppResumed()` before updating `_lastResumeRefresh`, add a test verifying resume during an in-flight refresh does not trigger a second `billingStatus` call, and add a photo (`vision`) 429 test in `mobile/test/credits_test.dart`.
+- **Changes made** (`cf6173b`):
+  - `mobile/lib/core/subscription.dart`: updated `SubscriptionController.handleAppResumed()` to return early when `_loadingStatus` is true (`if (_disposed || api == null || uid == null || _loadingStatus) return;`) before reading/updating `_lastResumeRefresh`.
+  - `mobile/test/credits_test.dart`: added `_DelayedBillingWorkerApi` and `_FakeImageCompress` test helpers, added `'photo 429 updates controller usage right away'` (via `"Study a Bible photo"` -> `"Choose a photo"`, `QuotaExceededException` on `vision`), and added `'resume during in-flight refresh does not start a second billingStatus call or consume cooldown'`.
+- **Verified**:
+  - `./.tooling/flutter/bin/flutter analyze --no-pub`: `No issues found!`.
+  - `./.tooling/flutter/bin/flutter test --no-pub test/credits_test.dart --reporter compact`: `23/23` passed (`0` failed, `0` skipped).
+  - `./.tooling/flutter/bin/flutter test --reporter compact`: `531/531` passed (`0` failed, `0` skipped).
+
+## 2026-11-30 — Reduced app release size (AAC voice previews + split debug info release script) (`credits-v1.1`)
+- **Snapshot**: branch `credits-v1.1` (HEAD `4843635`); uncommitted working tree changes only (nothing committed or pushed); `pubspec.yaml`, `pubspec.lock`, `mobile/ios/`, `mobile/android/`, `backend/`, and `.env.firebase-beta.json` untouched; `mobile/build/ios/ipa/Faith With.ipa` (`35259079` bytes, mtime `1795979501`) preserved untouched and backed up under `$HOME/FaithWith-builds/1.0.0+3/`.
+- **Changes made**:
+  - Moved the six lossless WAV voice preview masters from `mobile/assets/voices/*.wav` to `mobile/tool/voice_previews_master/` and encoded them to AAC-LC `.m4a` (64 kbps, mono, 24 kHz) in `mobile/assets/voices/`.
+  - Updated `mobile/lib/core/live_call/live_call_voice_preview.dart` (`voicePreviewAsset` returning `'assets/voices/$voiceId.m4a'` and `play` deriving from it), `mobile/assets/voices/README.md`, and the header comment in `mobile/tool/generate_voice_previews.dart`; added `mobile/test/voice_preview_assets_test.dart`.
+  - Added `/symbols/` to `mobile/.gitignore`, created executable `mobile/tool/build_release.sh` (runs `ios` IPA, `android` `.aab`, or `apk` `--split-per-abi` with `--split-debug-info=symbols/<platform>-<version>` and always omits `LIVE_CALL*` defines), and documented it under `## Release builds and app size` in `mobile/README.md`. All future release builds go through `mobile/tool/build_release.sh`.
+- **Measured size delta** (with `LIVE_CALL` omitted):
+
+| | Before | After | Saved |
+|---|---|---|---|
+| Android arm64 APK (bytes) | 23,844,768 | 21,811,648 | 2,033,120 |
+| `libapp.so`, Dart code (bytes) | 7,996,376 | 6,882,264 | 1,114,112 |
+| iOS `App.framework/App`, Dart code (bytes) | 8,603,088 | 6,984,912 | 1,618,176 |
+| iOS `Runner.app` total (KB) | 49,860 | 47,384 | 2,476 |
+| Voice previews (KB) | 1,140 | 244 | 896 |
+
+- **Verified**:
+  - `./.tooling/flutter/bin/flutter test test/voice_preview_assets_test.dart`: `3/3` passed.
+  - `bash -n tool/build_release.sh` passed; `tool/build_release.sh` with no arguments prints usage and exits `64`.
+  - `./.tooling/flutter/bin/flutter analyze`: `No issues found!`.
+  - `./.tooling/flutter/bin/flutter test --reporter compact`: `529/529` passed (`0` failed, `0` skipped).
+  - Lead review pass: verified `git diff --check` clean, `pubspec.yaml` (`assets/voices/`), `pubspec.lock`, `mobile/ios/`, `mobile/android/`, `backend/`, `.env.firebase-beta.json`, and `Faith With.ipa` (`35259079` bytes, mtime `1795979501`) untouched, zero `.env` value leaks, and `./.tooling/flutter/bin/flutter test --no-pub --dart-define=LIVE_CALL=true test/live_call_release_gate_test.dart` (`12/12` passed).
+- **Pending**: Audible playback verification of all six `.m4a` voice previews in a debug build (`LIVE_CALL=true`) and user commits.
+
 ## 2026-11-30 — Fixed Flutter credits sync gaps and added one-time credits intro card (`credits-v1.1`)
 - **Snapshot**: branch `credits-v1.1`, local commits `09bcbd9`, `3169054`, `767f83e` (extending `f5203d2`); `backend/` untouched; no push, build, or deploy.
 - **Changes made**:
@@ -1972,3 +2023,38 @@ Improve the responsiveness of Companion Christian's private Live Call while pres
   4. Confirm consecutive turns log independent timing markers.
   5. Confirm early/mid-reply interruption flushes immediately and late chunks remain blocked.
 
+
+
+---
+
+## 2026-12-02 — Bible reader app (B2)
+
+### Snapshot
+- **Branch**: `bible-reader`
+- **Working tree**: Bible reader implementation committed by explicit path; `HANDOFF.md`, `MEMORY.md`, and prior uncommitted voice-preview / `backend/scripts/bible/versions.json` edits left unstaged as instructed.
+- **Verification**:
+  - `cd mobile && ./.tooling/flutter/bin/flutter analyze --no-pub`: **No issues found!** (3.0s)
+  - `cd mobile && ./.tooling/flutter/bin/flutter test --no-pub`: **548/548 tests passed** (531 existing + 17 new tests in `test/bible_data_test.dart` and `test/bible_widget_test.dart`, 16s).
+  - Simulator manual check skipped (requires deployed B3 backend + sign-in).
+
+### Specific Changes Made & Affected Files
+1. **Packages (`mobile/pubspec.yaml`, `mobile/pubspec.lock`)**:
+   - Added `share_plus: ^13.3.1` and `crypto: ^3.0.8` (app version `1.0.0+3` unchanged).
+2. **Data Layer (`mobile/lib/core/bible/`, `mobile/lib/core/worker_api.dart`)**:
+   - `bible_models.dart`: immutable contract models (`BibleVersion`, `BibleLicense`, `BibleOffline`, `BibleBook`, `BibleChapter`, `BibleBlock`, `BibleVerseItem`, `BibleRef`, `BibleSearchPage`, `BibleAnnotation`, `BiblePlan`, `BiblePlanProgress`, `BibleReadingState`, `BibleHistoryEntry`, `BibleInstalledInfo`) + typed exceptions (`BibleFormatException`, `BibleFeatureDisabledException`, `BibleNotFoundException`, `BibleRateLimitException`, `BibleOfflineNotAllowedException`, `BibleDownloadLimitException`, `BibleAnnotationLimitException`).
+   - `worker_api.dart`: added `bibleVersions`, `bibleChapter` (304 ETag + `compute` offload > 50 KB), `bibleSearch`, `bibleDownload` (`Range` resume + stream), `bibleAnnotations`, `syncBibleAnnotations`, `bibleState`, `saveBibleState`, `addBibleHistory`, `biblePlans`, `biblePlanProgress`, `saveBiblePlanProgress`, `deleteBiblePlanProgress`.
+   - `bible_store.dart`: `<appSupport>/bible/` persistence (`catalog.json`, `cache/` 300-chapter LRU skipping licensed versions, `offline/<version>/<edition>/` with `installed.json` written last after isolate sha256 + `GZipCodec` unpack, `annotations.json`, `state.json`, `plans.json`, `recent_searches.json`, `pending_sync.json`) + `inMemoryOnly` / `path_provider` fallback; `clearPersonalData()` on sign-out (keeps `offline/` and `catalog.json`), `clearAllData()` on account deletion.
+   - `bible_repository.dart`: chapter resolution order (offline install → fresh cache → network → stale cache → typed error), next-chapter-only prefetch, download/resume/cancel/update/remove, and `isFeatureVisible` (visible if installed or server not 404).
+   - `bible_sync.dart`: local-first outbox sync (on Bible open, app resume, and 2 s debounce), LWW annotation merge with tombstones, reading history, and reading plan day auto-ticking.
+   - `bible_reference_parser.dart`: accent- and case-insensitive reference parser + `defaultBibleCanonBooks` fallback + verse range formatter.
+3. **Navigation & Integrations**:
+   - `mobile/lib/core/navigation.dart`, `mobile/lib/app.dart`: added `AppTab.bible = 4`, `'Bible'` title, `Key('menu-bible')` in `_ShellMenu`, and `bibleSyncProvider.syncNow()` on app resume.
+   - `mobile/lib/core/auth_gate.dart`: wired `clearPersonalData()` on `_signOut()` and `clearAllData()` on `_deleteAccount()`.
+   - `mobile/lib/features/companion_screen.dart`: added quiet Home `Continue reading` row (`Key('home-continue-reading')`) and `chatDraftPrefillProvider` listener for "Ask Noah".
+   - `mobile/lib/features/reply_bubble.dart`: added `"Read in context"` button (`Key('citation-read-in-context')`) on `CitationCard`.
+   - `mobile/lib/features/settings_screen.dart`: updated `_bsbNote` copy and added `Bible downloads` row (`Key('settings-bible-downloads')`).
+4. **Bible Reader UI (`mobile/lib/features/bible/`)**:
+   - `bible_screen.dart`, `bible_chapter_view.dart`, `bible_theme.dart`: slim toolbar, `PageView` chapter swipe across book boundaries, floating prev/next buttons, drop-cap chapter numbers, headings, paragraphs, poetry indents, red-letter `wj` ranges, custom verse selection bar (Highlight 5 colors + remove, Bookmark, Note, Copy, Share via `share_plus`, Compare, Read aloud mini-player, Ask Noah), RTL support, skeleton loading, offline/429 cards, and 20s/end-of-chapter read tracking.
+   - `bible_passage_picker.dart`, `bible_versions_sheet.dart`, `bible_display_settings_sheet.dart`, `bible_search_screen.dart`, `bible_library_screen.dart`: full-height passage picker, language-grouped version picker, downloads manager with confirm sheets, one-time offline offer, `Aa` display settings (14–32pt, compact/normal/relaxed, Serif/Sans, System/Light/Sepia/Dark), online+offline isolate search, Library (Highlights/Bookmarks/Notes), History, Reading Plans, and Compare sheet.
+5. **Tests**:
+   - `mobile/test/support/fake_bible_api.dart`, `mobile/test/bible_data_test.dart`, `mobile/test/bible_widget_test.dart`, plus updates to `mobile/test/support/fakes.dart`, `mobile/test/auth_gate_test.dart`, and `mobile/test/bsb_translation_test.dart`.
