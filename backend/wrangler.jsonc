@@ -66,7 +66,9 @@
     "PACK_SMALL_PRODUCT_ID": "faithwith_credits_small",
     "PACK_LARGE_PRODUCT_ID": "faithwith_credits_large",
     "LIVE_CALL_ACCESS": "all",
-    "LIVE_CALL_FREE_DAILY_STARTS": "2"
+    "LIVE_CALL_FREE_DAILY_STARTS": "2",
+    "BIBLE_ENABLED": "false",
+    "BIBLE_DAILY_DOWNLOADS": "6"
   },
 
   "d1_databases": [
@@ -76,6 +78,15 @@
       "database_id": "b3d7c061-7fc2-4ef8-8543-0296229e6fb9",
       "migrations_dir": "migrations"
     }
+  ],
+
+  "r2_buckets": [
+    { "binding": "BIBLE_BUCKET", "bucket_name": "faith-with-bible" }
+  ],
+
+  "ratelimits": [
+    { "name": "BIBLE_READ_LIMITER", "namespace_id": "4101", "simple": { "limit": 120, "period": 60 } },
+    { "name": "BIBLE_SEARCH_LIMITER", "namespace_id": "4102", "simple": { "limit": 30, "period": 60 } }
   ],
 
   "vectorize": [

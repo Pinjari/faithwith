@@ -5,6 +5,7 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { privacyHtml, termsHtml } from './legal';
 import { firebaseAuth } from './middleware/firebaseAuth';
+import { registerBibleRoutes } from './bibleRoutes';
 import {
   crisisFollowUp, crisisReply, deepModel, failureLog, failureReason, fastModel,
   generateReply, medicalEmergencyReply, readStudyImage, safetyReply, screenOverQuotaSafety, transcribeVoice,
@@ -40,7 +41,7 @@ import {
 
 // Wrangler generates literal types for vars; dashboard edits are valid at runtime.
 export type Env = {
-  [K in keyof CompanionBindings]: CompanionBindings[K] extends string ? string : CompanionBindings[K]
+  [K in Exclude<keyof CompanionBindings, 'BIBLE_ENABLED' | 'BIBLE_DAILY_DOWNLOADS' | 'BIBLE_READ_LIMITER' | 'BIBLE_SEARCH_LIMITER'>]: CompanionBindings[K] extends string ? string : CompanionBindings[K]
 } & {
   FIREBASE_PROJECT_ID?: string; GEMINI_API_KEY: string; CF_AIG_TOKEN?: string; ANTHROPIC_API_KEY?: string;
   OPENAI_API_KEY?: string;
@@ -67,6 +68,8 @@ export type Env = {
   ALLOW_SANDBOX_PURCHASES?: string;
   REVENUECAT_SECRET_API_KEY?: string; REVENUECAT_WEBHOOK_SECRET?: string;
   CREDITS_ENABLED?: string;
+  BIBLE_ENABLED?: string; BIBLE_DAILY_DOWNLOADS?: string;
+  BIBLE_READ_LIMITER?: RateLimit; BIBLE_SEARCH_LIMITER?: RateLimit;
   FREE_DAILY_CREDITS?: string; PLUS_WEEKLY_CREDITS?: string; PLUS_DAILY_CREDIT_CAP?: string;
   CREDIT_COST_TEXT?: string; CREDIT_COST_MEDIA?: string;
   PACK_SMALL_FREE?: string; PACK_SMALL_PLUS?: string;
@@ -85,7 +88,7 @@ class ApiError extends HTTPException {
 
   constructor(status: HTTPException['status'], message: string, payload: Record<string, unknown> = {}, extraHeaders?: Record<string, string>) {
     super(status, { message });
-    this.payload = { error: message, ...payload };
+    this.payload = message ? { error: message, ...payload } : payload;
     this.extraHeaders = extraHeaders;
   }
 }
@@ -178,13 +181,19 @@ app.use('/v1/*', async (c, next) => {
   await next();
 });
 app.use('/v1/*', firebaseAuth);
+app.use('/v1/bible/*', async (c, next) => {
+  if (c.env.BIBLE_ENABLED !== 'true') throw new HTTPException(404, { message: 'Not found' });
+  await next();
+});
 const maxVoiceBytes = 5_000_000;
 const maxVisionBytes = 2_000_000;
 const rejectLarge = (c: Ctx) => c.json({ error: 'Body too large' }, 413);
 const jsonLimit = bodyLimit({ maxSize: 32 * 1024, onError: rejectLarge });
+const bibleSyncLimit = bodyLimit({ maxSize: 3 * 1024 * 1024, onError: rejectLarge });
 const voiceLimit = bodyLimit({ maxSize: maxVoiceBytes + 8192, onError: rejectLarge });
 const visionLimit = bodyLimit({ maxSize: maxVisionBytes + 8192, onError: rejectLarge });
 app.use('/v1/*', (c, next) => {
+  if (c.req.path === '/v1/bible/annotations/sync') return bibleSyncLimit(c, next);
   const limit = c.req.path === '/v1/voice' ? voiceLimit : c.req.path === '/v1/vision' ? visionLimit : jsonLimit;
   return limit(c, next);
 });
@@ -200,6 +209,9 @@ app.onError((err, c) => {
   // media, transcripts or provider URLs.
   console.error(JSON.stringify({ event: 'request_failed', ...failureLog(err) }));
   return c.json({ error: 'Service unavailable' }, 503);
+});
+registerBibleRoutes(app, body, ensureUser, (status, code, message = '', headers) => {
+  throw new ApiError(status, message, { code }, headers);
 });
 app.get('/health', c => {
   c.header('Cache-Control', 'no-store');
@@ -1612,5 +1624,7 @@ export default {
         WHERE updated_at<=?`).bind(Date.now() - voiceMemoryTtl),
     ]);
     await reconcilePendingSubscriptions(env);
+    await DB.prepare('DELETE FROM bible_annotations WHERE deleted=1 AND server_updated_at<?')
+      .bind(Date.now() - 90 * 86_400_000).run();
   },
 };

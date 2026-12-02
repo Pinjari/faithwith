@@ -1,0 +1,167 @@
+[
+  {
+    "id": "BSB",
+    "abbreviation": "BSB",
+    "name": "Berean Standard Bible",
+    "language": "en",
+    "direction": "ltr",
+    "licenseKind": "public_domain",
+    "attribution": "Berean Standard Bible (BSB). Public domain.",
+    "licenseUrl": "https://berean.bible/terms.htm",
+    "offlineAllowed": true,
+    "sortOrder": 10,
+    "source": {
+      "type": "usfm-zip",
+      "url": "https://ebible.org/Scriptures/engbsb_usfm.zip",
+      "ebibleId": "engbsb",
+      "sha256": null
+    }
+  },
+  {
+    "id": "WEB",
+    "abbreviation": "WEB",
+    "name": "World English Bible",
+    "language": "en",
+    "direction": "ltr",
+    "licenseKind": "public_domain",
+    "attribution": "World English Bible (WEB). Public domain.",
+    "licenseUrl": "https://ebible.org/details.php?id=engwebp",
+    "offlineAllowed": true,
+    "sortOrder": 20,
+    "source": {
+      "type": "usfm-zip",
+      "url": "https://ebible.org/Scriptures/engwebp_usfm.zip",
+      "ebibleId": "engwebp",
+      "sha256": null
+    }
+  },
+  {
+    "id": "KJV",
+    "abbreviation": "KJV",
+    "name": "King James Version",
+    "language": "en",
+    "direction": "ltr",
+    "licenseKind": "public_domain",
+    "attribution": "King James Version (KJV). Public domain except for Crown rights in the UK.",
+    "licenseUrl": "https://ebible.org/details.php?id=eng-kjv2006",
+    "offlineAllowed": true,
+    "sortOrder": 30,
+    "source": {
+      "type": "usfm-zip",
+      "url": "https://ebible.org/Scriptures/eng-kjv2006_usfm.zip",
+      "ebibleId": "eng-kjv2006",
+      "sha256": null
+    },
+    "note": "Crown rights in the UK"
+  },
+  {
+    "id": "ASV",
+    "abbreviation": "ASV",
+    "name": "American Standard Version (1901)",
+    "language": "en",
+    "direction": "ltr",
+    "licenseKind": "public_domain",
+    "attribution": "American Standard Version (1901). Public domain.",
+    "licenseUrl": "https://ebible.org/details.php?id=eng-asv",
+    "offlineAllowed": true,
+    "sortOrder": 40,
+    "source": {
+      "type": "usfm-zip",
+      "url": "https://ebible.org/Scriptures/eng-asv_usfm.zip",
+      "ebibleId": "eng-asv",
+      "sha256": null
+    }
+  },
+  {
+    "id": "RV1909",
+    "abbreviation": "RV1909",
+    "name": "Reina-Valera 1909",
+    "language": "es",
+    "direction": "ltr",
+    "licenseKind": "public_domain",
+    "attribution": "Reina-Valera 1909. Public domain.",
+    "licenseUrl": "https://ebible.org/details.php?id=spaRV1909",
+    "offlineAllowed": true,
+    "sortOrder": 50,
+    "source": {
+      "type": "usfm-zip",
+      "url": "https://ebible.org/Scriptures/spaRV1909_usfm.zip",
+      "ebibleId": "spaRV1909",
+      "sha256": null
+    }
+  },
+  {
+    "id": "LSG",
+    "abbreviation": "LSG",
+    "name": "Louis Segond 1910",
+    "language": "fr",
+    "direction": "ltr",
+    "licenseKind": "public_domain",
+    "attribution": "Louis Segond 1910. Public domain.",
+    "licenseUrl": "https://ebible.org/details.php?id=fraLSG",
+    "offlineAllowed": true,
+    "sortOrder": 60,
+    "source": {
+      "type": "usfm-zip",
+      "url": "https://ebible.org/Scriptures/fraLSG_usfm.zip",
+      "ebibleId": "fraLSG",
+      "sha256": null
+    }
+  },
+  {
+    "id": "TAB",
+    "abbreviation": "TAB",
+    "name": "Ang Biblia 1905",
+    "language": "tl",
+    "direction": "ltr",
+    "licenseKind": "public_domain",
+    "attribution": "Ang Biblia (1905), Philippine Bible Society. Public domain.",
+    "licenseUrl": "https://arc.dbs.org/data/scripture/TGLTAB/",
+    "offlineAllowed": true,
+    "sortOrder": 70,
+    "source": {
+      "type": "usfm-zip",
+      "url": null,
+      "ebibleId": null,
+      "sha256": null
+    },
+    "note": "B3 must identify a USFM source for this exact edition."
+  },
+  {
+    "id": "HIN-IRV",
+    "abbreviation": "IRVHin",
+    "name": "Hindi Indian Revised Version",
+    "language": "hi",
+    "direction": "ltr",
+    "licenseKind": "cc_by_sa",
+    "attribution": "Hindi Indian Revised Version © 2017, 2018, 2019 Bridge Connectivity Solutions, via eBible.org (hin2017). CC BY-SA 4.0.",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/",
+    "offlineAllowed": true,
+    "sortOrder": 80,
+    "source": {
+      "type": "usfm-zip",
+      "url": "https://ebible.org/Scriptures/hin2017_usfm.zip",
+      "ebibleId": "hin2017",
+      "sha256": null
+    }
+  },
+  {
+    "id": "POR-BLT",
+    "abbreviation": "BLT",
+    "name": "Bíblia Livre Para Todos",
+    "language": "pt",
+    "direction": "ltr",
+    "licenseKind": "cc_by_sa",
+    "attribution": "Bíblia Livre Para Todos © 2022 Free Bible Ministry, Inc., via eBible.org (porblt). CC BY-SA 4.0.",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/",
+    "offlineAllowed": true,
+    "sortOrder": 90,
+    "source": {
+      "type": "usfm-zip",
+      "url": "https://ebible.org/Scriptures/porblt_usfm.zip",
+      "ebibleId": "porblt",
+      "sha256": null
+    },
+    "note": "The eBible source is New Testament only and cannot pass the 66-book import."
+  }
+]
