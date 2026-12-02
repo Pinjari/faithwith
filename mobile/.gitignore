@@ -15,3 +15,6 @@ local.properties
 ios/Pods/
 ios/Flutter/ephemeral/
 *.log
+
+# Dart debug symbols from release builds (--split-debug-info). Keep a copy per release; never commit.
+/symbols/

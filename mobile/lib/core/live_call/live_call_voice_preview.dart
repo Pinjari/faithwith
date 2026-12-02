@@ -20,7 +20,7 @@ abstract class VoicePreviewSource {
   Future<void> stop();
 }
 
-String voicePreviewAsset(String voiceId) => 'assets/voices/$voiceId.wav';
+String voicePreviewAsset(String voiceId) => 'assets/voices/$voiceId.m4a';
 
 class AssetVoicePreviewSource implements VoicePreviewSource {
   AssetVoicePreviewSource({AssetBundle? bundle}) : _bundle = bundle;
@@ -51,7 +51,9 @@ class AssetVoicePreviewSource implements VoicePreviewSource {
     await _done?.cancel();
     _done = player.onPlayerComplete.listen((_) => onDone?.call());
     // AssetSource paths are relative to `assets/`.
-    await player.play(AssetSource('voices/$voiceId.wav'));
+    await player.play(
+      AssetSource(voicePreviewAsset(voiceId).substring('assets/'.length)),
+    );
   }
 
   @override

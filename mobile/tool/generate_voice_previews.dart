@@ -4,7 +4,8 @@
 //
 //   GEMINI_API_KEY=... ./.tooling/flutter/bin/dart run \
 //     tool/generate_voice_previews.dart --out /tmp/voice-previews
-//   # listen, then copy the six .wav files into assets/voices/
+//   # listen, then copy the six .wav files into tool/voice_previews_master/
+//   # and encode them into assets/voices/*.m4a as assets/voices/README.md describes
 //
 // One Live session per voice, the same model the app's calls use
 // (LIVE_CALL_MODEL default) and the same prebuilt voice id the Worker

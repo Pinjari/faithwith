@@ -19,6 +19,13 @@ The verified toolchain for this checkout is **Flutter 3.50.1 stable / Dart 3.14.
   unverified here; the lead owns those gates.
 - Do not run `flutter pub get` for documentation-only changes; run it (with network access) only after a dependency edit.
 
+## Release builds and app size
+
+- Build releases with `tool/build_release.sh ios` (App Store), `tool/build_release.sh android` (Google Play `.aab`) or `tool/build_release.sh apk` (one APK per CPU type, for direct installs). The script always leaves the `LIVE_CALL*` keys out, even when `.env.firebase-beta.json` has them for local Live Talk testing.
+- Never hand testers or a store the universal `flutter build apk --release` output. It carries three CPU types (about 62 MB) while a phone needs one (about 24 MB). Google Play delivers only the right one from the `.aab`.
+- Each release build writes Dart debug symbols to `mobile/symbols/<platform>-<version>/` (git-ignored). Keep a copy with each release's IPA or AAB. To read a Dart stack trace from that release, for example: `./.tooling/flutter/bin/flutter symbolize -i trace.txt -d symbols/ios-1.0.1+4/app.ios-arm64.symbols` (Android: `app.android-arm64.symbols`).
+- The Live Talk voice previews are AAC `.m4a`; see [assets/voices/README.md](assets/voices/README.md).
+
 ## App icon and brand assets
 
 - The app's launcher icon (Android adaptive & legacy `mipmap-*/ic_launcher*`, `drawable-nodpi/launch_icon.png`, iOS `AppIcon.appiconset`, and `LaunchImage.imageset`) and shared in-app `CompanionMark` (`lib/features/companion_mark.dart`, used across sign-in, fallback setup, onboarding welcome/ready, Home empty landing, Settings About, and Profile) come from the golden dove over open Scripture artwork (`../Assets/Gemini_Generated_Image_nh3b9ynh3b9ynh3b.webp`, compressed `2048x2048` WebP copy of `Gemini_Generated_Image_nh3b9ynh3b9ynh3b.png`, with the bundled `512x512` UI asset at `assets/brand/faith_with_icon.webp`).
