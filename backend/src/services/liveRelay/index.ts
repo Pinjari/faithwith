@@ -121,6 +121,7 @@ export async function liveRelay(env: Env, signal: AbortSignal, voice: z.output<t
     server.binaryType = 'arraybuffer';
     server.accept();
     let closed = false;
+    let disposeProvider: (() => void) | undefined;
     let receivedBytes = 0;
     let controls = 0;
     const timer = setTimeout(() => finish(1000, 'session_expired', 'Start a new call to keep talking.'), sessionMs);
@@ -132,6 +133,7 @@ export async function liveRelay(env: Env, signal: AbortSignal, voice: z.output<t
       }
       closed = true;
       clearTimeout(timer);
+      disposeProvider?.();
       close(server, code, 'Live Talk ended');
       close(upstream, 1000, 'Live Talk ended');
     }
@@ -141,6 +143,10 @@ export async function liveRelay(env: Env, signal: AbortSignal, voice: z.output<t
       delete turn.captions[role];
     };
     const relay: Relay = {
+      unavailable(reason) {
+        console.warn(JSON.stringify({ event: 'live_relay_turn_failed', reason }));
+        finish(1011, 'provider_unavailable', 'The voice service disconnected. Please reconnect.');
+      },
       begin() {
         const turn: Turn = {
           id: crypto.randomUUID(), audioBytes: 0, playingBytes: 0, pendingAudio: [],
@@ -185,8 +191,11 @@ export async function liveRelay(env: Env, signal: AbortSignal, voice: z.output<t
         if (closed || turn.completed || turn.interrupted) return;
         turn.completed = true;
         const spoken = turn.captions.assistant?.trim();
-        if ((turn.pendingAudio.length && (!spoken || !turn.userScreened)) ||
-            (spoken && isUnsafeLiveSpeech(spoken))) {
+        const stopReason = turn.pendingAudio.length && !turn.userScreened ? 'input_not_verified'
+          : turn.pendingAudio.length && !spoken ? 'missing_output_transcript'
+          : spoken && isUnsafeLiveSpeech(spoken) ? 'unsafe_output' : undefined;
+        if (stopReason) {
+          console.warn(JSON.stringify({ event: 'live_relay_turn_failed', reason: stopReason }));
           turn.pendingAudio.length = 0;
           send({ type: 'safety.stop' });
           finish(1000);
@@ -206,6 +215,7 @@ export async function liveRelay(env: Env, signal: AbortSignal, voice: z.output<t
       },
     };
     const adapter = provider.attach(event => upstream.send(JSON.stringify(event)), relay);
+    disposeProvider = adapter.dispose;
     server.addEventListener('message', event => {
       if (closed) return;
       try {

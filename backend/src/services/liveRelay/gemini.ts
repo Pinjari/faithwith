@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { geminiLiveSetup, type liveCallVoice } from '../liveCall';
 import type { Turn, VoiceProvider } from './protocol';
 
+const finalTranscriptGraceMs = 1500;
 const transcript = z.object({ text: z.string().optional(), finished: z.boolean().optional() });
 const content = z.object({
   modelTurn: z.object({
@@ -30,6 +31,23 @@ export function geminiVoice(apiKey: string, model: string, instructions: string,
       let latestInput: Turn | undefined;
       let lastOutput: Turn | undefined;
       let activityOpen = false;
+      let finalTranscriptTimer: ReturnType<typeof setTimeout> | undefined;
+
+      function stopWaitingForTranscript() {
+        clearTimeout(finalTranscriptTimer);
+        finalTranscriptTimer = undefined;
+      }
+
+      function finishOutput(turn: Turn) {
+        stopWaitingForTranscript();
+        relay.complete(turn);
+        output = undefined;
+        if (pending) {
+          submit(pending);
+          pending = undefined;
+        }
+      }
+
       function submit(turn: Turn) {
         output = turn;
         lastOutput = turn;
@@ -44,13 +62,14 @@ export function geminiVoice(apiKey: string, model: string, instructions: string,
       function start() {
         if (input || pending) return;
         if (output) relay.interrupt(output);
-        if (latestInput) relay.transcript(latestInput, 'user', '', true);
+        if (latestInput && finalTranscriptTimer === undefined) relay.transcript(latestInput, 'user', '', true);
         input = relay.begin();
         latestInput = input;
         openActivity();
       }
       return {
         start,
+        dispose: stopWaitingForTranscript,
         end() {
           if (!input) return;
           if (output) pending = input;
@@ -72,9 +91,16 @@ export function geminiVoice(apiKey: string, model: string, instructions: string,
           if (!event.serverContent) return;
           const value = content.parse(event.serverContent);
           const user = value.inputTranscription;
-          if (latestInput && user) {
-            relay.transcript(latestInput, 'user', user.text ?? '');
-            if (user.finished) relay.transcript(latestInput, 'user', '', true);
+          const userTurn = finalTranscriptTimer === undefined ? latestInput : output;
+          if (userTurn && user) {
+            relay.transcript(userTurn, 'user', user.text ?? '');
+            if (user.finished) {
+              relay.transcript(userTurn, 'user', '', true);
+              if (userTurn === output && userTurn.userScreened && finalTranscriptTimer !== undefined) {
+                finishOutput(userTurn);
+                return;
+              }
+            }
           }
           if (!output) return;
           if (value.interrupted) relay.interrupt(output);
@@ -92,12 +118,12 @@ export function geminiVoice(apiKey: string, model: string, instructions: string,
               if (assistant.finished) relay.transcript(output, 'assistant', '', true);
             }
           }
-          if (value.turnComplete) {
-            relay.complete(output);
-            output = undefined;
-            if (pending) {
-              submit(pending);
-              pending = undefined;
+          if (value.turnComplete && finalTranscriptTimer === undefined) {
+            // Gemini delivers the input transcript independently of the audio turn.
+            if (output.pendingAudio.length && !output.userScreened) {
+              finalTranscriptTimer = setTimeout(() => relay.unavailable('input_transcript_timeout'), finalTranscriptGraceMs);
+            } else {
+              finishOutput(output);
             }
           }
         },

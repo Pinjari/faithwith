@@ -1,5 +1,13 @@
 # Project handoff
 
+## 2026-12-03 — Reproduced production Live Talk failure and prepared relay fix
+
+- The user reported working text Chat and missing Live Talk replies. Reproduced on the signed-in Pixel release using a synthetic general-knowledge question. The app displayed the caller transcript, then ended the call with the unverified spoken reply message. Wrangler tail observed relay invocations without Worker exceptions. The deployed Worker and its predecessor had matching voice model and access settings, and the production voice routing table had no override.
+- Isolated a reproducible relay bug. Gemini can deliver the final caller transcript after `turnComplete`, and the prior relay discarded buffered replies before it arrived. The local fix waits up to 1.5 seconds for final input, preserves the input and output safety checks, and asks the caller to reconnect if verification times out. Failure logs carry only preset reason codes. Production logs on the old Worker did not identify the exact safety gate condition on the Pixel attempt.
+- The new late-transcript runtime fixture failed on the prior implementation and passed after the fix. Miniflare also verified late crisis blocking, missing input and output transcripts, unsafe output and provider fallback. Backend typecheck, all 106 npm tests, Wrangler dry run with `BIBLE_ENABLED=true`, and `git diff --check` passed.
+- Updated the Gemini adapter, relay, relay protocol and Worker runtime test under `backend/`. Source and continuity notes are in the local `l10n-backend-safety` commit from `cc-l10n-deploy`. No push or production configuration changes. Production remains on `eef6149b-3b66-4a7a-8f93-263c39b794e6`.
+- Pending a production rollout decision and audible speaker smoke test for the candidate. During rollout, check a first and second spoken reply and reconnect on a signed-in device, check text Chat, and watch the new reason codes. Use the currently serving version as rollback target after reconfirming it.
+
 ## 2026-12-03 — Deployed backend safety localization
 
 - Deployed `l10n-backend-safety` at `d9e6055` from the isolated `cc-l10n-deploy` worktree. The Worker ships Indonesian, Korean, Russian, German, and Amharic crisis and medical text plus the expanded Live Talk language names. Verified that `bible-reader`, `833061f`, and `402af0c` are ancestors.

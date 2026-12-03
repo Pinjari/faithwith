@@ -22,6 +22,7 @@ export type Relay = {
   audio(turn: Turn, base64: string): void;
   complete(turn: Turn): void;
   interrupt(turn: Turn): void;
+  unavailable(reason: 'input_transcript_timeout'): void;
 };
 
 export type VoiceProvider = {
@@ -30,6 +31,7 @@ export type VoiceProvider = {
   setup: object;
   ready(message: Record<string, unknown>): boolean;
   attach(send: (event: object) => void, relay: Relay): {
+    dispose?(): void;
     receive(message: Record<string, unknown>): void;
     start(): void;
     end(): void;

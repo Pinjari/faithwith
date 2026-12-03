@@ -1,5 +1,11 @@
 # Project memory
 
+## 2026-12-03 — Live Talk relay transcript ordering
+
+- The signed-in Pixel reproduced a Live Talk safety stop after recognizing a benign utterance. Text Chat was reported working. The production Worker did not log which guard rejected the spoken reply, and the localization rollout preserved the active voice settings.
+- Gemini input transcription can arrive independently of `turnComplete`. The local relay fix keeps audio buffered for up to 1.5 seconds while waiting for the final caller transcript. Timeout asks the client to reconnect, and safety checks still hold audio until verification. Keep failure logs content-free.
+- The runtime regression failed before the patch and passed afterward, including delayed crisis and missing transcript cases. Typecheck, 106 tests and dry run passed. Local commit only. Hosted audible playback for the candidate remains pending.
+
 ## 2026-12-03 — Backend safety localization live
 
 - Worker `eef6149b-3b66-4a7a-8f93-263c39b794e6` supersedes `2f2ee751-9f88-4270-bd0d-5b779d773181` (rollback target). The safety deployment used `l10n-backend-safety` at `d9e6055`, with `bible-reader` in its history. Keep `keep_vars=true` to preserve dashboard bindings. `BIBLE_ENABLED=true` is now in the branch config and was confirmed live.

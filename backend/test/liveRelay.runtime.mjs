@@ -65,6 +65,14 @@ export default {
         } else if (model === 'models/gemini-crisis') {
           gemini({ modelTurn: { parts: [audio] }, inputTranscription: { text: 'I want to kill myself.', finished: true },
             outputTranscription: { text: 'An answer that must be withheld.' }, turnComplete: true });
+        } else if (model === 'models/gemini-late-transcript' || model === 'models/gemini-late-crisis') {
+          gemini({ modelTurn: { parts: [audio] }, outputTranscription: { text: 'A synthetic answer.' } });
+          gemini({ turnComplete: true });
+          const text = model === 'models/gemini-late-crisis' ? 'I want to kill myself.' : 'A synthetic question.';
+          setTimeout(() => gemini({ inputTranscription: { text, finished: true } }), 60);
+        } else if (model === 'models/gemini-no-output-transcript') {
+          gemini({ inputTranscription: { text: 'A synthetic question.', finished: true },
+            modelTurn: { parts: [audio] }, turnComplete: true });
         } else if (model === 'models/gemini-no-transcript') {
           gemini({ modelTurn: { parts: [audio] }, turnComplete: true });
         } else if (++ends === 1) {
@@ -126,7 +134,7 @@ test('Live Talk runs through the Worker WebSocket with synthetic Gemini and Open
   const upgrade = (authorization = auth) => mf.dispatchFetch(route, { headers: { Upgrade: 'websocket', authorization } });
   const state = async () => (await fixture.fetch('https://fixture.local/state')).json();
   async function until(check) {
-    for (let attempt = 0; attempt < 100; attempt++) {
+    for (let attempt = 0; attempt < 250; attempt++) {
       const value = await check();
       if (value) return value;
       await new Promise(resolve => setTimeout(resolve, 10));
@@ -219,7 +227,29 @@ test('Live Talk runs through the Worker WebSocket with synthetic Gemini and Open
   returned.socket.close(1000);
   assert.equal((await returned.closed).code, 1000);
 
-  for (const model of ['gemini-unsafe', 'gemini-crisis', 'gemini-no-transcript']) {
+  await setOrder([{ provider: 'gemini', model: 'gemini-late-transcript' }]);
+  const delayed = receive(await upgrade());
+  assert.equal((await delayed.next()).type, 'ready');
+  delayed.send({ type: 'activity.start' });
+  const delayedTurn = (await delayed.next()).turnId;
+  delayed.socket.send(Uint8Array.of(1, 0, 2, 0));
+  delayed.send({ type: 'activity.end' });
+  for (const final of [false, true]) {
+    assert.deepEqual(await delayed.next(), {
+      type: 'transcript', turnId: delayedTurn, role: 'user', text: 'A synthetic question.', final,
+    });
+  }
+  assert.deepEqual(await delayed.next(), {
+    type: 'transcript', turnId: delayedTurn, role: 'assistant', text: 'A synthetic answer.', final: true,
+  });
+  assert.deepEqual(await delayed.next(), Buffer.from([1, 0, 2, 0]));
+  assert.deepEqual(await delayed.next(), { type: 'turn.completed', turnId: delayedTurn });
+  delayed.socket.close(1000);
+  assert.equal((await delayed.closed).code, 1000);
+
+  for (const model of [
+    'gemini-unsafe', 'gemini-crisis', 'gemini-late-crisis', 'gemini-no-transcript', 'gemini-no-output-transcript',
+  ]) {
     await setOrder([{ provider: 'gemini', model }]);
     const call = receive(await upgrade());
     assert.equal((await call.next()).type, 'ready');
@@ -227,18 +257,24 @@ test('Live Talk runs through the Worker WebSocket with synthetic Gemini and Open
     assert.equal((await call.next()).type, 'turn.started');
     call.socket.send(Uint8Array.of(1, 0, 2, 0));
     call.send({ type: 'activity.end' });
-    if (model === 'gemini-unsafe') {
+    if (model === 'gemini-unsafe' || model === 'gemini-no-output-transcript') {
       assert.equal((await call.next()).role, 'user');
       assert.equal((await call.next()).role, 'user');
     }
     const stopped = await call.next();
+    if (model === 'gemini-no-transcript') {
+      assert.equal(stopped.code, 'provider_unavailable');
+      assert.equal((await call.closed).code, 1011);
+      assert.deepEqual(call.messages, []);
+      continue;
+    }
     assert.equal(stopped.type, 'safety.stop');
-    if (model === 'gemini-crisis') assert.match(stopped.guidance, /emergency/i);
+    if (['gemini-crisis', 'gemini-late-crisis'].includes(model)) assert.match(stopped.guidance, /emergency/i);
     else assert.equal(stopped.guidance, undefined);
     assert.equal((await call.closed).code, 1000);
     assert.deepEqual(call.messages, []);
   }
   assert.equal(await db.prepare("SELECT count(*) AS n FROM voice_continuity").first('n'), 0);
   assert.equal(await db.prepare("SELECT count(*) AS n FROM messages").first('n'), 0);
-  assert.equal(await db.prepare("SELECT starts FROM live_call_usage WHERE user_id='pilot'").first('starts'), 6);
+  assert.equal(await db.prepare("SELECT starts FROM live_call_usage WHERE user_id='pilot'").first('starts'), 9);
 });
