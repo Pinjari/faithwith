@@ -1,5 +1,13 @@
 # Project handoff
 
+## 2026-12-03 — Reduced long-reply wait and suppressed post-playback echo in QA
+
+- The Gemini relay releases safety-verified output after `generationComplete`, where supported, instead of waiting through Gemini's playback-timed `turnComplete`. It keeps the provider turn boundary for ordering subsequent inputs. Verified PCM now starts with one second of audio and feeds quarter-second batches to fit the app's echo reference window.
+- Manual speaker sessions clear pre-roll and ignore a 220 ms residual echo tail after natural drain when nobody is speaking. Other routes and existing interruption handling keep their behavior.
+- Backend typecheck, 106 backend tests, Worker WebSocket runtime regression, 52 targeted Flutter tests, Android QA APK build, Wrangler QA dry run, and diff check passed. Runtime tests cover early audio before the provider boundary, 21-second playback pacing, over-cap withholding, and interruption.
+- Isolated QA Worker `a621870e-813f-4f3d-a46a-1bb4d015d5e2` and a checksum-verified QA APK on the signed-in Pixel passed both prior long prompts and the actual in-call Reconnect control. Audio started 23.302 and 18.370 seconds after speech, down from 44.923 and 41.853 seconds. Native playback was 37.280 and 27.880 seconds with zero drops. Acoustic recordings confirmed speaker output. Exactly the three intended microphone activities were observed across the test and the quiet periods, with no extra activity after playback.
+- Both long answers still crossed the app's 10-second stall threshold. iOS, Bluetooth and other hardware routes were not device-tested. Restored the original Pixel APK and removed acoustic captures. Production stays on `eef6149b-3b66-4a7a-8f93-263c39b794e6`, health 200. The functional QA gate passed for publication of the branch only. No production deployment or main checkout edits.
+
 ## 2026-12-03 — Fixed and verified longer Live Talk playback in QA
 
 - Fixed the Worker in `cc-l10n-deploy` before any QA deployment. It holds up to 60 seconds of model PCM for safety verification, then paces verified audio with a 16-second initial lead and one second of PCM per second afterward. This fits the installed clients' 20-second native queues. Interruption, a new turn, or socket closure clears pending paced audio.

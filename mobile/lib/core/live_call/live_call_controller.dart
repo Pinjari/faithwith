@@ -360,6 +360,7 @@ class LiveCallController extends ChangeNotifier {
   bool _speaking = false;
   int? _reviewedPlaybackTurn;
   int _reviewedEchoUntilMs = -1;
+  int _speakerEchoUntilMs = -1;
   // True once the platform reports that this turn's playback is actually
   // audible (the sink's `onAudibleStart`, sent when the playback head moves).
   // Queued chunks alone never set it.
@@ -1390,6 +1391,7 @@ class LiveCallController extends ChangeNotifier {
   void _resetSpeechState() {
     _reviewedPlaybackTurn = null;
     _reviewedEchoUntilMs = -1;
+    _speakerEchoUntilMs = -1;
     _noiseFloor = 80;
     _voiceFrames = 0;
     _localSpeech = false;
@@ -2051,7 +2053,13 @@ class LiveCallController extends ChangeNotifier {
     final arrived = _nowMs();
     // Local TTS can leak into Android's echo-cancelled microphone as a new
     // question. Keep recording, but resume speech detection after the drain.
-    if (_reviewedPlaybackTurn != null || arrived < _reviewedEchoUntilMs) return;
+    if (_reviewedPlaybackTurn != null ||
+        arrived < _reviewedEchoUntilMs ||
+        (_manual &&
+            _outputRoute == 'speaker' &&
+            arrived < _speakerEchoUntilMs)) {
+      return;
+    }
     final previous = _lastMicFrameAtMs;
     _lastMicFrameAtMs = arrived;
     if (previous != null && _localSpeech) {
@@ -3847,6 +3855,16 @@ class LiveCallController extends ChangeNotifier {
       return;
     }
     _speaking = false;
+    if (_manual &&
+        _outputRoute == 'speaker' &&
+        !_localSpeech &&
+        !_activityOpen) {
+      // Drop residual speaker echo and its pre-roll after a natural drain.
+      _speakerEchoUntilMs = _nowMs() + 220;
+      _clearPreroll();
+      _candidateOnsetMs = null;
+      _voiceFrames = 0;
+    }
     if (_reviewedPlaybackTurn != null &&
         _reviewedPlaybackTurn == _providerTurnId) {
       _endReviewedPlayback();

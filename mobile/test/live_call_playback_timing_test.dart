@@ -72,6 +72,31 @@ void main() {
   }
 
   group('playback start per reply', () {
+    test(
+      'speaker echo after drain does not open another microphone turn',
+      () async {
+        final c = build(manual: true);
+        await c.start();
+        await speak(1000, 1600);
+        await silence(1600, 2500);
+        now = 3000;
+        await reply(1, 0);
+        audio.audibleCurrent();
+        await flush();
+        await complete(c, 0);
+
+        await speak(3001, 3200);
+        expect(c.isLocalSpeech, isFalse);
+        expect(c.debugCallSummary['activity_starts'], 1);
+
+        await speak(3300, 4000);
+        expect(c.isLocalSpeech, isTrue);
+        expect(c.debugCallSummary['activity_starts'], 2);
+        await c.end();
+        c.dispose();
+      },
+    );
+
     test('three naturally draining replies on one track each announce their '
         'own start and each become audible on their own event', () async {
       final c = build();

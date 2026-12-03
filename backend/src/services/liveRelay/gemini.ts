@@ -32,6 +32,7 @@ const content = z.object({
   inputTranscription: transcript.optional(),
   outputTranscription: transcript.optional(),
   interrupted: z.boolean().optional(),
+  generationComplete: z.boolean().optional(),
   turnComplete: z.boolean().optional(),
 });
 
@@ -51,6 +52,7 @@ export function geminiVoice(apiKey: string, model: string, instructions: string,
       let latestInput: Turn | undefined;
       let lastOutput: Turn | undefined;
       let activityOpen = false;
+      let providerTurnEnded = false;
       const verificationAudio = new WeakMap<Turn, ArrayBuffer[]>();
       const needsIndependentTranscript = new WeakSet<Turn>();
       let finalTranscriptTimer: ReturnType<typeof setTimeout> | undefined;
@@ -90,6 +92,12 @@ export function geminiVoice(apiKey: string, model: string, instructions: string,
         stopWaitingForTranscript();
         verificationAudio.delete(turn);
         relay.complete(turn);
+        advanceOutput();
+      }
+
+      function advanceOutput() {
+        if (!providerTurnEnded || (!output?.completed && !output?.interrupted)) return;
+        stopWaitingForTranscript();
         output = undefined;
         if (pending) {
           submit(pending);
@@ -99,6 +107,7 @@ export function geminiVoice(apiKey: string, model: string, instructions: string,
 
       function submit(turn: Turn) {
         output = turn;
+        providerTurnEnded = false;
         lastOutput = turn;
         activityOpen = false;
         send({ realtimeInput: { activityEnd: {} } });
@@ -110,7 +119,10 @@ export function geminiVoice(apiKey: string, model: string, instructions: string,
       }
       function start() {
         if (input || pending) return;
-        if (output) relay.interrupt(output);
+        if (output) {
+          stopWaitingForTranscript();
+          relay.interrupt(output);
+        }
         input = relay.begin();
         // Gemini input events have no turn ID, so a late marker may belong to a previous utterance.
         if (latestInput && !latestInput.userScreened) needsIndependentTranscript.add(input);
@@ -137,12 +149,20 @@ export function geminiVoice(apiKey: string, model: string, instructions: string,
         interrupt(turnId) {
           if (lastOutput?.id !== turnId || lastOutput.interrupted) return;
           relay.interrupt(lastOutput);
-          if (output === lastOutput) openActivity();
+          if (output === lastOutput) {
+            stopWaitingForTranscript();
+            openActivity();
+          }
         },
         receive(event) {
           if (event.error || event.goAway) throw new Error('Gemini session ended');
           if (!event.serverContent) return;
           const value = content.parse(event.serverContent);
+          if (output && value.turnComplete) providerTurnEnded = true;
+          if (output && value.interrupted) {
+            stopWaitingForTranscript();
+            relay.interrupt(output);
+          }
           const user = value.inputTranscription;
           const userTurn = finalTranscriptTimer === undefined ? latestInput : output;
           if (userTurn && user) {
@@ -156,7 +176,10 @@ export function geminiVoice(apiKey: string, model: string, instructions: string,
             }
           }
           if (!output) return;
-          if (value.interrupted) relay.interrupt(output);
+          if (output.completed || output.interrupted) {
+            advanceOutput();
+            return;
+          }
           if (!output.interrupted) {
             for (const part of value.modelTurn?.parts ?? []) {
               const audio = part.inlineData;
@@ -171,8 +194,8 @@ export function geminiVoice(apiKey: string, model: string, instructions: string,
               if (assistant.finished) relay.transcript(output, 'assistant', '', true);
             }
           }
-          if (value.turnComplete && finalTranscriptTimer === undefined) {
-            // Gemini delivers the input transcript independently of the audio turn.
+          if ((value.generationComplete || value.turnComplete) && finalTranscriptTimer === undefined) {
+            // Output transcription is complete at generationComplete; input can still arrive later.
             if (output.pendingAudio.length && !output.userScreened) {
               const turn = output;
               finalTranscriptTimer = setTimeout(() => void verifyInput(turn), finalTranscriptGraceMs);

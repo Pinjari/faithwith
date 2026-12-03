@@ -95,6 +95,11 @@ export default {
           gemini({ inputTranscription: { text: ' question.' },
             modelTurn: { parts: [audio] }, outputTranscription: { text: 'A synthetic answer.' } });
           gemini({ turnComplete: true });
+        } else if (model === 'models/gemini-early-generation') {
+          gemini({ inputTranscription: { text: 'A synthetic question.', finished: true },
+            outputTranscription: { text: 'A synthetic answer.' }, modelTurn: { parts: [audio] },
+            generationComplete: true });
+          setTimeout(() => gemini({ turnComplete: true }), 3000);
         } else if (model === 'models/gemini-no-output-transcript') {
           gemini({ inputTranscription: { text: 'A synthetic question.', finished: true },
             modelTurn: { parts: [audio] }, turnComplete: true });
@@ -124,7 +129,7 @@ export default {
 };
 `;
 
-test('Live Talk runs through the Worker WebSocket with synthetic Gemini and OpenAI', { timeout: 25_000 }, async t => {
+test('Live Talk runs through the Worker WebSocket with synthetic Gemini and OpenAI', { timeout: 45_000 }, async t => {
   const bundled = await build({
     entryPoints: ['src/index.ts'], write: false, bundle: true, format: 'esm',
     platform: 'neutral', conditions: ['worker'], mainFields: ['module', 'main'],
@@ -336,6 +341,21 @@ test('Live Talk runs through the Worker WebSocket with synthetic Gemini and Open
   }
   assert.equal((await state()).events.filter(event => event.data.type === 'verify_input' &&
     event.data.pcmBytes === 6400).length, 3);
+  await setOrder([{ provider: 'gemini', model: 'gemini-early-generation' }]);
+  const early = receive(await upgrade(bearer('verification-pilot')));
+  assert.equal((await early.next()).type, 'ready');
+  early.send({ type: 'activity.start' });
+  const earlyTurn = (await early.next()).turnId;
+  early.socket.send(new Uint8Array(6400));
+  early.send({ type: 'activity.end' });
+  assert.equal((await early.next()).role, 'user');
+  assert.equal((await early.next()).role, 'user');
+  assert.equal((await early.next()).role, 'assistant');
+  assert.deepEqual(await early.next(), Buffer.from([1, 0, 2, 0]));
+  assert.deepEqual(await early.next(), { type: 'turn.completed', turnId: earlyTurn });
+  early.socket.close(1000);
+  assert.equal((await early.closed).code, 1000);
+
   for (const [model, interrupt] of [
     ['gemini-long-reply', false], ['gemini-over-audio-limit', false], ['gemini-long-reply', true],
   ]) {
@@ -358,18 +378,21 @@ test('Live Talk runs through the Worker WebSocket with synthetic Gemini and Open
     } else {
       assert.equal((await call.next()).role, 'assistant');
       const playbackStart = Date.now();
-      for (let i = 0; i < (interrupt ? 16 : 21); i++) {
+      let received = 0;
+      while (received < (interrupt ? 48_000 : 21 * 48_000)) {
         const audio = await call.next();
         assert.ok(Buffer.isBuffer(audio));
-        assert.equal(audio.length, 48_000);
+        assert.ok(audio.length <= 48_000);
+        received += audio.length;
       }
+      assert.equal(received, (interrupt ? 1 : 21) * 48_000);
       if (interrupt) {
         call.send({ type: 'interrupt', turnId, playedMs: 0 });
         assert.deepEqual(await call.next(), { type: 'turn.interrupted', turnId });
         await new Promise(resolve => setTimeout(resolve, 1100));
         assert.deepEqual(call.messages, []);
       } else {
-        assert.ok(Date.now() - playbackStart >= 4000, 'Long audio must not burst into the native queue');
+        assert.ok(Date.now() - playbackStart >= 19000, 'Long audio must not burst into the native queue');
         assert.deepEqual(await call.next(), { type: 'turn.completed', turnId });
       }
       call.socket.close(1000);

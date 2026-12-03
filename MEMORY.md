@@ -1,5 +1,10 @@
 # Project memory
 
+## 2026-12-03 — Separate Gemini generation from its playback-timed turn boundary
+
+- Gemini Live's `generationComplete` allows verified output to reach the client earlier. Preserve provider turn ordering through `turnComplete` and preserve safe input/output gates. Pace PCM with a one-second lead and 250 ms batches so its reference can track speaker playback. Manual speaker sessions clear pre-roll and suppress a brief echo tail after natural drain.
+- Isolated Pixel QA replayed both long prompts at 23.3 and 18.4 seconds to first audible output, with 37.3 and 27.9 seconds of playback and no dropped chunks. In-call Reconnect passed, and there were no unsolicited microphone activity starts in the test. Long replies still cross the 10-second stall UI. No physical iOS or Bluetooth test. Restored original APK. No production deploy.
+
 ## 2026-12-03 — Live Talk longer-reply cap and native pacing
 
 - Live Talk verifies complete input and output before release. The relay now buffers up to 60 seconds, starts with up to 16 seconds of verified PCM, then paces remaining audio against the installed Android and iOS 20-second native queue caps. Cancel remaining chunks when interrupted, when a new turn starts, or when a socket closes.

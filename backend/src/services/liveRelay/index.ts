@@ -11,8 +11,10 @@ const sessionMs = 300_000;
 const frameBytes = 32_000;
 const replyBytesPerSecond = 48_000;
 const maxReplyBytes = replyBytesPerSecond * 60;
-// Installed clients can buffer 20 seconds of PCM; leave room while pacing verified audio.
-const playbackLeadBytes = replyBytesPerSecond * 16;
+// Keep paced audio within the installed client's two-second echo reference window.
+const playbackLeadBytes = replyBytesPerSecond;
+const playbackTickMs = 250;
+const playbackTickBytes = replyBytesPerSecond / 4;
 const policy = z.array(z.object({
   provider: z.enum(['gemini', 'openai']),
   model: z.string().regex(/^[\w.-]{1,128}$/).optional(),
@@ -147,7 +149,7 @@ export async function liveRelay(env: Env, signal: AbortSignal, voice: z.output<t
           else turn.pendingAudio[0] = bytes.subarray(length);
         }
         if (turn.pendingAudio.length) {
-          playbackTimer = setTimeout(() => play(turn, replyBytesPerSecond), 1000);
+          playbackTimer = setTimeout(() => play(turn, playbackTickBytes), playbackTickMs);
         } else {
           stopPlayback();
           send({ type: 'turn.completed', turnId: turn.id });
