@@ -1,5 +1,10 @@
 # Project memory
 
+## 2026-12-03 — Live Talk grace-period rollout failed hosted verification
+
+- `377d802` was deployed as `ddafa078-5987-4035-be81-12ff997d0fdd`, then rolled back to `eef6149b-3b66-4a7a-8f93-263c39b794e6` at 100%. Health 200 after rollback. The earlier localization remains live.
+- Hosted relay logged `input_transcript_timeout`. A signed-in Pixel recognized the test question but did not yield verified speaker audio. The reported text path still worked. The 1.5-second wait and synthetic test pass are insufficient for production confidence. Determine how the real provider marks final input without weakening the audio safety gate. Notes committed locally. No push.
+
 ## 2026-12-03 — Live Talk relay transcript ordering
 
 - The signed-in Pixel reproduced a Live Talk safety stop after recognizing a benign utterance. Text Chat was reported working. The production Worker did not log which guard rejected the spoken reply, and the localization rollout preserved the active voice settings.

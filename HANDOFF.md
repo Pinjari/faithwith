@@ -1,5 +1,12 @@
 # Project handoff
 
+## 2026-12-03 — Rolled back Live Talk relay fix after production smoke
+
+- Deployed `377d802` from `cc-l10n-deploy` as Worker `ddafa078-5987-4035-be81-12ff997d0fdd` at 100%, using the checked-in `keep_vars=true` and `BIBLE_ENABLED=true`. The deployed Bible flag was verified. Health, privacy, terms and account deletion all returned 200.
+- The user confirmed text Chat still replied and Live Talk still did not. During the signed-in Pixel smoke, the app transcribed a synthetic spoken question but showed a playback failure with no verified audible reply. Wrangler tail recorded `input_transcript_timeout` on the relay without a Worker exception. A session request returned 200, but audible playback and reconnect were not verified.
+- Rolled back to `eef6149b-3b66-4a7a-8f93-263c39b794e6` and verified 100% traffic and health 200. The rollback preserved the earlier localization release. It does not resolve the pre-existing Live Talk issue.
+- The 1.5-second grace period passed the local fixtures but did not recover the hosted turn. Capture content-free Gemini event ordering and final-transcript presence in isolated verification before proposing another fix. No push, no new source changes, and no change to the main checkout. Rollout notes committed locally.
+
 ## 2026-12-03 — Reproduced production Live Talk failure and prepared relay fix
 
 - The user reported working text Chat and missing Live Talk replies. Reproduced on the signed-in Pixel release using a synthetic general-knowledge question. The app displayed the caller transcript, then ended the call with the unverified spoken reply message. Wrangler tail observed relay invocations without Worker exceptions. The deployed Worker and its predecessor had matching voice model and access settings, and the production voice routing table had no override.
