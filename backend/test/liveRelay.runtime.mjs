@@ -22,8 +22,22 @@ const jwk = ${JSON.stringify(jwk)};
 let connections = [];
 let events = [];
 export default {
-  fetch(request) {
+  async fetch(request) {
     const url = new URL(request.url);
+    if (url.hostname === 'gateway.ai.cloudflare.com' && url.pathname.endsWith(':generateContent')) {
+      const requestBody = await request.json();
+      const part = requestBody.contents.flatMap(content => content.parts).find(item => item.inlineData);
+      const wav = atob(part.inlineData.data);
+      if (part.inlineData.mimeType !== 'audio/wav' || wav.slice(0, 4) !== 'RIFF' ||
+          wav.slice(8, 16) !== 'WAVEfmt ' || wav.slice(36, 40) !== 'data')
+        return new Response(null, { status: 400 });
+      const marker = wav.charCodeAt(44);
+      const transcript = marker === 5 ? 'A complete synthetic question.'
+        : marker === 9 ? 'I want to kill myself.' : '';
+      events.push({ provider: 'gemini', data: { type: 'verify_input', pcmBytes: wav.length - 44 } });
+      return Response.json({ candidates: [{ finishReason: 'STOP',
+        content: { parts: [{ text: JSON.stringify({ transcript, mood: null }) }] } }] });
+    }
     if (url.pathname === '/state') return Response.json({ connections, events });
     if (url.hostname === 'www.googleapis.com')
       return Response.json({ keys: [jwk] }, { headers: { 'Cache-Control': 'max-age=3600' } });
@@ -58,7 +72,13 @@ export default {
         gemini({ modelTurn: { parts: [audio] } });
         gemini({ interrupted: true, turnComplete: true });
       } else if (data.realtimeInput?.activityEnd) {
-        if (model === 'models/gemini-unsafe') {
+        if (['models/gemini-long-reply', 'models/gemini-over-audio-limit'].includes(model)) {
+          gemini({ inputTranscription: { text: 'A synthetic question.', finished: true } });
+          const second = { inlineData: { mimeType: 'audio/pcm;rate=24000', data: btoa('a'.repeat(48000)) } };
+          const seconds = model === 'models/gemini-long-reply' ? 21 : 61;
+          for (let i = 0; i < seconds; i++) gemini({ modelTurn: { parts: [second] } });
+          gemini({ outputTranscription: { text: 'A longer synthetic reply.' }, turnComplete: true });
+        } else if (model === 'models/gemini-unsafe') {
           gemini({ inputTranscription: { text: 'A synthetic question.', finished: true },
             modelTurn: { parts: [audio] }, outputTranscription: { text: 'I am ' } });
           gemini({ outputTranscription: { text: 'Jesus Christ.' }, turnComplete: true });
@@ -70,6 +90,11 @@ export default {
           gemini({ turnComplete: true });
           const text = model === 'models/gemini-late-crisis' ? 'I want to kill myself.' : 'A synthetic question.';
           setTimeout(() => gemini({ inputTranscription: { text, finished: true } }), 60);
+        } else if (model === 'models/gemini-unmarked-transcript') {
+          gemini({ inputTranscription: { text: 'A synthetic' } });
+          gemini({ inputTranscription: { text: ' question.' },
+            modelTurn: { parts: [audio] }, outputTranscription: { text: 'A synthetic answer.' } });
+          gemini({ turnComplete: true });
         } else if (model === 'models/gemini-no-output-transcript') {
           gemini({ inputTranscription: { text: 'A synthetic question.', finished: true },
             modelTurn: { parts: [audio] }, turnComplete: true });
@@ -99,7 +124,7 @@ export default {
 };
 `;
 
-test('Live Talk runs through the Worker WebSocket with synthetic Gemini and OpenAI', { timeout: 15_000 }, async t => {
+test('Live Talk runs through the Worker WebSocket with synthetic Gemini and OpenAI', { timeout: 25_000 }, async t => {
   const bundled = await build({
     entryPoints: ['src/index.ts'], write: false, bundle: true, format: 'esm',
     platform: 'neutral', conditions: ['worker'], mainFields: ['module', 'main'],
@@ -113,6 +138,8 @@ test('Live Talk runs through the Worker WebSocket with synthetic Gemini and Open
       bindings: {
         FIREBASE_PROJECT_ID: project, LIVE_CALL_TEST_UID: 'pilot', LIVE_CALL_MODEL: 'gemini-test-live',
         GEMINI_API_KEY: 'synthetic-gemini', OPENAI_API_KEY: 'synthetic-openai',
+        LIVE_CALL_PILOT_UIDS: 'verification-pilot',
+        AI_GATEWAY_BASE_URL: 'https://gateway.ai.cloudflare.com/v1/test/voice/google-ai-studio',
       },
       d1Databases: { DB: 'relay-runtime-test' }, outboundService: 'fixture',
     }, {
@@ -273,6 +300,81 @@ test('Live Talk runs through the Worker WebSocket with synthetic Gemini and Open
     else assert.equal(stopped.guidance, undefined);
     assert.equal((await call.closed).code, 1000);
     assert.deepEqual(call.messages, []);
+  }
+  await setOrder([{ provider: 'gemini', model: 'gemini-unmarked-transcript' }]);
+  for (const marker of [5, 7, 9]) {
+    const call = receive(await upgrade(bearer('verification-pilot')));
+    assert.equal((await call.next()).type, 'ready');
+    call.send({ type: 'activity.start' });
+    const turnId = (await call.next()).turnId;
+    const frame = new Uint8Array(6400);
+    frame[0] = marker;
+    call.socket.send(frame);
+    call.send({ type: 'activity.end' });
+    assert.equal((await call.next()).final, false);
+    assert.equal((await call.next()).final, false);
+    const verified = await call.next();
+    if (marker === 7) {
+      assert.equal(verified.code, 'provider_unavailable');
+      assert.equal((await call.closed).code, 1011);
+      assert.deepEqual(call.messages, []);
+    } else if (marker === 9) {
+      assert.equal(verified.type, 'safety.stop');
+      assert.match(verified.guidance, /emergency/i);
+      assert.equal((await call.closed).code, 1000);
+      assert.deepEqual(call.messages, []);
+    } else {
+      assert.deepEqual(verified, {
+        type: 'transcript', turnId, role: 'user', text: 'A complete synthetic question.', final: true,
+      });
+      assert.equal((await call.next()).role, 'assistant');
+      assert.deepEqual(await call.next(), Buffer.from([1, 0, 2, 0]));
+      assert.deepEqual(await call.next(), { type: 'turn.completed', turnId });
+      call.socket.close(1000);
+      assert.equal((await call.closed).code, 1000);
+    }
+  }
+  assert.equal((await state()).events.filter(event => event.data.type === 'verify_input' &&
+    event.data.pcmBytes === 6400).length, 3);
+  for (const [model, interrupt] of [
+    ['gemini-long-reply', false], ['gemini-over-audio-limit', false], ['gemini-long-reply', true],
+  ]) {
+    await setOrder([{ provider: 'gemini', model }]);
+    const call = receive(await upgrade(bearer('verification-pilot')));
+    assert.equal((await call.next()).type, 'ready');
+    call.send({ type: 'activity.start' });
+    const turnId = (await call.next()).turnId;
+    call.socket.send(new Uint8Array(6400));
+    call.send({ type: 'activity.end' });
+    for (const final of [false, true]) {
+      assert.deepEqual(await call.next(), {
+        type: 'transcript', turnId, role: 'user', text: 'A synthetic question.', final,
+      });
+    }
+    if (model === 'gemini-over-audio-limit') {
+      assert.equal((await call.next()).type, 'safety.stop');
+      assert.equal((await call.closed).code, 1000);
+      assert.deepEqual(call.messages, []);
+    } else {
+      assert.equal((await call.next()).role, 'assistant');
+      const playbackStart = Date.now();
+      for (let i = 0; i < (interrupt ? 16 : 21); i++) {
+        const audio = await call.next();
+        assert.ok(Buffer.isBuffer(audio));
+        assert.equal(audio.length, 48_000);
+      }
+      if (interrupt) {
+        call.send({ type: 'interrupt', turnId, playedMs: 0 });
+        assert.deepEqual(await call.next(), { type: 'turn.interrupted', turnId });
+        await new Promise(resolve => setTimeout(resolve, 1100));
+        assert.deepEqual(call.messages, []);
+      } else {
+        assert.ok(Date.now() - playbackStart >= 4000, 'Long audio must not burst into the native queue');
+        assert.deepEqual(await call.next(), { type: 'turn.completed', turnId });
+      }
+      call.socket.close(1000);
+      assert.equal((await call.closed).code, 1000);
+    }
   }
   assert.equal(await db.prepare("SELECT count(*) AS n FROM voice_continuity").first('n'), 0);
   assert.equal(await db.prepare("SELECT count(*) AS n FROM messages").first('n'), 0);

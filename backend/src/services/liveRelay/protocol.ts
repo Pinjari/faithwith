@@ -22,7 +22,8 @@ export type Relay = {
   audio(turn: Turn, base64: string): void;
   complete(turn: Turn): void;
   interrupt(turn: Turn): void;
-  unavailable(reason: 'input_transcript_timeout'): void;
+  transcribeInput(file: File, signal: AbortSignal): Promise<string>;
+  unavailable(reason: 'input_transcript_timeout' | 'input_verification_failed'): void;
 };
 
 export type VoiceProvider = {

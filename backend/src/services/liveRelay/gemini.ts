@@ -4,6 +4,26 @@ import { geminiLiveSetup, type liveCallVoice } from '../liveCall';
 import type { Turn, VoiceProvider } from './protocol';
 
 const finalTranscriptGraceMs = 1500;
+const pcmBytesPerSecond = 32_000;
+const minVerificationBytes = pcmBytesPerSecond / 10;
+const maxVerificationBytes = pcmBytesPerSecond * 30;
+
+function inputWav(frames: ArrayBuffer[], length: number) {
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + length, 4);
+  header.write('WAVEfmt ', 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(16_000, 24);
+  header.writeUInt32LE(pcmBytesPerSecond, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(length, 40);
+  return new File([new Uint8Array(header), ...frames], 'live-input.wav', { type: 'audio/wav' });
+}
 const transcript = z.object({ text: z.string().optional(), finished: z.boolean().optional() });
 const content = z.object({
   modelTurn: z.object({
@@ -31,15 +51,44 @@ export function geminiVoice(apiKey: string, model: string, instructions: string,
       let latestInput: Turn | undefined;
       let lastOutput: Turn | undefined;
       let activityOpen = false;
+      const verificationAudio = new WeakMap<Turn, ArrayBuffer[]>();
+      const needsIndependentTranscript = new WeakSet<Turn>();
       let finalTranscriptTimer: ReturnType<typeof setTimeout> | undefined;
+      let verification: AbortController | undefined;
 
       function stopWaitingForTranscript() {
         clearTimeout(finalTranscriptTimer);
         finalTranscriptTimer = undefined;
+        verification?.abort();
+        verification = undefined;
+      }
+
+      async function verifyInput(turn: Turn) {
+        const frames = verificationAudio.get(turn);
+        verificationAudio.delete(turn);
+        if (!frames || turn.audioBytes < minVerificationBytes) {
+          relay.unavailable('input_transcript_timeout');
+          return;
+        }
+
+        const controller = verification = new AbortController();
+        try {
+          const transcript = await relay.transcribeInput(inputWav(frames, turn.audioBytes), controller.signal);
+          if (controller.signal.aborted) return;
+          if (!transcript) {
+            relay.unavailable('input_verification_failed');
+            return;
+          }
+          relay.transcript(turn, 'user', transcript, true);
+          if (!controller.signal.aborted) finishOutput(turn);
+        } catch {
+          if (!controller.signal.aborted) relay.unavailable('input_verification_failed');
+        }
       }
 
       function finishOutput(turn: Turn) {
         stopWaitingForTranscript();
+        verificationAudio.delete(turn);
         relay.complete(turn);
         output = undefined;
         if (pending) {
@@ -62,8 +111,10 @@ export function geminiVoice(apiKey: string, model: string, instructions: string,
       function start() {
         if (input || pending) return;
         if (output) relay.interrupt(output);
-        if (latestInput && finalTranscriptTimer === undefined) relay.transcript(latestInput, 'user', '', true);
         input = relay.begin();
+        // Gemini input events have no turn ID, so a late marker may belong to a previous utterance.
+        if (latestInput && !latestInput.userScreened) needsIndependentTranscript.add(input);
+        verificationAudio.set(input, []);
         latestInput = input;
         openActivity();
       }
@@ -79,6 +130,8 @@ export function geminiVoice(apiKey: string, model: string, instructions: string,
         audio(bytes) {
           if (!input) return;
           input.audioBytes += bytes.byteLength;
+          if (input.audioBytes <= maxVerificationBytes) verificationAudio.get(input)?.push(bytes);
+          else verificationAudio.delete(input);
           send({ realtimeInput: { audio: { mimeType: 'audio/pcm;rate=16000', data: Buffer.from(bytes).toString('base64') } } });
         },
         interrupt(turnId) {
@@ -94,7 +147,7 @@ export function geminiVoice(apiKey: string, model: string, instructions: string,
           const userTurn = finalTranscriptTimer === undefined ? latestInput : output;
           if (userTurn && user) {
             relay.transcript(userTurn, 'user', user.text ?? '');
-            if (user.finished) {
+            if (user.finished && !needsIndependentTranscript.has(userTurn)) {
               relay.transcript(userTurn, 'user', '', true);
               if (userTurn === output && userTurn.userScreened && finalTranscriptTimer !== undefined) {
                 finishOutput(userTurn);
@@ -121,7 +174,8 @@ export function geminiVoice(apiKey: string, model: string, instructions: string,
           if (value.turnComplete && finalTranscriptTimer === undefined) {
             // Gemini delivers the input transcript independently of the audio turn.
             if (output.pendingAudio.length && !output.userScreened) {
-              finalTranscriptTimer = setTimeout(() => relay.unavailable('input_transcript_timeout'), finalTranscriptGraceMs);
+              const turn = output;
+              finalTranscriptTimer = setTimeout(() => void verifyInput(turn), finalTranscriptGraceMs);
             } else {
               finishOutput(output);
             }

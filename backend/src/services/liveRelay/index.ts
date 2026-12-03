@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import type { Env } from '../../index';
-import { crisisReply, isUnsafeLiveSpeech, medicalEmergencyReply } from '../gemini';
+import { crisisReply, isUnsafeLiveSpeech, medicalEmergencyReply, transcribeVoice } from '../gemini';
 import { liveCallInstruction, liveCallVoice } from '../liveCall';
 import { geminiVoice } from './gemini';
 import { openAiVoice } from './openai';
@@ -9,7 +9,10 @@ import { clientControl, readEvent, type Relay, type Turn, type VoiceProvider } f
 
 const sessionMs = 300_000;
 const frameBytes = 32_000;
-const maxReplyBytes = 48_000 * 20;
+const replyBytesPerSecond = 48_000;
+const maxReplyBytes = replyBytesPerSecond * 60;
+// Installed clients can buffer 20 seconds of PCM; leave room while pacing verified audio.
+const playbackLeadBytes = replyBytesPerSecond * 16;
 const policy = z.array(z.object({
   provider: z.enum(['gemini', 'openai']),
   model: z.string().regex(/^[\w.-]{1,128}$/).optional(),
@@ -122,10 +125,37 @@ export async function liveRelay(env: Env, signal: AbortSignal, voice: z.output<t
     server.accept();
     let closed = false;
     let disposeProvider: (() => void) | undefined;
+    let playback: Turn | undefined;
+    let playbackTimer: ReturnType<typeof setTimeout> | undefined;
     let receivedBytes = 0;
     let controls = 0;
     const timer = setTimeout(() => finish(1000, 'session_expired', 'Start a new call to keep talking.'), sessionMs);
     const send = (event: object) => { if (!closed) server.send(JSON.stringify(event)); };
+    function stopPlayback() {
+      clearTimeout(playbackTimer);
+      if (playback) playback.pendingAudio.length = 0;
+      playback = undefined;
+    }
+    function play(turn: Turn, budget: number) {
+      try {
+        while (budget > 0 && turn.pendingAudio.length) {
+          const bytes = turn.pendingAudio[0]!;
+          const length = Math.min(budget, bytes.length);
+          server.send(bytes.subarray(0, length));
+          budget -= length;
+          if (length === bytes.length) turn.pendingAudio.shift();
+          else turn.pendingAudio[0] = bytes.subarray(length);
+        }
+        if (turn.pendingAudio.length) {
+          playbackTimer = setTimeout(() => play(turn, replyBytesPerSecond), 1000);
+        } else {
+          stopPlayback();
+          send({ type: 'turn.completed', turnId: turn.id });
+        }
+      } catch {
+        finish(1011, 'relay_error', 'The call was interrupted. Please reconnect.');
+      }
+    }
     function finish(code: number, error?: string, message?: string) {
       if (closed) return;
       if (error && server.readyState === WebSocket.OPEN) {
@@ -133,6 +163,7 @@ export async function liveRelay(env: Env, signal: AbortSignal, voice: z.output<t
       }
       closed = true;
       clearTimeout(timer);
+      stopPlayback();
       disposeProvider?.();
       close(server, code, 'Live Talk ended');
       close(upstream, 1000, 'Live Talk ended');
@@ -143,11 +174,18 @@ export async function liveRelay(env: Env, signal: AbortSignal, voice: z.output<t
       delete turn.captions[role];
     };
     const relay: Relay = {
+      async transcribeInput(file, signal) {
+        const result = await transcribeVoice(env, file, file.type, {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(4500)]),
+        });
+        return result.transcript;
+      },
       unavailable(reason) {
         console.warn(JSON.stringify({ event: 'live_relay_turn_failed', reason }));
         finish(1011, 'provider_unavailable', 'The voice service disconnected. Please reconnect.');
       },
       begin() {
+        if (playback) relay.interrupt(playback);
         const turn: Turn = {
           id: crypto.randomUUID(), audioBytes: 0, playingBytes: 0, pendingAudio: [],
           userScreened: false, completed: false, interrupted: false, captions: {},
@@ -181,6 +219,7 @@ export async function liveRelay(env: Env, signal: AbortSignal, voice: z.output<t
         if (!bytes.length || bytes.length % 2) throw new Error('Invalid provider audio');
         turn.playingBytes += bytes.length;
         if (turn.playingBytes > maxReplyBytes) {
+          console.warn(JSON.stringify({ event: 'live_relay_turn_failed', reason: 'reply_audio_limit' }));
           send({ type: 'safety.stop' });
           finish(1000);
           return;
@@ -202,13 +241,13 @@ export async function liveRelay(env: Env, signal: AbortSignal, voice: z.output<t
           return;
         }
         finishCaption(turn, 'assistant');
-        for (const bytes of turn.pendingAudio) server.send(bytes);
-        turn.pendingAudio.length = 0;
-        send({ type: 'turn.completed', turnId: turn.id });
+        playback = turn;
+        play(turn, playbackLeadBytes);
       },
       interrupt(turn) {
         if (turn.interrupted) return;
         turn.interrupted = true;
+        if (playback === turn) stopPlayback();
         turn.pendingAudio.length = 0;
         delete turn.captions.assistant;
         send({ type: 'turn.interrupted', turnId: turn.id });

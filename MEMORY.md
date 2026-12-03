@@ -1,5 +1,31 @@
 # Project memory
 
+## 2026-12-03 — Live Talk longer-reply cap and native pacing
+
+- Live Talk verifies complete input and output before release. The relay now buffers up to 60 seconds, starts with up to 16 seconds of verified PCM, then paces remaining audio against the installed Android and iOS 20-second native queue caps. Cancel remaining chunks when interrupted, when a new turn starts, or when a socket closes.
+- Locally verified the red-to-green 21-second WebSocket fixture, over-cap withholding, interruption, typecheck, and 106 tests. Signed-in Pixel QA played the two formerly failing prompts and verified actual in-call Reconnect. Native playback dropped zero chunks, but the two longer answers took 42–45 seconds to start and an extra turn was detected after one reply. Production readiness still depends on response latency and follow-up turn reliability. No production deploy.
+
+## 2026-12-03 — Long Live Talk output hits the 20-second relay cap
+
+- Three longer signed-in Pixel QA attempts lacked audible playback. The diagnostic-only retry logged `reply_audio_limit`, proving that the relay's 20-second fully buffered output limit can discard the whole answer and end the call. This issue is distinct from Gemini omitting a final input marker.
+- Original QA Worker and Pixel APK restored, production verified unchanged, health 200. Hold rollout and Git push pending a longer-reply fix and signed-in retest. Local changes remain uncommitted.
+
+## 2026-12-03 — Live Talk QA playback and reconnect verified
+
+- Adding the approved AI Gateway credential to QA resolved the missing gateway authorization for the smoke. The signed-in Pixel played two replies in the same call, played one after Call Again and one after the actual in-call Reconnect control. Native playback and acoustic checks agreed. Successful reply onset was about 11–12 seconds after speech, so the 10-second stall indicator can appear even when a reply will play. Longer-turn reliability remains unresolved.
+- QA version `e9de1f3a-dc16-454e-be78-489fc043253f` has isolated D1 and pilot access. Original Pixel APK restored and checksum-verified. Production version and rollout remain unchanged. Relay and documentation changes are uncommitted. No push.
+
+## 2026-12-03 — Isolated Live Talk QA needs AI Gateway authorization
+
+- The separate QA Worker uses its own D1 database and a pilot restriction. The checksum-verified Pixel QA build reached the relay and recognized speech. The runtime reached fallback transcription, then withheld audio because the gateway returned HTTP 401. Verify gateway authorization on QA before drawing conclusions about real-provider safety verification, latency, or audible playback.
+- The original Pixel APK was restored and verified. Production is unchanged at `eef6149b-3b66-4a7a-8f93-263c39b794e6`. The relay candidate and continuity updates are still uncommitted. No push.
+
+## 2026-12-03 — Gemini Live can omit the final input marker
+
+- A signed-in Pixel with content-free Gemini diagnostics received nine text chunks without `finished`, then completed a benign turn. The direct app session displayed a reply. The prior relay's extra wait cannot recover a final marker in this trace.
+- At the cap, reset only the verified Pixel account's current UTC day by deleting its quota row. The D1 constraint disallows a stored zero. An independent query verified an effective zero before resuming diagnostics.
+- The uncommitted relay candidate uses bounded independent Gemini transcription when Live cannot verify input. Keep audio gated on complete input screening and output verification. Fixtures and backend checks pass. Live relay playback and latency for this candidate remain unverified. No deployment or push.
+
 ## 2026-12-03 — Live Talk grace-period rollout failed hosted verification
 
 - `377d802` was deployed as `ddafa078-5987-4035-be81-12ff997d0fdd`, then rolled back to `eef6149b-3b66-4a7a-8f93-263c39b794e6` at 100%. Health 200 after rollback. The earlier localization remains live.

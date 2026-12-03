@@ -1,5 +1,40 @@
 # Project handoff
 
+## 2026-12-03 — Fixed and verified longer Live Talk playback in QA
+
+- Fixed the Worker in `cc-l10n-deploy` before any QA deployment. It holds up to 60 seconds of model PCM for safety verification, then paces verified audio with a 16-second initial lead and one second of PCM per second afterward. This fits the installed clients' 20-second native queues. Interruption, a new turn, or socket closure clears pending paced audio.
+- The new 21-second replay fixture failed against the old cap. After the patch, the Worker runtime checked paced playback, fail-closed output above 60 seconds, and cancellation before remaining PCM could be sent. Typecheck, all 106 backend tests, Wrangler QA dry run, and diff check passed.
+- QA Worker version `1ea16418-eaf9-414f-bbc6-7e46b7ce56ca` played both previously failing longer replies on the signed-in Pixel speaker. The first completed with 32.080 seconds of native playback and no drops. The second played through after the actual in-call Reconnect action and its final caption appeared. The replacement session reported 35.480 seconds of playback total and no drops, including another detected turn. Acoustic recordings and native timings supported playback.
+- Initial audible playback for the two longer answers was 44.923 and 41.853 seconds after speech ended. The 10-second indicator can appear long before audio. The replacement session logged an additional audible turn after the intended response. Exact trigger was not diagnosed. There was no iOS device smoke.
+- Restored and checksum-verified the original Pixel APK and removed the test recordings. Production still serves `eef6149b-3b66-4a7a-8f93-263c39b794e6` at 100%, health 200. The functional QA gate passed for publication of `l10n-backend-safety` only. No production deployment or main checkout file changes.
+
+## 2026-12-03 — Longer Live Talk verification failed in QA
+
+- Installed a checksum-verified QA APK on the signed-in Pixel and tested two longer spoken questions on separate QA connections. The caller captions appeared, the app stalled and ended each call with the unverified spoken reply message, and neither call recorded a native audible start.
+- Repeated the first question using QA-only version `4ca63798-55f2-49d6-9dc4-634f69e7485b` with a content-free log at the existing audio cap. Wrangler recorded `reply_audio_limit` and no Worker exception. This confirms the relay discarded the entire buffered reply and closed the call on crossing 20 seconds of generated PCM. No safety policy or product code changes were made for the diagnostic.
+- Restored and verified the original Pixel APK, removed the recordings and screenshots, and restored QA version `e9de1f3a-dc16-454e-be78-489fc043253f`. Production remains `eef6149b-3b66-4a7a-8f93-263c39b794e6` at 100%, health 200. Held both production rollout and Git push because the requested longer-utterance gate failed. Existing local candidate and continuity edits remain uncommitted in `cc-l10n-deploy`.
+
+## 2026-12-03 — Verified Live Talk replies and in-call reconnect on isolated QA
+
+- Configured the approved AI Gateway credential only on QA Worker `faith-with-live-relay-qa-20261203`, active version `e9de1f3a-dc16-454e-be78-489fc043253f`. The prior fallback HTTP 401 did not recur in the successful smoke.
+- Checksum-verified the QA APK on the signed-in Pixel; selected Phone speaker. Verified two distinct spoken replies in one call, with matching captions, native audible-start events and acoustic recordings. First playback was 11.260 and 11.335 seconds after local end of speech. Call Again opened a fresh session and played a reply at 12.031 seconds.
+- Tapped the in-call Reconnect button while stalled, observed `reconnect ... stalled=1`, and verified a new reply on the replacement session at 11.596 seconds after end of speech. QA D1 had four total starts for one account, including the earlier failed smoke. QA tail observed relay sessions, no Worker exceptions and no recurrence of the prior gateway error in the captured retest. Longer prompts also stalled and one sequence ended with the unverified spoken reply message, so this is not a general reliability sign-off. The 10-second stall indicator can appear before a successful reply.
+- Restored the original Pixel APK and verified its checksum. Removed temporary acoustic recordings and screen captures. Production remains `eef6149b-3b66-4a7a-8f93-263c39b794e6` at 100%, health 200. The fix is QA-only and the workspace changes are uncommitted. No push or main checkout edits.
+
+## 2026-12-03 — Live Talk QA deployment and signed-in Pixel smoke
+
+- Deployed the uncommitted relay candidate from `cc-l10n-deploy` to the separate `faith-with-live-relay-qa-20261203` Worker with an empty QA D1 database migrated through 0016. Production Preview URLs were disabled, so the initial named Preview has no active URL. The separate QA Worker has a reachable hostname and a one-account pilot restriction. QA health returned 200 and anonymous relay access returned 401.
+- Bound the authorized Gemini API key to QA only. One checksum-verified QA APK call transcribed a synthetic question and reserved one start in QA D1. The tail recorded `voice_transcription`, `upstream_401`, and `input_verification_failed`. The fallback request needs AI Gateway authorization on QA. Audible replies and reconnect remain pending. An earlier attempt used a different installed APK and was excluded from QA verification.
+- Rechecked typecheck, 106 backend tests, the relay runtime regression, dry-run packaging and diff check. Restored and checksum-verified the original Pixel APK. Production remains on `eef6149b-3b66-4a7a-8f93-263c39b794e6` at 100%. No production deployment, file changes in the main checkout, push, or commit.
+
+## 2026-12-03 — Reset Pixel Live Talk quota and diagnosed missing Gemini final marker
+
+- Matched the current Firebase sign-in on the Pixel to its production D1 quota row. It had reached 10 starts. Cleared only that account's row for the current UTC day and independently verified an effective count of zero before the diagnostic call. The schema permits stored counts from 1 to 10, so no row represents zero. The diagnostic call used a start.
+- Ran a temporary signed-in Pixel APK through the hosted direct Gemini session with manual activity detection. The capture recorded nine input transcription chunks with no `finished` field, followed by `generationComplete` and `turnComplete`. The app displayed an assistant reply. This establishes that the live model can supply usable input text with no final marker during a complete turn. The diagnostic APK bypassed the relay by using the app's existing direct-session path. It did not verify the patched relay or audible playback.
+- The local relay candidate in `backend/src/services/liveRelay/{gemini,index,protocol}.ts` uses the existing Gemini voice-note transcription for complete input when Live omits its final marker. It keeps at most 30 seconds of PCM in memory and gives the independent transcription 4.5 seconds after the existing 1.5-second grace period. The existing guards still govern audio release. The candidate rejects empty transcripts and withholds unsafe speech.
+- The regression reproduced a timeout before the patch. Afterward, `backend/test/liveRelay.runtime.mjs` passed with correct playback, blocked crisis speech, and an empty independent transcript. Backend typecheck, 106 npm tests, Wrangler dry-run packaging and `git diff --check` passed. The runtime fixtures use synthetic providers. Real Gemini performance and signed-in Pixel playback through the patched relay remain pending.
+- Source, test and continuity changes are uncommitted in `cc-l10n-deploy`. No deployment, push, or edits to the main checkout.
+
 ## 2026-12-03 — Rolled back Live Talk relay fix after production smoke
 
 - Deployed `377d802` from `cc-l10n-deploy` as Worker `ddafa078-5987-4035-be81-12ff997d0fdd` at 100%, using the checked-in `keep_vars=true` and `BIBLE_ENABLED=true`. The deployed Bible flag was verified. Health, privacy, terms and account deletion all returned 200.
